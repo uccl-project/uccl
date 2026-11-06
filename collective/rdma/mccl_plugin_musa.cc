@@ -582,8 +582,10 @@ extern "C" mcclResult_t mcclPluginGetDeviceMr(void*, void*, void**) {
   return mcclInternalError;
 }
 
+// mcclPluginTest already returns completed requests to the pool.
+// Acknowledge consumption without touching the recycled request.
 extern "C" mcclResult_t mcclPluginIrecvConsumed(void*, int, void*) {
-  return mcclInternalError;
+  return mcclSuccess;
 }
 
 extern "C" mcclResult_t mcclPluginMakeVDevice(int*,
