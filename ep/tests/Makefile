@@ -20,7 +20,7 @@ COMMON_OBJ := ../src/common.o
 
 # Binaries
 CUDA_BIN := pcie_bench gpu_to_cpu_bench batched_gpu_to_cpu_bench barrier_concurrent
-HOST_TEST_BIN := rdma_addressing_test
+HOST_TEST_BIN := rdma_addressing_test cpu_wait_test
 INTRANODE_TEST_BIN := intranode_combine_test
 
 all: $(CUDA_BIN)
@@ -46,11 +46,15 @@ barrier_concurrent: barrier_concurrent.cu $(wildcard ../include/*.cuh) $(wildcar
 $(INTRANODE_TEST_BIN): intranode_combine_test.cu ../src/intranode.cu $(wildcard ../include/*.cuh) $(wildcard ../include/*.hpp) ../../include/util/gpu_rt.h
 	$(NVCC) $(CUDAFLAGS) $(CXXFLAGS) --expt-relaxed-constexpr intranode_combine_test.cu ../src/intranode.cu -o $@ $(LDFLAGS)
 
-$(HOST_TEST_BIN): rdma_addressing_test.cpp ../include/rdma_addressing.hpp
+rdma_addressing_test: rdma_addressing_test.cpp ../include/rdma_addressing.hpp
+	$(CXX) $(HOST_TEST_CXXFLAGS) $< -o $@
+
+cpu_wait_test: cpu_wait_test.cpp ../include/cpu_wait.hpp
 	$(CXX) $(HOST_TEST_CXXFLAGS) $< -o $@
 
 test: $(HOST_TEST_BIN)
-	./$(HOST_TEST_BIN)
+	./rdma_addressing_test
+	./cpu_wait_test
 
 clean:
 	rm -f $(CUDA_BIN) $(HOST_TEST_BIN) $(INTRANODE_TEST_BIN) $(COMMON_OBJ)

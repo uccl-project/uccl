@@ -575,7 +575,8 @@
     {
       "id": "ep.cpu.rdma_addressing",
       "sources": [
-        "ep/tests/rdma_addressing_test.cpp"
+        "ep/tests/rdma_addressing_test.cpp",
+        "ep/tests/cpu_wait_test.cpp"
       ],
       "tier": "cpu",
       "enabled": true,

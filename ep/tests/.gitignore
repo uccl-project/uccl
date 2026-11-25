@@ -3,3 +3,4 @@ gpu_to_cpu_bench
 batched_gpu_to_cpu_bench
 rdma_addressing_test
 barrier_concurrent
+cpu_wait_test
