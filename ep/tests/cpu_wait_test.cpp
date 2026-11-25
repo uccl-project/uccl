@@ -28,7 +28,8 @@ std::pair<std::string, double> wait_error(std::string const& stream_error,
 void test_counts_that_arrive_end_the_wait() {
   int polls = 0;
   wait_for_gpu_counts([&] { return ++polls == 3; },
-                      [] { return std::string(); }, 600, kTimeout);
+                      [] { return std::string("unexpected stream query"); },
+                      600, kTimeout);
   assert(polls == 3);
 }
 

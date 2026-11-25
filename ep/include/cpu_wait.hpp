@@ -14,11 +14,15 @@ template <typename Ready, typename StreamError>
 void wait_for_gpu_counts(Ready ready, StreamError stream_error,
                          int timeout_secs, char const* timeout_message) {
   auto const start = std::chrono::high_resolution_clock::now();
+  unsigned polls = 0;
   while (!ready()) {
-    std::string const error = stream_error();
-    if (!error.empty())
-      throw std::runtime_error("DeepEP error: local CUDA stream failed: " +
-                               error);
+    // Short waits need only mapped-memory reads, without entering the driver.
+    if (++polls % 256 == 0) {
+      std::string const error = stream_error();
+      if (!error.empty())
+        throw std::runtime_error("DeepEP error: local CUDA stream failed: " +
+                                 error);
+    }
     if (std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::high_resolution_clock::now() - start)
             .count() > timeout_secs) {
