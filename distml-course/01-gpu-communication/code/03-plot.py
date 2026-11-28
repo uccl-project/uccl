@@ -1,4 +1,9 @@
-"""Render the chapter's diagrams and measured curves as high-resolution PNGs."""
+"""Render the chapter's diagrams and measured curves as high-resolution PNGs.
+
+The host libibverbs bandwidth baseline reuses 02-bandwidth.csv at the same
+message sizes. Those perftest averages have one outstanding write; the three
+GPU-initiated curves show medians and ranges from 03-network.csv.
+"""
 
 from pathlib import Path
 import csv
@@ -91,9 +96,9 @@ plt.close(fig)
 with (root / "03-fifo.csv").open() as source:
     fifo_rows = list(csv.DictReader(source))
 fifo_styles = {
-    "nccl": ("NCCL GIN · 128 B", "#626970"),
-    "kiwi": ("KIWI · 16 B", "#b18a65"),
-    "msccl": ("UCCL-EP · 16 B", blue),
+    "nccl": ("NCCL GIN proxy", "#626970"),
+    "kiwi": ("KIWI proxy", "#b18a65"),
+    "msccl": ("UCCL-EP proxy", blue),
 }
 fig, ax = plt.subplots(figsize=(10, 4.6))
 threads = [1, 2, 4]
@@ -135,7 +140,22 @@ if not path.exists():
         "03-proxy.png generated; 03-network.csv is required for measured plots"
     )
 rows = list(csv.DictReader(path.open()))
+with (root / "02-bandwidth.csv").open() as source:
+    host_rows = list(csv.DictReader(source))
+bandwidth_sizes = {int(row["bytes"]) for row in rows if row["one_outstanding"] == "1"}
+host_bandwidth = {
+    int(row["bytes_per_write"]): [float(row["average_gbit_s"])]
+    for row in host_rows
+    if row["outstanding_writes"] == "1"
+    and int(row["inflight_bytes"]) == int(row["bytes_per_write"])
+    and int(row["bytes_per_write"]) in bandwidth_sizes
+}
+if host_bandwidth.keys() != bandwidth_sizes:
+    raise ValueError(
+        "Host bandwidth measurements must cover every plotted message size"
+    )
 styles = {
+    "host": ("Host libibverbs", "#3b7b68", "D"),
     "direct": ("GPUNetIO IBGDA · GPU", "#343a40", "o"),
     "direct_cta": ("GPUNetIO IBGDA · CTA", "#343a40", "D"),
     "direct_warp": ("GPUNetIO IBGDA · warp", "#343a40", "v"),
@@ -147,13 +167,18 @@ for one, filename in [("1", "03-bandwidth.png"), ("0", "03-message-rate.png")]:
     for kind, (label, color, marker) in styles.items():
         if one == "1" and kind == "direct":
             label = "GPUNetIO IBGDA"
-        group = {}
-        for r in rows:
-            if r["backend"] == kind and r["one_outstanding"] == one:
-                x = int(r["bytes"] if one == "1" else r["gpu_warps"])
-                group.setdefault(x, []).append(
-                    float(r["gbps"] if one == "1" else r["mops"])
-                )
+        if kind == "host":
+            if one != "1":
+                continue
+            group = host_bandwidth
+        else:
+            group = {}
+            for r in rows:
+                if r["backend"] == kind and r["one_outstanding"] == one:
+                    x = int(r["bytes"] if one == "1" else r["gpu_warps"])
+                    group.setdefault(x, []).append(
+                        float(r["gbps"] if one == "1" else r["mops"])
+                    )
         xs = sorted(group)
         if not xs:
             continue

@@ -30,7 +30,6 @@ distml-course/
     03-ibgda.md
     04-topology.md
     05-congestion.md
-    06-troubleshooting.md
     images/                         # Shared figures, prefixed by chapter number
       01-topologies.png
       02-bandwidth.png
@@ -40,10 +39,10 @@ distml-course/
       02-bench.py
       03-plot.py
       ...
-  02-collective-communication/       # Chapters 07–11
-  03-ml-parallelism/                 # Chapters 12–16
-  04-kernel-fusion/                  # Chapters 17–21
-  05-accelerator-interconnect/       # Chapters 22–24
+  02-collective-communication/       # Chapters 06–10
+  03-ml-parallelism/                 # Chapters 11–15
+  04-kernel-fusion/                  # Chapters 16–20
+  05-accelerator-interconnect/       # Chapters 21–23
   webs/
     package.json                    # Web dependencies and commands
     .npmrc                          # Keeps pnpm-lock.yaml at the course root
@@ -137,7 +136,7 @@ automatically. To reorder chapters, change `part` and `order`; chapter numbers
 are assigned across the whole course.
 
 Part folders use `01-` through `05-` prefixes. Chapter filenames use global
-`01-` through `24-` prefixes, continuing across parts rather than restarting
+`01-` through `23-` prefixes, continuing across parts rather than restarting
 within each part. Keep these prefixes in sync when adding or reordering
 chapters. The `part` and `order` fields control the reading order.
 
@@ -145,7 +144,7 @@ Every chapter sets an explicit `slug`, so folder and filename numbers do not
 appear in URLs. For example:
 
 ```text
-02-collective-communication/09-nccl.md
+02-collective-communication/08-nccl.md
 → /distml/collective-communication/nccl/
 ```
 
@@ -169,17 +168,17 @@ Prefix each filename with the owning chapter's two-digit number. Overview figure
 
 ```text
 02-collective-communication/
-  09-nccl.md
-  images/09-ring-allreduce.png
-  code/09-benchmark.cu
+  08-nccl.md
+  images/08-ring-allreduce.png
+  code/08-benchmark.cu
 ```
 
 The site publishes assets under `/distml/` followed by their path from the
 course root. Use absolute site paths and descriptive alt text:
 
 ```markdown
-![A four-rank ring allreduce schedule](/distml/02-collective-communication/images/09-ring-allreduce.png)
-[Download the benchmark](/distml/02-collective-communication/code/09-benchmark.cu)
+![A four-rank ring allreduce schedule](/distml/02-collective-communication/images/08-ring-allreduce.png)
+[Download the benchmark](/distml/02-collective-communication/code/08-benchmark.cu)
 ```
 
 Images are served at their original resolution. Existing links to assets from
@@ -194,14 +193,16 @@ chapter's numeric prefix, as
 Link between chapters with their full site paths, such as
 `[NCCL](/distml/collective-communication/nccl/)`. Link a project, GPU model,
 or source file directly from its name. For a claim drawn from a paper, blog
-post, or guide, place a Markdown footnote beside the claim. Reuse the same
-footnote when citing the source again. End the text with `## References` and
+post, or guide, place a Markdown footnote immediately after the relevant word
+or phrase, with a space before the marker, rather than appending it after a
+period or at the end of the sentence. Reuse the same footnote when citing the
+source again. End the text with `## References` and
 give each source's authors or organization, title, publication details when
 available, and full clickable URL.
 
 ```markdown
 The [UCCL](https://github.com/uccl-project/uccl) project provides GPU communication libraries.
-Each DGX H100 GPU connects to NVSwitch over NVLink [^1].
+Each DGX H100 GPU [^1] connects to NVSwitch over NVLink.
 
 ## References
 

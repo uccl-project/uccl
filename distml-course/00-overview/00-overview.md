@@ -10,7 +10,7 @@ type: overview
 
 Distributed ML workloads are popular nowadays, not only for large-scale LLM training but also for smaller-scale LLM serving.
 In these workloads, multiple GPUs or accelerators interconnected via communication links usually hold the LLM model and related state to synchronously finish the task.
-Examples include training GPT-6 Astra on ~100K NVIDIA NVL72 GB300 GPUs [^1] and serving Kimi K3 on 16 NVIDIA DGX Spark systems [^2].
+Examples include training GPT-6 Astra [^1] on ~100K NVIDIA NVL72 GB300 GPUs and serving Kimi K3 [^2] on 16 NVIDIA DGX Spark systems.
 
 <p align="center">
   <a href="https://x.com/JensenHuang/status/2096700264569090384"><img src="/distml/00-overview/images/00-pretraining-gpus.png" alt="Jensen Huang reports that GPT-6 Astra trained on roughly 100,000 NVIDIA Grace Blackwell GPUs." width="50%"/></a>
@@ -33,9 +33,8 @@ GPU communication is also heterogeneous, making it one of the most challenging t
 * <u>Scale-up domain:</u> e.g., NVLink from NVIDIA, Infinity Fabric from AMD, ICI (Inter-Chip Interconnect) from Google TPU, NeuronLink and NeuronSwitch from Amazon Trainium. These domains usually have TB/s of per-chip communication bandwidth and a smaller radius covering dozens of GPUs/accelerators. ICI is an exception in that it can support up to 9,216 chips on TPU v7.
 * <u>Scale-out domain:</u> mostly RDMA. Almost every chip vendor makes RDMA NICs (network interface cards), including NVIDIA, Broadcom, and AMD, and even cloud providers like AWS offer them (e.g., EFA). One GPU could have 400–1600 Gb/s or 50–200 GB/s, depending on the generation.
 
-**Collective communication:** Once we have many, many GPUs, the distributed ML system engineers need a way to program this GPU communication, and that is exactly why collective communication comes into play. Typical collectives include allreduce, allgather, and reducescatter, which are widely used in LLM training and serving workloads. Within these collectives, industry cares very much about three things:
+**Collective communication:** Once we have many, many GPUs, the distributed ML system engineers need a way to program this GPU communication, and that is exactly why collective communication comes into play. Typical collectives include allreduce, allgather, and reducescatter, which are widely used in LLM training and serving workloads. Within these collectives, industry cares very much about two things:
 * <u>Performance:</u> of course, whether it can reach the hardware limit, also called the line rate.
-* <u>Numeric precision:</u> this is a subtle topic and does not get covered well by the widely used NCCL library.
 * <u>Fault tolerance:</u> fortunately, NCCL is adding some support for this, though progress is slow and the support is still immature.
 
 **ML parallelism:** Once we have the collective programmable abstraction, ML parallelism becomes a natural next step to distribute model weights and states across many GPUs and achieve the ultimate goal. Typical parallelism includes data parallelism, tensor parallelism, expert parallelism, context or sequence parallelism, and pipeline parallelism. These forms of parallelism are usually tightly coupled with LLM compute operations and partition compute among multiple GPUs with the aid of collective communication.

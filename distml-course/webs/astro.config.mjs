@@ -23,6 +23,7 @@ export default defineConfig({
   outDir: "../dist",
   trailingSlash: "always",
   redirects: {
+    "/gpu-communication/troubleshooting": "/distml/gpu-communication/congestion/#troubleshooting",
     "/kernel-fusion/compute-communication-overlap": "/distml/#kernel-fusion",
     "/kernel-fusion/kernel-fusion": "/distml/#kernel-fusion",
     "/kernel-fusion/e2e-example": "/distml/kernel-fusion/sm-scheduling/#e2e-example-impl--optimization",

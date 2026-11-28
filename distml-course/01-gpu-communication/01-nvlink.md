@@ -11,15 +11,15 @@ order: 1
 
 The GPU scale-up domain aims to connect dozens of GPUs with as much bandwidth as possible. Both NVIDIA and AMD GPUs have scale-up domains, but they implement different mechanisms under the hood.
 
-* In an NVIDIA NVSwitch system, each GPU connects to switches over NVLink. The switches give every GPU a path to every other GPU, so GPU A can use its full NVLink bandwidth to talk to GPU B (up to 450 GB/s in one direction on a DGX H100) [^1].
-* AMD's eight-GPU MI300X platform uses direct Infinity Fabric links. GPU A can talk to GPU B at up to 64 GB/s in one direction, and it can talk to all seven peers at the same time for a total of 7 × 64 = 448 GB/s [^2].
+* In an NVIDIA NVSwitch system [^1], each GPU connects to switches over NVLink. The switches give every GPU a path to every other GPU, so GPU A can use its full NVLink bandwidth to talk to GPU B (up to 450 GB/s in one direction on a DGX H100).
+* AMD's eight-GPU MI300X platform [^2] uses direct Infinity Fabric links. GPU A can talk to GPU B at up to 64 GB/s in one direction, and it can talk to all seven peers at the same time for a total of 7 × 64 = 448 GB/s.
 * AMD's newer [Helios](https://www.amd.com/en/products/rackscale-solutions/helios.html) platform uses a switched UALink-over-Ethernet fabric.
 
 ![](/distml/01-gpu-communication/images/01-topologies.png)
 
-GPUs can read and write peer memory over the scale-up fabric just as they read and write their local memory. The table below shows the scale-up domain specs for different generations of GPUs. Note that the scale-up bandwidth figures in the table are per GPU, with read and write bandwidth combined. Take NVIDIA GB300 NVLink 5 as an example. It has 1.8 TB/s of bidirectional bandwidth per GPU, or 900 GB/s per direction. There are 18 links at 100 GB/s each, counting both directions [^3]. A copy from GPU 0 to GPU 1 therefore has a 900 GB/s ceiling.
+GPUs can read and write peer memory over the scale-up fabric just as they read and write their local memory. The table below shows the scale-up domain specs for different generations of GPUs. Note that the scale-up bandwidth figures in the table are per GPU, with read and write bandwidth combined. Take NVIDIA GB300 NVLink 5 [^3] as an example. It has 1.8 TB/s of bidirectional bandwidth per GPU, or 900 GB/s per direction. There are 18 links at 100 GB/s each, counting both directions. A copy from GPU 0 to GPU 1 therefore has a 900 GB/s ceiling.
 
-Mentally, I usually think of NVLink 5 as dozens of RDMA NICs embedded around the edge of the GPU chip and using memory read/write semantics instead of RDMA messaging semantics. We will see a more literal version in Part 5 of the course: Meta's MTIA 300 embeds RDMA NICs for scale-up and scale-out [^4], and Microsoft's Maia 200 integrates a NIC with a custom transport for Ethernet scale-up [^5].
+Mentally, I usually think of NVLink 5 as dozens of RDMA NICs embedded around the edge of the GPU chip and using memory read/write semantics instead of RDMA messaging semantics. We will see a more literal version in Part 5 of the course: Meta's MTIA 300 [^4] embeds RDMA NICs for scale-up and scale-out, and Microsoft's Maia 200 [^5] integrates a NIC with a custom transport for Ethernet scale-up.
 
 | GPU in the specified system | HBM per GPU | Scale-up domain | Peak send + receive per GPU | GPUs in domain | How GPUs connect |
 | --- | ---: | --- | ---: | ---: | --- |
@@ -43,7 +43,7 @@ Suppose GPU 0 has just computed a tile in its own memory and we want GPU 1 to us
 
 Let's start on the receiving side. Process 1 calls `cudaMalloc` on GPU 1 and gets a pointer to the allocated memory, which we store in `inbox`.
 If we send that pointer directly to process 0 over a TCP socket, the address is invalid in process 0 because it has not been mapped into GPU 0's address space.
-Instead, we will let process 1 export a CUDA IPC handle for the allocation and send that handle to process 0, which then opens the handle to map the allocated memory region as `peer_inbox` [^6]. We can transfer the handle over a TCP socket, an MPI connection, or any other channel that can carry its opaque bytes.
+Instead, we will let process 1 export a CUDA IPC handle [^6] for the allocation and send that handle to process 0, which then opens the handle to map the allocated memory region as `peer_inbox`. We can transfer the handle over a TCP socket, an MPI connection, or any other channel that can carry its opaque bytes.
 
 ```cpp
 // Receiver process, process 1, GPU 1
@@ -64,7 +64,7 @@ cudaIpcOpenMemHandle(&peer_inbox, received, cudaIpcMemLazyEnablePeerAccess);
 
 Look at `inbox` and `peer_inbox` together. Both point into the *same allocation on GPU 1*. Process 1 uses the first pointer to read the tile. Process 0 uses the second to write it. So far, we've moved a handle across the socket and zero bytes of the tile. We can reuse this mapping for every tile. After the last transfer finishes, process 0 can call `cudaIpcCloseMemHandle(peer_inbox)` and tell process 1 it can free the buffer once its own work is done.
 
-If our two GPUs are on different hosts in the same NVL72 rack, we can keep the same store in the kernel. What changes is how we obtain the peer pointer. The owner now creates an exportable allocation with `cuMemCreate` and shares a fabric handle (`CU_MEM_HANDLE_TYPE_FABRIC`). The sender imports it with `cuMemImportFromShareableHandle`, reserves and maps a virtual address, and grants GPU 0 access with `cuMemSetAccess`. With more peers, we can keep one mapped base pointer per rank. That's how Hazy Research lets a kernel find a remote tile using just a rank and an offset [^7].
+If our two GPUs are on different hosts in the same NVL72 rack, we can keep the same store in the kernel. What changes is how we obtain the peer pointer. The owner now creates an exportable allocation with `cuMemCreate` and shares a fabric handle (`CU_MEM_HANDLE_TYPE_FABRIC`). The sender imports it with `cuMemImportFromShareableHandle`, reserves and maps a virtual address, and grants GPU 0 access with `cuMemSetAccess`. With more peers, we can keep one mapped base pointer per rank. That's how Hazy Research [^7] lets a kernel find a remote tile using just a rank and an offset.
 
 One important caveat often gets missed in practice. You can call `cudaIpcGetMemHandle` on any valid GPU memory address to get a handle, even if that address is at an offset within a region allocated by `cudaMalloc`. When the receiving process opens the handle, `peer_inbox` points to the base of that allocation rather than to the address at the original offset. We usually use `cuMemGetAddressRange` to find the base address and size in bytes of the allocation containing a given pointer.
 
@@ -74,7 +74,7 @@ Now we can pass `peer_inbox` to a kernel on GPU 0. Let's cast it to the tile's e
 
 * If the tile starts in HBM, the thread also needs to load the data. Here's the **register copy** from our benchmark, with `src` on GPU 0 and `dst` on GPU 1. Read the first loop from the perspective of two neighboring lanes. At the same `j`, they load adjacent 16-byte vectors. Now follow just one lane through all eight iterations. It can issue eight independent loads before the second loop needs any of the results. That's how we keep more bytes in flight.
 * If our GEMM already has a whole tile in shared memory, we can use the **Tensor Memory Accelerator (TMA)**. One thread can issue a bulk store from shared memory to `peer_inbox`, leaving the other threads free to work. A consumer can do the reverse with a TMA load from peer memory into its local shared memory.
-* For a whole contiguous tensor already sitting in HBM, we can also ask the **copy engine (DMA)** to do the work without using any SMs. From the host, we enqueue `cudaMemcpyPeerAsync(dst, 1, src, 0, bytes, stream)`, which leaves the SMs available for our GEMM. Usually, only the host can invoke the DMA engine, but CUDA 13.5 (November 4, 2026 [^8]) supports invoking it from a device kernel.
+* For a whole contiguous tensor already sitting in HBM, we can also ask the **copy engine (DMA)** to do the work without using any SMs. From the host, we enqueue `cudaMemcpyPeerAsync(dst, 1, src, 0, bytes, stream)`, which leaves the SMs available for our GEMM. Usually, only the host can invoke the DMA engine, but CUDA 13.5 [^8] (November 4, 2026) supports invoking it from a device kernel.
 
 ```cpp
 // src and dst are uint4 pointers. base indexes a full block-sized tile.
@@ -116,7 +116,7 @@ A counter works well when we need the whole tile. For smaller messages, we can m
 
 * **[LL8](https://github.com/microsoft/mscclpp/blob/feda3385954a1558cbfb1afd6356bcd744bbce8c/include/mscclpp/packet_device.hpp)** packs a 4-byte value and a 4-byte message number, called an *epoch*, into one aligned 8-byte packet. GPU 1 reads both fields in one load, so it can distinguish `(42, 1)` from `(42, 2)` even when the value is unchanged.
 * **[LL128](https://github.com/NVIDIA/nccl/blob/master/src/device/prims_ll128.h)** uses one 8-byte epoch flag for 120 bytes of data in a 128-byte line. GPU 1 waits for the expected epoch before consuming the line. This relies on the link making all 120 data bytes visible by the time GPU 1 sees the new flag. This works because NVLink transmits data in units of at least 128 bytes.
-* A **sentinel** is a value reserved to mean “empty.” For positive integers, we can reserve zero, consume each nonzero value, and reset the slot to zero [^9]. All three still need an acknowledgement or a schedule that prevents GPU 0 from overwriting unread data.
+* A **sentinel** [^9] is a value reserved to mean “empty.” For positive integers, we can reserve zero, consume each nonzero value, and reset the slot to zero. All three still need an acknowledgement or a schedule that prevents GPU 0 from overwriting unread data.
 
 The following table shows the round-trip times we measured with one warp running on each GB300 as we sent **120 bytes each way** (one LL128 line or 30 LL8 packets). GPU 1 received the full message before replying. Round-trip time (RTT) includes polling, payload checks, and sentinel resets, and excludes kernel launches. Both GB300 benchmarks report the median of five run averages, each over 8,192 round trips after 256 warm-ups. [CUDA benchmark for all four protocols](/distml/01-gpu-communication/code/01-sync.cu) · [Results](/distml/01-gpu-communication/code/01-sync.csv)
 

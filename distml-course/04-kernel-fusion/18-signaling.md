@@ -13,7 +13,7 @@ order: 3
 
 ## NVLS offloading for signaling
 
-With NVLink SHARP (NVLS), a GPU can signal its arrival at a barrier with one multicast increment. NVSwitch distributes the increment to the participating GPUs, and each GPU can poll its local arrival counter [^1].
+With NVLink SHARP (NVLS) [^1], a GPU can signal its arrival at a barrier with one multicast increment. NVSwitch distributes the increment to the participating GPUs, and each GPU can poll its local arrival counter.
 
 ## References
 

@@ -18,4 +18,16 @@ Manging RDMA network fabric at scale is challenging, especially when handling ne
 
 ## Balancing traffic across paths
 
-## Does scale-up domain have congestion? 
+## Does scale-up domain have congestion?
+
+## Troubleshooting
+
+https://uccl-project.github.io/posts/debug-nccl/
+
+### What to measure
+
+PFC counters
+
+### Correlating symptoms
+
+### Faults and degraded links
