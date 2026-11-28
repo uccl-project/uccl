@@ -294,14 +294,22 @@
   font-size: clamp(2rem, 4vw, 3rem);
 }
 .course-page-contents {
+  display: flex;
+  flex-direction: column;
   position: sticky;
   top: calc(var(--course-header-height) + var(--column-top));
   align-self: start;
   max-height: calc(100dvh - var(--course-header-height) - var(--column-top) - 1.5rem);
-  overflow-y: auto;
   margin-top: var(--column-top);
   padding: 0 1rem;
   border-left: 1px solid var(--course-line);
+}
+.course-page-contents > p {
+  flex-shrink: 0;
+}
+.course-page-contents nav {
+  min-height: 0;
+  overflow-y: auto;
 }
 .course-page-contents.is-compact {
   display: none;
@@ -417,6 +425,7 @@
     z-index: 20;
     background: #fff;
     max-height: calc(100dvh - var(--course-header-height) - 1rem);
+    overflow-y: auto;
     max-width: 780px;
     margin: 0 auto 2rem;
     padding: 0.75rem 0;
