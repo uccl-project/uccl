@@ -34,10 +34,9 @@ also do not measure congested multi-tenant traffic, all-to-all traffic, or recov
 | [GPUNetIO](https://github.com/NVIDIA-DOCA/gpunetio) | `d30aa937093e702c0942b1733a867d5b8d47b697` | Host setup, GPU WQE posting, doorbells, completions |
 | [MSCCL++](https://github.com/microsoft/mscclpp) | `215f073f755b454047a6cd550c8a13e013447895` | Actual `FifoDeviceHandle::push` and `sync` |
 | [NCCL](https://github.com/NVIDIA/nccl) | `7b83616df3ae082a1f32bb74c27458bfe8153a13` (`v2.31.2-1`) | Actual 128-byte `nccl::gin::proxy::postGfd` |
-| [NVSHMEM](https://github.com/NVIDIA/nvshmem) | `cffd2a5` | Reference for the reproduced 32-byte `transfer_dma` protocol |
 | [KIWI](https://github.com/AMDResearch/kiwi) | `2b54dea2827612d758180fe63ce97e207bd07a99` | Reference for the CUDA SPSC queue design |
 
-These are queue/design microbenchmarks, not full NCCL, NVSHMEM, UCCL-EP, or KIWI
+These are queue/design microbenchmarks, not full NCCL, UCCL-EP, or KIWI
 library benchmarks. KIWI's upstream implementation is HIP/AMD; the measured
 KIWI-style path is a small CUDA adaptation in `03-queues.cuh`. The UCCL-EP-style path
 uses actual MSCCL++ device FIFO operations plus the host verbs code in
@@ -69,11 +68,7 @@ pinned to cores 1–4; no CPU or GPU clocks are locked.
 
 `03-fifo.csv` contains 21 measurements across the seven displayed configurations.
 The internal backend name `msccl` identifies the UCCL-EP FIFO row and its MSCCL++
-device implementation. No NIC operation is in this timed region. The earlier
-64-warp measurements, including NVSHMEM, are preserved in
-[03-fifo-64warps.csv](03-fifo-64warps.csv) with their
-[original harness](03-fifo-bench-64warps.cu). The [FIFO audit](03-fifo-audit.md) and
-[earlier scaling checks](03-fifo-scaling.md) describe that historical configuration.
+device implementation. No NIC operation is in this timed region.
 
 All queues have 1,024 slots **per queue**, not an equal total byte budget:
 
@@ -123,13 +118,12 @@ retains some variation with launch geometry and fresh process state. The main
 this control does not establish that every row is limited exclusively by CPU
 instructions. In particular, sharding also changes GPU reservation contention,
 and FIFO publication and credit traffic remain part of the measurement.
-The earlier 64-warp configurations are not directly comparable: their launch
-shape differs, and KIWI now has 1,024 SPSC queues instead of 64.
 
 Reproduce the control with:
 
 ```sh
 python3 03-run-experiments.py --suite fifo --fifo-warps-per-cta 16 --output sm-control
+cp sm-control/03-fifo.csv 03-fifo-sm-control.csv
 ```
 
 ## Network measurement
@@ -250,7 +244,7 @@ a receiver address. Its defaults are `--fifo-warps 1024`,
 `--fifo-binary` selects an alternate executable name.
 `--rate-backends` selects among `direct,direct_cta,direct_warp,msccl,kiwi`;
 `--warps-per-cta` controls the common packing (eight in the published rate sweep).
-For a manual network invocation, set all five `DISTML_*` variables shown in
+For a manual network invocation, set all six `DISTML_*` variables shown in
 `03-run-experiments.py`; `DISTML_BYTES` and `DISTML_WARPS` are required by the host
 adaptation.
 
@@ -268,10 +262,6 @@ three PNGs. The diagram is 3,520 × 1,376 pixels; the plots are 3,200 × 1,472 p
 - [Experiment runner](03-run-experiments.py)
 - [Diagram and plot generator](03-plot.py)
 - [Write-then-atomic device kernels](03-write-then-atomic.cu)
-- [FIFO audit findings](03-fifo-audit.md), [data](03-fifo-audit.csv),
-  [benchmark](03-nvshmem-fifo-audit.cu), and [runner](03-run-fifo-audit.py)
-- [FIFO scaling and process variation](03-fifo-scaling.md),
-  [scaling data](03-fifo-scaling.csv), and [process repeats](03-fifo-process-repeat.csv)
 
 The upstream sources retain their own licenses. The host adaptation modifies a
 fresh checkout and retains GPUNetIO's BSD-3-Clause notices.
