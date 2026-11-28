@@ -180,8 +180,12 @@ the generated Pagefind index, so validate it after a production build.
 
 Develop changes on a feature branch and open a pull request in `uccl`. The
 repository-root `.github/workflows/distml-course.yml` checks types, builds all
-pages, and uploads the static course artifact. It only requests deployment after
-a successful build on `main`; PRs cannot use the deployment token.
+pages, and uploads the static course artifact. Automatic builds run on pull
+requests and pushes to `main` when `distml-course/**` or
+`.github/workflows/distml-course.yml` changes. Other UCCL changes do not trigger
+a course build. You can also run the workflow manually. It only requests
+deployment after a successful build on `main`; PRs cannot use the deployment
+token.
 
 The `notify-website` job sends `repository_dispatch` with event type
 `distml-updated` to `uccl-project/uccl-project.github.io`. That repository's
