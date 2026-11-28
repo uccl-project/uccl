@@ -1,0 +1,66 @@
+name: DistML course
+
+on:
+  pull_request:
+    paths:
+      - 'distml-course/**'
+      - '.github/workflows/distml-course.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'distml-course/**'
+      - '.github/workflows/distml-course.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distml-course-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: distml-course
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.11.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: distml-course/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distml-course
+          path: distml-course/dist
+          retention-days: 7
+
+  notify-website:
+    needs: build
+    if: github.repository == 'uccl-project/uccl' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Request website deployment from the latest main branches
+        env:
+          GH_TOKEN: ${{ secrets.DISTML_WEBSITE_DISPATCH_TOKEN }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Set the DISTML_WEBSITE_DISPATCH_TOKEN Actions secret in uccl. See distml-course/README.md."
+            exit 1
+          fi
+          gh api --method POST repos/uccl-project/uccl-project.github.io/dispatches \
+            -f event_type=distml-updated \
+            -f "client_payload[source_sha]=$SOURCE_SHA"

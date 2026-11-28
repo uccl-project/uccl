@@ -1,0 +1,7 @@
+host,queue,cpu_threads,gpu_warps,iterations_per_warp,milliseconds,mops,validation,repetition
+gh200_0,nvshmem,1,64,65536,81.806686,51.270919,verified,1
+gh200_0,nvshmem,1,64,65536,81.646301,51.371635,verified,2
+gh200_0,nvshmem,1,64,65536,76.180542,55.057419,verified,3
+gh200_1,nvshmem,1,64,65536,65.708290,63.832189,verified,1
+gh200_1,nvshmem,1,64,65536,65.434334,64.099438,verified,2
+gh200_1,nvshmem,1,64,65536,87.409348,47.984616,verified,3
