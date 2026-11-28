@@ -1,6 +1,8 @@
 /** @type {import('tailwindcss').Config} */
 export default {
   darkMode: "class",
+  // Markdown generates this accessibility class after Tailwind scans the sources.
+  safelist: ["sr-only"],
   content: [
     "./src/**/*.{astro,html,js,jsx,md,mdx,svelte,ts,tsx,vue}",
     "../00-overview/00-overview.{md,mdx}",
