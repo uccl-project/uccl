@@ -1,11 +1,55 @@
-"""Run serial, validated two-host measurements and retain CSV plus raw logs.
+r"""Run the Chapter 3 FIFO and network benchmarks; keep raw logs outside the course.
 
-Usage: python3 03-run-experiments.py [--suite smoke|fifo|network|all] [--output DIR]
-The servers need the binaries built as described in 03-experiments.md.
+Build in /tmp/distml-ibgda on the GH200 hosts with CUDA 13.2 and native IB.
+Pinned dependencies:
+  GPUNetIO: d30aa937093e702c0942b1733a867d5b8d47b697
+  MSCCL++:  215f073f755b454047a6cd550c8a13e013447895
+  NCCL:    7b83616df3ae082a1f32bb74c27458bfe8153a13 (v2.31.2-1)
+
+Place the course benchmark files in that scratch directory, then:
+  git clone https://github.com/NVIDIA-DOCA/gpunetio.git
+  git -C gpunetio checkout d30aa937093e702c0942b1733a867d5b8d47b697
+  git clone https://github.com/microsoft/mscclpp.git
+  git -C mscclpp checkout 215f073f755b454047a6cd550c8a13e013447895
+  git clone --branch v2.31.2-1 --depth 1 https://github.com/NVIDIA/nccl.git
+  make -C nccl/src /tmp/distml-ibgda/nccl/build/include/nccl.h CUDA_HOME=/usr/local/cuda
+  /usr/local/cuda/bin/nvcc -O3 -std=c++17 -arch=sm_90 \
+    -I mscclpp/include -I nccl/build/include -I nccl/src/include \
+    -Xcompiler -pthread 03-fifo-bench.cu -o fifo-bench
+
+For the network benchmark, build on both hosts:
+  make -C gpunetio lib -j8 CUDA_HOME=/usr/local/cuda CUDA_ARCH=90
+  python3 03-prepare-network.py
+  make -C gpunetio/examples/gpunetio_verbs_put_bw -j4 \
+    TOP_DIR=/tmp/distml-ibgda/gpunetio CUDA_HOME=/usr/local/cuda CUDA_ARCH=90
+  cp gpunetio/examples/gpunetio_verbs_put_bw/gpunetio_verbs_put_bw net-bench
+
+Run from a controller with SSH aliases for both servers:
+  python3 03-run-experiments.py --suite fifo --sender gh200_1 \
+    --output /tmp/distml-fifo-results
+  python3 03-run-experiments.py --suite network \
+    --sender gh200_0 --receiver gh200_1 --receiver-address PEER_IP \
+    --output /tmp/distml-network-results
+
+The chapter's FIFO figure uses 32 SMs x 32 warps, 65,536 commands per warp,
+one warmup and three timed launches. Every command is sequence-checked and
+every CTA's SM placement is verified. NCCL/MSCCL++ use their upstream posting
+code in a common consumer harness; KIWI is a CUDA adaptation of its SPSC design.
+The measured KIWI design follows AMDResearch/kiwi at
+2b54dea2827612d758180fe63ce97e207bd07a99. These are design microbenchmarks.
+
+Network tests use HBM at both ends, GPU doorbells for the direct paths, and
+byte validation after draining writes. The two proxy paths share host verbs
+code. Rates include completion, not just issue time. CPU proxies use cores
+1-4 and the main thread uses core 0. The measured NIC MTU was 4096.
+
+Copy only the resulting 03-fifo.csv and 03-network.csv into the course.
+Run 03-plot.py with Matplotlib to regenerate the chapter's four PNG figures.
 """
 
 import argparse
 import csv
+from itertools import product
 from pathlib import Path
 import re
 import shlex
@@ -16,7 +60,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument(
     "--suite", choices=["smoke", "fifo", "network", "all"], default="all"
 )
-parser.add_argument("--output", type=Path, default=Path("results"))
+parser.add_argument("--output", type=Path, default=Path("/tmp/distml03-results"))
 parser.add_argument("--sender", default="gh200_0")
 parser.add_argument("--receiver", default="gh200_1")
 parser.add_argument("--receiver-address")
@@ -31,6 +75,13 @@ parser.add_argument(
 parser.add_argument("--warps-per-cta", type=int, default=8)
 parser.add_argument("--binary", default="net-bench")
 parser.add_argument("--fifo-binary", default="fifo-bench")
+parser.add_argument(
+    "--fifo-queues",
+    nargs="+",
+    choices=["nccl", "msccl", "kiwi"],
+    default=["nccl", "msccl", "kiwi"],
+    help="FIFO implementations to measure with one, two, and four CPU proxies",
+)
 parser.add_argument("--fifo-warps", type=int, default=1024)
 parser.add_argument("--fifo-warps-per-cta", type=int, default=32)
 parser.add_argument("--fifo-iterations", type=int, default=65536)
@@ -158,7 +209,7 @@ def network(kind, size, warps, proxies, single, iterations, repetition, writer, 
 
 if args.suite in ("fifo", "all"):
     with (args.output / "03-fifo.csv").open("w") as out:
-        w = csv.writer(out)
+        w = csv.writer(out, lineterminator="\n")
         w.writerow(
             [
                 "host",
@@ -176,15 +227,7 @@ if args.suite in ("fifo", "all"):
             ]
         )
         for host in (args.sender,):
-            for kind, proxies in [
-                ("nccl", 1),
-                ("msccl", 1),
-                ("msccl", 2),
-                ("msccl", 4),
-                ("kiwi", 1),
-                ("kiwi", 2),
-                ("kiwi", 4),
-            ]:
+            for kind, proxies in product(args.fifo_queues, (1, 2, 4)):
                 # One in-process warmup and three timed runs with the same queues.
                 command = [
                     "timeout",
@@ -237,7 +280,7 @@ if args.suite in ("fifo", "all"):
 
 if args.suite in ("network", "smoke", "all"):
     with (args.output / "03-network.csv").open("w") as out:
-        w = csv.writer(out)
+        w = csv.writer(out, lineterminator="\n")
         w.writerow(
             [
                 "backend",

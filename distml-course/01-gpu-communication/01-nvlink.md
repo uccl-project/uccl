@@ -87,7 +87,7 @@ for (int j = 0; j < 8; ++j)
   dst[base + j * blockDim.x + threadIdx.x] = value[j];
 ```
 
-So how many SMs should we give the copy kernel? This depends on the specific GPU generation. Let's try a 256 MiB push from HBM on one GB300 GPU to HBM on another over NVLink 5 (1.8 TB/s bidirectional bandwidth). We timed copies with CUDA events on the sender's stream and limited each SM to one resident block, so launching 16 blocks gave the copy kernel 16 SMs. Each point below is the median of five batches of eight copies after warm-up. We checked the destination after every configuration. [Download the CUDA benchmark](/distml/01-gpu-communication/code/01-bench.cu)
+So how many SMs should we give the copy kernel? This depends on the specific GPU generation. Let's try a 256 MiB push from HBM on one GB300 GPU to HBM on another over NVLink 5 (1.8 TB/s bidirectional bandwidth). We timed copies with CUDA events on the sender's stream and limited each SM to one resident block, so launching 16 blocks gave the copy kernel 16 SMs. Each point below is the median of five batches of eight copies after warm-up. We checked the destination after every configuration. [CUDA benchmark](/distml/01-gpu-communication/code/01-bench.cu) · [Results](/distml/01-gpu-communication/code/01-bandwidth.csv)
 
 <p align="center">
   <img src="/distml/01-gpu-communication/images/01-gb300-bandwidth.png" alt="One-way bandwidth between two GB300 GPUs. Register and TMA copies both reach about 700 GB/s at 16 SMs and plateau. The copy engine reaches 768 GB/s." width="760"/>
@@ -118,7 +118,7 @@ A counter works well when we need the whole tile. For smaller messages, we can m
 * **[LL128](https://github.com/NVIDIA/nccl/blob/master/src/device/prims_ll128.h)** uses one 8-byte epoch flag for 120 bytes of data in a 128-byte line. GPU 1 waits for the expected epoch before consuming the line. This relies on the link making all 120 data bytes visible by the time GPU 1 sees the new flag. This works because NVLink transmits data in units of at least 128 bytes.
 * A **sentinel** is a value reserved to mean “empty.” For positive integers, we can reserve zero, consume each nonzero value, and reset the slot to zero [^9]. All three still need an acknowledgement or a schedule that prevents GPU 0 from overwriting unread data.
 
-The following table shows the round-trip times we measured with one warp running on each GB300 as we sent **120 bytes each way** (one LL128 line or 30 LL8 packets). GPU 1 received the full message before replying. Round-trip time (RTT) includes polling, payload checks, and sentinel resets, and excludes kernel launches. Both GB300 benchmarks report the median of five run averages, each over 8,192 round trips after 256 warm-ups. [CUDA benchmark for all four protocols](/distml/01-gpu-communication/code/01-sync.cu)
+The following table shows the round-trip times we measured with one warp running on each GB300 as we sent **120 bytes each way** (one LL128 line or 30 LL8 packets). GPU 1 received the full message before replying. Round-trip time (RTT) includes polling, payload checks, and sentinel resets, and excludes kernel launches. Both GB300 benchmarks report the median of five run averages, each over 8,192 round trips after 256 warm-ups. [CUDA benchmark for all four protocols](/distml/01-gpu-communication/code/01-sync.cu) · [Results](/distml/01-gpu-communication/code/01-sync.csv)
 
 | Approach | Measured RTT | How GPU 1 detects arrival | Tradeoff |
 | --- | ---: | --- | --- |

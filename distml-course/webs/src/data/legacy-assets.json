@@ -10,11 +10,8 @@
   "01-gpu-communication/02-rdma/bandwidth.png": "01-gpu-communication/images/02-bandwidth.png",
   "01-gpu-communication/02-rdma/gpu-visibility.png": "01-gpu-communication/images/02-gpu-visibility.png",
   "01-gpu-communication/02-rdma/queues.png": "01-gpu-communication/images/02-queues.png",
-  "01-gpu-communication/02-rdma/write-then-atomic.cpp": "01-gpu-communication/code/02-write-then-atomic.cpp",
   "01-gpu-communication/03-ibgda/bandwidth.png": "01-gpu-communication/images/03-bandwidth.png",
-  "01-gpu-communication/03-ibgda/experiments.md": "01-gpu-communication/code/03-experiments.md",
   "01-gpu-communication/03-ibgda/fifo-bench.cu": "01-gpu-communication/code/03-fifo-bench.cu",
-  "01-gpu-communication/03-ibgda/fifo-sm-control.csv": "01-gpu-communication/code/03-fifo-sm-control.csv",
   "01-gpu-communication/03-ibgda/fifo.csv": "01-gpu-communication/code/03-fifo.csv",
   "01-gpu-communication/03-ibgda/message-rate.png": "01-gpu-communication/images/03-message-rate.png",
   "01-gpu-communication/03-ibgda/network-kernel.cu": "01-gpu-communication/code/03-network-kernel.cu",
@@ -23,6 +20,5 @@
   "01-gpu-communication/03-ibgda/prepare-network.py": "01-gpu-communication/code/03-prepare-network.py",
   "01-gpu-communication/03-ibgda/proxy.png": "01-gpu-communication/images/03-proxy.png",
   "01-gpu-communication/03-ibgda/queues.cuh": "01-gpu-communication/code/03-queues.cuh",
-  "01-gpu-communication/03-ibgda/run-experiments.py": "01-gpu-communication/code/03-run-experiments.py",
-  "01-gpu-communication/03-ibgda/write-then-atomic.cu": "01-gpu-communication/code/03-write-then-atomic.cu"
+  "01-gpu-communication/03-ibgda/run-experiments.py": "01-gpu-communication/code/03-run-experiments.py"
 }

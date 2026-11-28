@@ -1,7 +1,8 @@
 // DistML queue microbenchmarks. The MSCCL++ and NCCL device posting paths
-// come from their upstream headers; see 03-experiments.md for pinned versions.
-// The KIWI-style queue below is a small CUDA adaptation of its LL8 SPSC design,
-// not the AMD KIWI implementation. It carries the same two 32-bit arguments.
+// come from their upstream headers; see 03-run-experiments.py for pinned
+// versions. The KIWI-style queue below is a small CUDA adaptation of its LL8
+// SPSC design, not the AMD KIWI implementation. It carries the same two 32-bit
+// arguments.
 #pragma once
 #include <cuda/atomic>
 #include <mscclpp/fifo_device.hpp>

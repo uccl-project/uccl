@@ -1,0 +1,5 @@
+protocol,payload_bytes,median_rtt_us,source
+Counter,120,8.30,published_table
+LL8,120,3.06,published_table
+LL128,120,3.42,published_table
+Sentinel,120,4.86,published_table

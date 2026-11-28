@@ -1,7 +1,7 @@
 # Writing the DistML Course
 
 All course source lives in `uccl/distml-course/`: chapters, Astro pages,
-components, TypeScript, CSS, figures, datasets, and example code. The website
+components, TypeScript, CSS, figures, datasets, and benchmark code. The website
 implementation lives in `webs/`; paths below are relative to `distml-course/`.
 
 Develop at `http://127.0.0.1:4322/distml/`. The published course remains at
@@ -35,9 +35,9 @@ distml-course/
       01-topologies.png
       02-bandwidth.png
       03-bandwidth.png
-    code/                           # Examples, measurements, and experiment notes
+    code/                           # Benchmarks, displayed results, and one plot script per chapter
       01-bench.cu
-      02-write-then-atomic.cpp
+      02-bench.py
       03-plot.py
       ...
   02-collective-communication/       # Chapters 07–11
@@ -65,7 +65,7 @@ distml-course/
 Chapter Markdown files sit directly in their numbered part folder. Each part
 shares one `images/` folder and one `code/` folder. Asset filenames start with
 the owning chapter number, such as `02-bandwidth.png` or `03-fifo.csv`. CSV
-data and experiment notes live with their code. Create asset folders only
+data used by the chapters lives with the benchmark code. Create asset folders only
 when needed; empty folders are not required.
 `dist/`, `node_modules/`, and Astro caches are generated and ignored by Git.
 
@@ -160,9 +160,11 @@ Retain this slug when renaming or moving the file to preserve its URL.
 
 ## Figures, code, and references
 
-Put figures in the part's shared `images/` folder and examples, CSV files, and
-experiment notes in its shared `code/` folder. Prefix each filename with the
-owning chapter's two-digit number. Overview figures use `00-` and belong in
+Put figures in the part's shared `images/` folder. Keep only formatted benchmark
+code (including required helpers), results shown in the chapter, and one
+`NN-plot.py` script per chapter in its shared `code/` folder. Keep intermediate
+logs, unused measurements, and standalone experiment notes out of `code/`.
+Prefix each filename with the owning chapter's two-digit number. Overview figures use `00-` and belong in
 `00-overview/images/`. For example:
 
 ```text
@@ -184,8 +186,9 @@ Images are served at their original resolution. Existing links to assets from
 the old layout remain available through `webs/src/data/legacy-assets.json`;
 new links should use the paths above. Only supported image, source, and data
 file types inside `images/` and `code/` are published. Chapter Markdown renders
-as pages; experiment notes in `code/` remain downloads. When regenerating
-figures, write them to `../images/` with the chapter's numeric prefix, as
+as pages. Run a chapter's `NN-plot.py` with Matplotlib installed to regenerate
+its measured plots from the adjacent CSVs. Write PNGs to `../images/` with the
+chapter's numeric prefix, as
 `01-gpu-communication/code/03-plot.py` does.
 
 Link between chapters with their full site paths, such as

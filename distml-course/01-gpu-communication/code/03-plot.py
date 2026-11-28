@@ -88,6 +88,47 @@ fig.subplots_adjust(left=0.015, right=0.99, top=0.99, bottom=0.015)
 fig.savefig(images / "03-proxy.png", facecolor="white")
 plt.close(fig)
 
+with (root / "03-fifo.csv").open() as source:
+    fifo_rows = list(csv.DictReader(source))
+fifo_styles = {
+    "nccl": ("NCCL GIN · 128 B", "#626970"),
+    "kiwi": ("KIWI · 16 B", "#b18a65"),
+    "msccl": ("UCCL-EP · 16 B", blue),
+}
+fig, ax = plt.subplots(figsize=(10, 4.6))
+threads = [1, 2, 4]
+bar_width = 0.22
+for index, (kind, (label, color)) in enumerate(fifo_styles.items()):
+    group = {}
+    for row in fifo_rows:
+        if row["queue"] == kind:
+            group.setdefault(int(row["cpu_threads"]), []).append(float(row["mops"]))
+    xs = [position + (index - 1) * bar_width for position in range(3)]
+    ys = [statistics.median(group[n]) for n in threads]
+    errors = [
+        [median - min(group[n]) for n, median in zip(threads, ys)],
+        [max(group[n]) - median for n, median in zip(threads, ys)],
+    ]
+    ax.bar(
+        xs,
+        ys,
+        width=bar_width * 0.85,
+        label=label,
+        color=color,
+        yerr=errors,
+        error_kw={"ecolor": "#30363c", "elinewidth": 1, "capsize": 3},
+    )
+ax.set_xticks(range(3), [str(n) for n in threads])
+ax.set_xlabel("CPU proxy threads")
+ax.set_ylabel("FIFO throughput (Mops/s)")
+ax.set_ylim(bottom=0)
+ax.set_axisbelow(True)
+ax.grid(axis="y", color="#e6e9ee", lw=0.7)
+ax.legend(loc="upper left", fontsize=15)
+fig.tight_layout(pad=1)
+fig.savefig(images / "03-fifo.png", facecolor="white")
+plt.close(fig)
+
 path = root / "03-network.csv"
 if not path.exists():
     raise SystemExit(
