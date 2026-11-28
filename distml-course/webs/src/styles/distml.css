@@ -81,7 +81,7 @@
   top: var(--course-header-height);
   align-self: start;
   max-height: calc(100dvh - var(--course-header-height));
-  padding: var(--column-top) 1.5rem 3rem;
+  padding: var(--column-top) 1.5rem 1.5rem;
 }
 .course-sidebar .course-nav {
   overflow-y: auto;
@@ -104,13 +104,16 @@
   padding: 0.5rem 0.65rem;
 }
 .course-nav-part {
-  margin-top: 1.75rem;
+  margin-top: 0.625rem;
+}
+.course-overview-link + .course-nav-part {
+  margin-top: 0.35rem;
 }
 .course-nav h2 {
   display: grid;
   gap: 0.1rem;
   padding: 0 0.65rem;
-  margin: 0 0 0.6rem;
+  margin: 0 0 0.25rem;
   font-size: 0.8125rem;
   font-weight: 700;
 }
