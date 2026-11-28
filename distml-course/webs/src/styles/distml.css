@@ -349,18 +349,6 @@
 .course-next {
   text-align: right;
 }
-.course-footer {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 1rem;
-  max-width: 780px;
-  margin: 4rem auto 0;
-  padding: 1.5rem 0;
-  border-top: 1px solid var(--course-line);
-  color: var(--course-muted);
-  font-size: 0.75rem;
-}
 
 @media (width > 900px) {
   .course-intro h1,
@@ -457,7 +445,6 @@
   .course-sidebar,
   .course-mobile-contents,
   .course-pagination,
-  .course-footer,
   .course-skip-link,
   .course-page-contents,
   .course-page-contents.is-compact {

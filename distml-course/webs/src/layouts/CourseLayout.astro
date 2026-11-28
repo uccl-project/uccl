@@ -42,7 +42,7 @@ const part = COURSE_PARTS.find((entry) => entry.number === chapter?.data.part);
     <header class="course-header" data-pagefind-ignore>
       <a href="/distml/" class="course-brand">DistML Course</a>
       <nav aria-label="Site navigation">
-        <a href="https://uccl-project.github.io/">UCCL blog</a>
+        <a href="https://github.com/uccl-project/uccl">Course repo</a>
         <a href="/distml/search/">Search</a>
       </nav>
     </header>
@@ -110,11 +110,6 @@ const part = COURSE_PARTS.find((entry) => entry.number === chapter?.data.part);
             )
           }
         </main>
-
-        <footer class="course-footer" data-pagefind-ignore>
-          <a href="/distml/">{COURSE_TITLE}</a>
-          <a href="https://uccl-project.github.io/">UCCL</a>
-        </footer>
       </div>
       {sections.length > 0 && <CoursePageContents sections={sections} />}
     </div>
