@@ -5,6 +5,7 @@
 
 node_modules/
 .astro/
+# Production output is generated at the course root.
 dist/
 .DS_Store
 __pycache__/

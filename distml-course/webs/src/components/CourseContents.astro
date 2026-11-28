@@ -1,0 +1,48 @@
+---
+import { COURSE_PARTS } from "../data/distml";
+import type { CourseChapter } from "@utils/distml";
+
+interface Props {
+  chapters: CourseChapter[];
+  currentSlug?: string;
+}
+
+const { chapters, currentSlug } = Astro.props;
+---
+
+<nav aria-label="Course contents" class="course-nav">
+  <a
+    href="/distml/"
+    class="course-overview-link"
+    aria-current={!currentSlug ? "page" : undefined}>Overview</a
+  >
+  {
+    COURSE_PARTS.map((part) => (
+      <section class="course-nav-part">
+        <h2>
+          <span>Part {part.number}</span>
+          {part.title}
+        </h2>
+        <ol>
+          {chapters
+            .filter((chapter) => chapter.data.part === part.number)
+            .map((chapter) => (
+              <li>
+                <a
+                  href={chapter.href}
+                  aria-current={
+                    chapter.id === currentSlug ? "page" : undefined
+                  }
+                >
+                  <span class="chapter-number" aria-hidden="true">
+                    {String(chapter.number).padStart(2, "0")}
+                  </span>
+                  <span>{chapter.data.title}</span>
+                </a>
+              </li>
+            ))}
+        </ol>
+      </section>
+    ))
+  }
+</nav>

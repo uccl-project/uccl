@@ -1,8 +1,8 @@
 # Writing the DistML Course
 
 All course source lives in `uccl/distml-course/`: chapters, Astro pages,
-components, TypeScript, CSS, figures, datasets, and example code. This directory
-is a standalone Astro project; paths below are relative to it.
+components, TypeScript, CSS, figures, datasets, and example code. The website
+implementation lives in `webs/`; paths below are relative to `distml-course/`.
 
 Develop at `http://127.0.0.1:4322/distml/`. The published course remains at
 <https://uccl-project.github.io/distml/>. Astro's `/distml` base keeps existing
@@ -18,29 +18,63 @@ the text.
 ## Files
 
 ```text
-src/content/distml/
-  00-overview.md              # Starting page content at /distml/
-  01-gpu-communication/       # Chapters 01–06
-  02-collective-communication/ # Chapters 07–11
-  03-ml-parallelism/          # Chapters 12–16
-  04-kernel-fusion/           # Chapters 17–21
-  05-accelerator-interconnect/ # Chapters 22–24
-src/data/distml.ts       # Course title, part titles, and descriptions
-src/content/config.ts   # Chapter frontmatter schema
-src/pages/              # Overview and generated chapter routes
-src/layouts/CourseLayout.astro
-src/components/CourseContents.astro
-src/components/CoursePageContents.astro
-src/styles/distml.css
-public/                 # Figures and other course assets
+distml-course/
+  README.md                         # Course development and publishing guide
+  pnpm-lock.yaml                    # Locked web dependencies
+  00-overview/
+    00-overview.md                   # Starting page at /distml/
+    images/
+  01-gpu-communication/
+    01-nvlink.md
+    02-rdma.md
+    03-ibgda.md
+    04-topology.md
+    05-congestion.md
+    06-troubleshooting.md
+    images/                         # Shared figures, prefixed by chapter number
+      01-topologies.png
+      02-bandwidth.png
+      03-bandwidth.png
+    code/                           # Examples, measurements, and experiment notes
+      01-bench.cu
+      02-write-then-atomic.cpp
+      03-plot.py
+      ...
+  02-collective-communication/       # Chapters 07–11
+  03-ml-parallelism/                 # Chapters 12–16
+  04-kernel-fusion/                  # Chapters 17–21
+  05-accelerator-interconnect/       # Chapters 22–24
+  webs/
+    package.json                    # Web dependencies and commands
+    .npmrc                          # Keeps pnpm-lock.yaml at the course root
+    astro.config.mjs
+    tailwind.config.mjs
+    tsconfig.json
+    public/logos/                   # Site-wide branding only
+    src/content.config.ts           # Loads numbered chapter files from the root
+    src/data/distml.ts              # Course and part titles/descriptions
+    src/pages/                      # Overview, chapter, and search pages
+    src/endpoints/                  # Downloadable figures, code, and data
+    src/layouts/
+    src/components/
+    src/styles/
+    src/utils/
+  dist/                             # Generated site; ignored by Git
 ```
+
+Chapter Markdown files sit directly in their numbered part folder. Each part
+shares one `images/` folder and one `code/` folder. Asset filenames start with
+the owning chapter number, such as `02-bandwidth.png` or `03-fifo.csv`. CSV
+data and experiment notes live with their code. Create asset folders only
+when needed; empty folders are not required.
+`dist/`, `node_modules/`, and Astro caches are generated and ignored by Git.
 
 The course has its own content collection. Chapters do not become blog posts or
 appear in the blog's RSS feed, tag lists, or categories. The standalone course
 search is available at `/distml/search/`.
 The combined website also includes chapters in its global `/search/` index.
 
-Edit the starting page content in `src/content/distml/00-overview.md`. Keep its
+Edit the starting page content in `00-overview/00-overview.md`. Keep its
 `type: overview` and `slug: overview` frontmatter and write ordinary Markdown below it, using `##`
 for section headings. The overview's `title`, `description`, and `author` fields
 control its heading, description, and byline. Its frontmatter is
@@ -62,7 +96,9 @@ chapter files.
 
 ## Write a chapter
 
-Edit the corresponding Markdown file in `src/content/distml/`. Write the chapter below its frontmatter; rename or remove headings as needed.
+Edit the Markdown file in its numbered part folder, such as
+`01-gpu-communication/02-rdma.md`. Write below its frontmatter;
+rename or remove headings as needed.
 Use this frontmatter:
 
 ```yaml
@@ -89,12 +125,13 @@ order: 1
 The layout supplies the chapter title as its H1. Start the body with `##`
 headings; these automatically populate the chapter's “On this page” links.
 Use `###` for subsections. Fenced code blocks, tables, links, images, and Markdown
-footnotes use the course's Markdown support. MDX chapters are also
-supported by the MDX integration.
+footnotes use the course's Markdown support. MDX chapters with the same naming
+pattern are also supported.
 
 ## Add or reorder chapters
 
-Add a `.md` file to the appropriate numbered part directory with the frontmatter above.
+Add a numbered `.md` file directly to the appropriate part folder with the
+frontmatter above.
 The overview, sidebar, chapter numbers, and previous/next links update
 automatically. To reorder chapters, change `part` and `order`; chapter numbers
 are assigned across the whole course.
@@ -108,7 +145,7 @@ Every chapter sets an explicit `slug`, so folder and filename numbers do not
 appear in URLs. For example:
 
 ```text
-src/content/distml/02-collective-communication/09-nccl.md
+02-collective-communication/09-nccl.md
 → /distml/collective-communication/nccl/
 ```
 
@@ -119,21 +156,37 @@ slug: collective-communication/nccl
 ```
 
 Retain this slug when renaming or moving the file to preserve its URL.
-`00-overview.md` renders at `/distml/` and is excluded from chapter numbering.
+`00-overview/00-overview.md` renders at `/distml/` and is excluded from chapter numbering.
 
 ## Figures, code, and references
 
-Under `public/`, mirror the chapter's path under `src/content/distml/`, using the Markdown filename without `.md` as the asset directory. Overview figures go in `public/00-overview/`. For example:
+Put figures in the part's shared `images/` folder and examples, CSV files, and
+experiment notes in its shared `code/` folder. Prefix each filename with the
+owning chapter's two-digit number. Overview figures use `00-` and belong in
+`00-overview/images/`. For example:
 
 ```text
-public/02-collective-communication/09-nccl/ring-allreduce.svg
+02-collective-communication/
+  09-nccl.md
+  images/09-ring-allreduce.png
+  code/09-benchmark.cu
 ```
 
-Reference them using an absolute site path and descriptive alt text:
+The site publishes assets under `/distml/` followed by their path from the
+course root. Use absolute site paths and descriptive alt text:
 
 ```markdown
-![A four-rank ring allreduce schedule](/distml/02-collective-communication/09-nccl/ring-allreduce.svg)
+![A four-rank ring allreduce schedule](/distml/02-collective-communication/images/09-ring-allreduce.png)
+[Download the benchmark](/distml/02-collective-communication/code/09-benchmark.cu)
 ```
+
+Images are served at their original resolution. Existing links to assets from
+the old layout remain available through `webs/src/data/legacy-assets.json`;
+new links should use the paths above. Only supported image, source, and data
+file types inside `images/` and `code/` are published. Chapter Markdown renders
+as pages; experiment notes in `code/` remain downloads. When regenerating
+figures, write them to `../images/` with the chapter's numeric prefix, as
+`01-gpu-communication/code/03-plot.py` does.
 
 Link between chapters with their full site paths, such as
 `[NCCL](/distml/collective-communication/nccl/)`. Link a project, GPU model,
@@ -161,20 +214,23 @@ Use Node.js 22 and pnpm 10.11.0. From the UCCL repository root:
 
 ```sh
 cd distml-course
-pnpm install --frozen-lockfile
-pnpm dev
+pnpm --dir webs install --frozen-lockfile
+pnpm --dir webs dev
 ```
 
 Open `http://127.0.0.1:4322/distml/`. To check types, render all routes, and build
 the search index:
 
 ```sh
-pnpm build
-pnpm preview
+pnpm --dir webs build
+pnpm --dir webs preview
 ```
 
 The production preview defaults to `http://127.0.0.1:4322/distml/`. Search needs
 the generated Pagefind index, so validate it after a production build.
+The commands run the web package from `webs/`, use the root `pnpm-lock.yaml`,
+and write the production site to `dist/`. Chapter edits reload during development.
+Restart the dev server after adding or renaming asset files so its routes refresh.
 
 ## Publish
 
