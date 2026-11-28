@@ -215,7 +215,10 @@ fails, fix the secret and rerun the failed job, or manually run the website's
 
 ### Initial rollout
 
-Land this course directory and its workflow on `uccl/main` first, then merge the
-website deployment PR. Dispatches sent before the website workflow reaches
-`main` have no listener. Merging the website PR then triggers the initial combined
-deployment. Local commits and draft PRs do not publish.
+Either repository's change can land first. If the website integration lands
+first, it publishes the normal website while `distml-course/` is absent from
+`uccl/main`. When this course directory and its workflow reach `uccl/main`, a
+successful course build requests the first combined deployment. If the course
+lands first, its dispatches have no listener until the website workflow reaches
+`main`; merging that change then publishes the course. Local commits and draft
+PRs do not publish.
