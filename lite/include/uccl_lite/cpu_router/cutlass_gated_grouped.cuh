@@ -197,10 +197,9 @@ struct GatedGrouped {
         if (!params_gated.dispatcher_join) return;
       }
     }
-    int const kShift =
-        Dispatcher::kEnabled && !params_gated.dispatcher_join
-            ? params_gated.dispatcher_blocks
-            : 0;
+    int const kShift = Dispatcher::kEnabled && !params_gated.dispatcher_join
+                           ? params_gated.dispatcher_blocks
+                           : 0;
 
     ProblemVisitor problem_visitor(params.problem_visitor,
                                    shared_storage.problem_visitor,

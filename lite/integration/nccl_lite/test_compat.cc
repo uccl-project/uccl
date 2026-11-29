@@ -1,13 +1,12 @@
-#include <nccl.h>
-#include <cuda_runtime_api.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstdint>
 #include <cstring>
 #include <vector>
+#include <cuda_runtime_api.h>
+#include <nccl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace {
 uint16_t bf16(float value) {
@@ -50,10 +49,10 @@ void rankRun(int rank, ncclUniqueId id) {
     check(cudaStreamSynchronize(stream));
     for (int r = 0; r < 8; ++r)
       for (size_t i = 0; i < count; ++i)
-        if (hostOutput[size_t(r) * count + i] !=
-            bf16(float(r + 1 + i % 4))) {
-          std::fprintf(stderr, "AG mismatch rank=%d count=%zu source=%d i=%zu\n",
-                       rank, count, r, i);
+        if (hostOutput[size_t(r) * count + i] != bf16(float(r + 1 + i % 4))) {
+          std::fprintf(stderr,
+                       "AG mismatch rank=%d count=%zu source=%d i=%zu\n", rank,
+                       count, r, i);
           std::exit(4);
         }
     check(cudaFree(input));
@@ -70,8 +69,8 @@ void rankRun(int rank, ncclUniqueId id) {
     check(cudaMalloc(&output, count * 2));
     check(cudaMemcpyAsync(input, hostInput.data(), count * 8 * 2,
                           cudaMemcpyHostToDevice, stream));
-    check(ncclReduceScatter(input, output, count, ncclBfloat16, ncclSum,
-                            comm, stream));
+    check(ncclReduceScatter(input, output, count, ncclBfloat16, ncclSum, comm,
+                            stream));
     check(cudaMemcpyAsync(hostOutput.data(), output, count * 2,
                           cudaMemcpyDeviceToHost, stream));
     check(cudaStreamSynchronize(stream));
@@ -223,7 +222,7 @@ int main() {
       passed = false;
     }
   }
-  std::puts(passed ? "UCCL Lite NCCL AG/RS/AR 8-process check passed" :
-                     "UCCL Lite NCCL AG/RS/AR 8-process check failed");
+  std::puts(passed ? "UCCL Lite NCCL AG/RS/AR 8-process check passed"
+                   : "UCCL Lite NCCL AG/RS/AR 8-process check failed");
   return passed ? 0 : 1;
 }

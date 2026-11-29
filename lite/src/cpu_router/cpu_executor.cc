@@ -255,16 +255,16 @@ __attribute__((target("avx512f,avx512bw"))) static void store(uint16_t* p,
 }
 // Preserve the generic vector loop for every overlapping span, including
 // descriptor storage, because the unrolled path reads ahead of its stores.
-static bool disjoint(void const *a, size_t aBytes, void const *b,
+static bool disjoint(void const* a, size_t aBytes, void const* b,
                      size_t bBytes) {
   uintptr_t x = reinterpret_cast<uintptr_t>(a);
   uintptr_t y = reinterpret_cast<uintptr_t>(b);
   return x <= y ? y - x >= aBytes : x - y >= bBytes;
 }
-__attribute__((target("avx512f,avx512bw"))) static size_t
-sumTwoWide(MemorySpan const *src, uint16_t *out, size_t n) {
-  auto const *a = static_cast<uint16_t const *>(src[0].address);
-  auto const *b = static_cast<uint16_t const *>(src[1].address);
+__attribute__((target("avx512f,avx512bw"))) static size_t sumTwoWide(
+    MemorySpan const* src, uint16_t* out, size_t n) {
+  auto const* a = static_cast<uint16_t const*>(src[0].address);
+  auto const* b = static_cast<uint16_t const*>(src[1].address);
   size_t i = 0;
   for (; n - i >= 64; i += 64) {
     __m512 v0 = _mm512_add_ps(_mm512_setzero_ps(), load(a + i));

@@ -1,13 +1,11 @@
 #include "nccl_fusion.h"
-
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace {
 uint16_t bf16(float value) {
@@ -62,8 +60,8 @@ void rankRun(int rank, ncclUniqueId id) {
                           cudaMemcpyHostToDevice, stream));
     check(cudaMemcpyAsync(combinedGpu, combined.data(), inputCount * 2,
                           cudaMemcpyHostToDevice, stream));
-    check(uccl_lite_nccl_reduce_scatter_sum2(
-        firstGpu, secondGpu, fusedGpu, count, comm, stream));
+    check(uccl_lite_nccl_reduce_scatter_sum2(firstGpu, secondGpu, fusedGpu,
+                                             count, comm, stream));
     check(ncclReduceScatter(combinedGpu, referenceGpu, count, ncclBfloat16,
                             ncclSum, comm, stream));
     check(cudaMemcpyAsync(fused.data(), fusedGpu, count * 2,
@@ -74,7 +72,8 @@ void rankRun(int rank, ncclUniqueId id) {
     for (size_t i = 0; i < count; ++i)
       if (fused[i] != reference[i]) {
         std::fprintf(stderr,
-                     "RS sum2 mismatch rank=%d count=%zu i=%zu fused=%04x reference=%04x\n",
+                     "RS sum2 mismatch rank=%d count=%zu i=%zu fused=%04x "
+                     "reference=%04x\n",
                      rank, count, i, fused[i], reference[i]);
         std::_Exit(4);
       }
@@ -113,7 +112,7 @@ int main() {
       passed = false;
     }
   }
-  std::puts(passed ? "UCCL Lite RS sum2 8-process check passed" :
-                     "UCCL Lite RS sum2 8-process check failed");
+  std::puts(passed ? "UCCL Lite RS sum2 8-process check passed"
+                   : "UCCL Lite RS sum2 8-process check failed");
   return passed ? 0 : 1;
 }

@@ -1,15 +1,13 @@
 #include "uccl_lite/multiprocess_collectives.h"
-
-#include <cuda_bf16.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
+#include <cuda_bf16.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace {
 constexpr int ranks = 8, shardCount = 4096, inputCount = ranks * shardCount;
@@ -88,8 +86,8 @@ void rankRun(int rank, std::string const& id) {
   check(cudaMemcpyAsync(combined, hostCombined.data(), inputCount * 2,
                         cudaMemcpyHostToDevice, producer));
   // Preload the producer kernel before a resident consumer waits on its flag.
-  produceRows<<<ranks, 256, 0, producer>>>(
-      static_cast<__nv_bfloat16*>(first), static_cast<uint32_t*>(ready), rank);
+  produceRows<<<ranks, 256, 0, producer>>>(static_cast<__nv_bfloat16*>(first),
+                                           static_cast<uint32_t*>(ready), rank);
   check(cudaGetLastError());
   check(cudaStreamSynchronize(producer));
   for (int iteration = 0; iteration < 3; ++iteration) {
@@ -98,9 +96,9 @@ void rankRun(int rank, std::string const& id) {
     check(uccl_lite_mp_enqueue_rs_ready_sum2(
         handle, first, second, output, static_cast<uint32_t const*>(ready),
         transport));
-    produceRows<<<ranks, 256, 0, producer>>>(
-        static_cast<__nv_bfloat16*>(first), static_cast<uint32_t*>(ready),
-        rank);
+    produceRows<<<ranks, 256, 0, producer>>>(static_cast<__nv_bfloat16*>(first),
+                                             static_cast<uint32_t*>(ready),
+                                             rank);
     check(cudaGetLastError());
     check(cudaStreamSynchronize(transport));
     check(cudaStreamSynchronize(producer));
@@ -113,9 +111,10 @@ void rankRun(int rank, std::string const& id) {
                      cudaMemcpyDeviceToHost));
     for (int i = 0; i < shardCount; ++i)
       if (hostOutput[i] != hostReference[i]) {
-        std::fprintf(stderr,
-                     "ready RS mismatch rank=%d iteration=%d i=%d got=%04x ref=%04x\n",
-                     rank, iteration, i, hostOutput[i], hostReference[i]);
+        std::fprintf(
+            stderr,
+            "ready RS mismatch rank=%d iteration=%d i=%d got=%04x ref=%04x\n",
+            rank, iteration, i, hostOutput[i], hostReference[i]);
         std::_Exit(5);
       }
   }
@@ -154,7 +153,7 @@ int main() {
       passed = false;
     }
   }
-  std::puts(passed ? "UCCL Lite ready RS 8-process check passed" :
-                     "UCCL Lite ready RS 8-process check failed");
+  std::puts(passed ? "UCCL Lite ready RS 8-process check passed"
+                   : "UCCL Lite ready RS 8-process check failed");
   return passed ? 0 : 1;
 }

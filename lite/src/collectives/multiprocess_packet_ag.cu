@@ -1,8 +1,8 @@
 #include "uccl_lite/multiprocess_packet_ag.h"
+#include <cstdlib>
 #include <cooperative_groups.h>
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
-#include <cstdlib>
 
 // Build-time launch geometry for explicit strict-local candidate experiments.
 // Legacy integrations keep their original 32-block configuration.
@@ -147,10 +147,9 @@ __device__ void uploadRsStripe(uint16_t* packet, uint16_t const* input,
 }
 
 __device__ void uploadRsSum2Stripe(uint16_t* packet, uint16_t const* input,
-                                   uint16_t const* auxiliary,
-                                   size_t shardCount, size_t begin,
-                                   size_t length, int rank, size_t lane,
-                                   size_t stride) {
+                                   uint16_t const* auxiliary, size_t shardCount,
+                                   size_t begin, size_t length, int rank,
+                                   size_t lane, size_t stride) {
   bool vector = ((reinterpret_cast<uintptr_t>(input) |
                   reinterpret_cast<uintptr_t>(auxiliary) |
                   reinterpret_cast<uintptr_t>(packet)) &
@@ -167,11 +166,11 @@ __device__ void uploadRsSum2Stripe(uint16_t* packet, uint16_t const* input,
       size_t packetOffset = destination * kRsStripeElements + index * 8;
       uint4 first = *reinterpret_cast<uint4 const*>(input + offset);
       uint4 second = *reinterpret_cast<uint4 const*>(auxiliary + offset);
-      *reinterpret_cast<uint4*>(packet + packetOffset) = make_uint4(
-          addRetainedPair(first.x, second.x),
-          addRetainedPair(first.y, second.y),
-          addRetainedPair(first.z, second.z),
-          addRetainedPair(first.w, second.w));
+      *reinterpret_cast<uint4*>(packet + packetOffset) =
+          make_uint4(addRetainedPair(first.x, second.x),
+                     addRetainedPair(first.y, second.y),
+                     addRetainedPair(first.z, second.z),
+                     addRetainedPair(first.w, second.w));
     }
     return;
   }
@@ -366,10 +365,10 @@ __global__ void allGatherGemm128x4096Packet(
     int column = output % 128;
     float sum = 0.f;
     for (int k = warpLane; k < 4096; k += 32) {
-      float a = __uint_as_float(uint32_t(gathered[size_t(row) * 4096 + k])
-                                << 16);
-      float b = __uint_as_float(uint32_t(weight[size_t(column) * 4096 + k])
-                                << 16);
+      float a =
+          __uint_as_float(uint32_t(gathered[size_t(row) * 4096 + k]) << 16);
+      float b =
+          __uint_as_float(uint32_t(weight[size_t(column) * 4096 + k]) << 16);
       sum = fmaf(a, b, sum);
     }
     for (int offset = 16; offset > 0; offset >>= 1)
@@ -596,10 +595,12 @@ __global__ void reduceScatterPacket(PacketShared* shared, uint16_t const* input,
   }
 }
 
-__global__ void reduceScatterSum2Packet(
-    PacketShared* shared, uint16_t const* input, uint16_t const* auxiliary,
-    uint16_t* output, size_t shardCount, int rank, uint64_t base,
-    uint64_t prior0, uint64_t prior1) {
+__global__ void reduceScatterSum2Packet(PacketShared* shared,
+                                        uint16_t const* input,
+                                        uint16_t const* auxiliary,
+                                        uint16_t* output, size_t shardCount,
+                                        int rank, uint64_t base,
+                                        uint64_t prior0, uint64_t prior1) {
   auto grid = cg::this_grid();
   size_t lane = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
   size_t stride = size_t(gridDim.x) * blockDim.x;
@@ -636,14 +637,12 @@ __global__ void reduceScatterSum2Packet(
       float sum = 0.0f;
 #pragma unroll
       for (int peer = 0; peer < kPacketRanks; ++peer)
-        sum += __uint_as_float(uint32_t(
-                                   peer == rank
-                                       ? addRetained(own[i], ownAux[i])
-                                       : shared->input[slot][peer]
-                                                      [size_t(rank) *
-                                                           kRsStripeElements +
-                                                       i])
-                               << 16);
+        sum += __uint_as_float(
+            uint32_t(peer == rank
+                         ? addRetained(own[i], ownAux[i])
+                         : shared->input[slot][peer]
+                                        [size_t(rank) * kRsStripeElements + i])
+            << 16);
       target[i] = __bfloat16_as_ushort(__float2bfloat16_rn(sum));
     }
     grid.sync();
@@ -652,10 +651,12 @@ __global__ void reduceScatterSum2Packet(
   }
 }
 
-__global__ void reduceScatterReadySum2Packet(
-    PacketShared* shared, uint16_t const* input, uint16_t const* auxiliary,
-    uint16_t* output, uint32_t const* ready, int rank, uint64_t base,
-    uint64_t prior0) {
+__global__ void reduceScatterReadySum2Packet(PacketShared* shared,
+                                             uint16_t const* input,
+                                             uint16_t const* auxiliary,
+                                             uint16_t* output,
+                                             uint32_t const* ready, int rank,
+                                             uint64_t base, uint64_t prior0) {
   int destination = int(blockIdx.x);
   int lane = int(threadIdx.x);
   uint64_t generation = base + 1;
@@ -1076,20 +1077,22 @@ cudaError_t launchAgPacket(PacketShared* mapped, uint16_t* agInput,
                                      dim3(blocks), dim3(256), args, 0, stream);
 }
 
-cudaError_t launchAgGemm128x4096Packet(
-    PacketShared* mapped, uint16_t* agInput, void const* input, void* gathered,
-    void const* weight, void* logits, int rank, uint64_t baseGeneration,
-    uint64_t previousSlot0, cudaStream_t stream) {
+cudaError_t launchAgGemm128x4096Packet(PacketShared* mapped, uint16_t* agInput,
+                                       void const* input, void* gathered,
+                                       void const* weight, void* logits,
+                                       int rank, uint64_t baseGeneration,
+                                       uint64_t previousSlot0,
+                                       cudaStream_t stream) {
   uint16_t const* source = static_cast<uint16_t const*>(input);
   uint16_t* gatheredRows = static_cast<uint16_t*>(gathered);
   uint16_t const* gateWeight = static_cast<uint16_t const*>(weight);
   uint16_t* gateLogits = static_cast<uint16_t*>(logits);
-  void* args[] = {&mapped,      &agInput,       &source, &gatheredRows,
-                  &gateWeight,  &gateLogits,    &rank,   &baseGeneration,
-                  &previousSlot0};
+  void* args[] = {&mapped,       &agInput,        &source,
+                  &gatheredRows, &gateWeight,     &gateLogits,
+                  &rank,         &baseGeneration, &previousSlot0};
   return cudaLaunchCooperativeKernel(
-      reinterpret_cast<void*>(allGatherGemm128x4096Packet), dim3(32),
-      dim3(256), args, 0, stream);
+      reinterpret_cast<void*>(allGatherGemm128x4096Packet), dim3(32), dim3(256),
+      args, 0, stream);
 }
 
 cudaError_t launchAgPacketPipelined(
@@ -1128,16 +1131,15 @@ cudaError_t launchRsSum2Packet(PacketShared* mapped, void const* input,
   uint16_t const* source = static_cast<uint16_t const*>(input);
   uint16_t const* second = static_cast<uint16_t const*>(auxiliary);
   uint16_t* destination = static_cast<uint16_t*>(output);
-  void* args[] = {&mapped, &source,         &second,        &destination,
-                  &shardCount, &rank,       &baseGeneration, &previousSlot0,
-                  &previousSlot1};
+  void* args[] = {&mapped,         &source,        &second,
+                  &destination,    &shardCount,    &rank,
+                  &baseGeneration, &previousSlot0, &previousSlot1};
   static int configuredBlocks = [] {
     char const* value = std::getenv("UCCL_LITE_RS_SUM2_BLOCKS");
     if (!value) return 32;
     int blocks = std::atoi(value);
-    return blocks == 8 || blocks == 16 || blocks == 24 || blocks == 32
-               ? blocks
-               : 32;
+    return blocks == 8 || blocks == 16 || blocks == 24 || blocks == 32 ? blocks
+                                                                       : 32;
   }();
   int blocks = shardCount == 4096 ? configuredBlocks : 32;
   return cudaLaunchCooperativeKernel(
@@ -1145,19 +1147,19 @@ cudaError_t launchRsSum2Packet(PacketShared* mapped, void const* input,
       args, 0, stream);
 }
 
-cudaError_t launchRsReadySum2Packet(
-    PacketShared* mapped, void const* input, void const* auxiliary,
-    void* output, uint32_t const* ready, int rank, uint64_t baseGeneration,
-    uint64_t previousSlot0, cudaStream_t stream) {
+cudaError_t launchRsReadySum2Packet(PacketShared* mapped, void const* input,
+                                    void const* auxiliary, void* output,
+                                    uint32_t const* ready, int rank,
+                                    uint64_t baseGeneration,
+                                    uint64_t previousSlot0,
+                                    cudaStream_t stream) {
   uint16_t const* source = static_cast<uint16_t const*>(input);
   uint16_t const* second = static_cast<uint16_t const*>(auxiliary);
   uint16_t* destination = static_cast<uint16_t*>(output);
-  void* args[] = {&mapped,      &source,         &second,      &destination,
-                  &ready,       &rank,           &baseGeneration,
-                  &previousSlot0};
-  return cudaLaunchKernel(
-      reinterpret_cast<void*>(reduceScatterReadySum2Packet), dim3(8),
-      dim3(256), args, 0, stream);
+  void* args[] = {&mapped, &source, &second,         &destination,
+                  &ready,  &rank,   &baseGeneration, &previousSlot0};
+  return cudaLaunchKernel(reinterpret_cast<void*>(reduceScatterReadySum2Packet),
+                          dim3(8), dim3(256), args, 0, stream);
 }
 
 cudaError_t launchRsPacketPipelined(

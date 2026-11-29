@@ -8,15 +8,17 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#include <unistd.h>
 #include <omp.h>
+#include <unistd.h>
 
 int main(int argc, char** argv) {
   try {
     std::size_t const n = 1ULL << 26;  // 512 MiB per array, 1.5 GiB total.
     std::string gate;
-    if (argc == 3 && std::strcmp(argv[1], "--gate") == 0) gate = argv[2];
-    else if (argc != 1) throw std::invalid_argument("usage: stream_triad [--gate FILE]");
+    if (argc == 3 && std::strcmp(argv[1], "--gate") == 0)
+      gate = argv[2];
+    else if (argc != 1)
+      throw std::invalid_argument("usage: stream_triad [--gate FILE]");
     auto allocate = [&] {
       void* p = std::aligned_alloc(64, n * sizeof(double));
       if (!p) throw std::bad_alloc();

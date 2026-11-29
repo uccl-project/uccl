@@ -42,7 +42,8 @@ void cudaCheckAt(cudaError_t status, int line) {
 }
 #define cudaCheck(status) cudaCheckAt((status), __LINE__)
 void ncclCheck(ncclResult_t status) {
-  if (status != ncclSuccess) throw std::runtime_error(ncclGetErrorString(status));
+  if (status != ncclSuccess)
+    throw std::runtime_error(ncclGetErrorString(status));
 }
 struct Config {
   size_t begin = 1UL << 10, end = 1UL << 26;
@@ -142,11 +143,16 @@ Config parse(int argc, char** argv) {
     }
     if (i + 1 == argc) throw std::invalid_argument("missing option value");
     char* value = argv[++i];
-    if (option == "-b") cfg.begin = std::strtoull(value, nullptr, 0);
-    else if (option == "-e") cfg.end = std::strtoull(value, nullptr, 0);
-    else if (option == "-w") cfg.warmups = std::atoi(value);
-    else if (option == "-n") cfg.iterations = std::atoi(value);
-    else if (option == "-r") cfg.repeats = std::atoi(value);
+    if (option == "-b")
+      cfg.begin = std::strtoull(value, nullptr, 0);
+    else if (option == "-e")
+      cfg.end = std::strtoull(value, nullptr, 0);
+    else if (option == "-w")
+      cfg.warmups = std::atoi(value);
+    else if (option == "-n")
+      cfg.iterations = std::atoi(value);
+    else if (option == "-r")
+      cfg.repeats = std::atoi(value);
     else if (option == "--pull-max-bytes")
       cfg.pullMaxBytes = std::strtoull(value, nullptr, 0);
     else if (option == "--pull-vec-max-bytes")
@@ -183,11 +189,14 @@ Config parse(int argc, char** argv) {
       cfg.packetRouterMinBytes = std::strtoull(value, nullptr, 0);
     else if (option == "--router-host-placement") {
       std::string placement = value;
-      if (placement == "local") cfg.routerLocalNuma = true;
-      else if (placement == "cuda") cfg.routerLocalNuma = false;
-      else throw std::invalid_argument("invalid router host placement");
-    }
-    else throw std::invalid_argument("unknown option: " + option);
+      if (placement == "local")
+        cfg.routerLocalNuma = true;
+      else if (placement == "cuda")
+        cfg.routerLocalNuma = false;
+      else
+        throw std::invalid_argument("invalid router host placement");
+    } else
+      throw std::invalid_argument("unknown option: " + option);
   }
   if (cfg.begin < 16 || cfg.begin > cfg.end || cfg.begin % 16 || cfg.end % 16 ||
       cfg.rsRingChunkBytes < 4096 || cfg.rsRingChunkBytes % 16 ||
@@ -225,7 +234,8 @@ Config parse(int argc, char** argv) {
         "packet-router progress requires --packet-router-ag");
 #ifndef UCCL_LITE_PACKET_ROUTER
   if (cfg.packetRouterAg)
-    throw std::invalid_argument("build peer-ag-rs-packet for --packet-router-ag");
+    throw std::invalid_argument(
+        "build peer-ag-rs-packet for --packet-router-ag");
 #endif
   return cfg;
 }
@@ -277,7 +287,8 @@ struct Device {
     cudaCheck(cudaEventCreate(&start));
     cudaCheck(cudaEventCreate(&end));
     cudaCheck(cudaEventCreateWithFlags(&transferDone, cudaEventDisableTiming));
-    cudaCheck(cudaEventCreateWithFlags(&transferAllDone, cudaEventDisableTiming));
+    cudaCheck(
+        cudaEventCreateWithFlags(&transferAllDone, cudaEventDisableTiming));
     cudaCheck(cudaEventCreateWithFlags(&reduceDone, cudaEventDisableTiming));
   }
   ~Device() {
@@ -326,30 +337,34 @@ __global__ void checkOutput(float const* output, unsigned int* wrong,
   size_t index = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
   size_t stride = size_t(gridDim.x) * blockDim.x;
   for (; index < elements; index += stride) {
-    float want = gather
-                     ? float(index / shard + 1 + generation * kRanks) *
-                           float(1 + (index % shard) % 97)
-                     : float(10 + generation * kRanks * kRanks) *
-                           float(1 + (size_t(rank) * shard + index) % 97);
+    float want = gather ? float(index / shard + 1 + generation * kRanks) *
+                              float(1 + (index % shard) % 97)
+                        : float(10 + generation * kRanks * kRanks) *
+                              float(1 + (size_t(rank) * shard + index) % 97);
     if (!(fabsf(output[index] - want) <= 1e-5f)) atomicAdd(wrong, 1);
   }
 }
-__global__ void pullGather(float const* in0, float const* in1,
-                           float const* in2, float const* in3, float* output,
-                           size_t shard) {
+__global__ void pullGather(float const* in0, float const* in1, float const* in2,
+                           float const* in3, float* output, size_t shard) {
   size_t index = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (index >= shard) return;
   int source = blockIdx.y;
-  float const* input = source == 0 ? in0 : source == 1 ? in1 : source == 2 ? in2 : in3;
-  uccl_lite::collective::copyElement(
-      input, output + size_t(source) * shard, index);
+  float const* input = source == 0   ? in0
+                       : source == 1 ? in1
+                       : source == 2 ? in2
+                                     : in3;
+  uccl_lite::collective::copyElement(input, output + size_t(source) * shard,
+                                     index);
 }
 __global__ void pullVecGather(float const* in0, float const* in1,
-                              float const* in2, float const* in3,
-                              float* output, size_t shard) {
+                              float const* in2, float const* in3, float* output,
+                              size_t shard) {
   size_t index = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
   int source = blockIdx.y;
-  float const* input = source == 0 ? in0 : source == 1 ? in1 : source == 2 ? in2 : in3;
+  float const* input = source == 0   ? in0
+                       : source == 1 ? in1
+                       : source == 2 ? in2
+                                     : in3;
   size_t vectors = shard / 4;
   if (index < vectors) {
     auto* out = reinterpret_cast<uint4*>(output + size_t(source) * shard);
@@ -360,9 +375,9 @@ __global__ void pullVecGather(float const* in0, float const* in1,
     for (size_t tail = vectors * 4; tail < shard; ++tail)
       output[size_t(source) * shard + tail] = input[tail];
 }
-__global__ void pushSerialGather(float const* input, float* out0,
-                                 float* out1, float* out2, float* out3,
-                                 size_t shard, int source) {
+__global__ void pushSerialGather(float const* input, float* out0, float* out1,
+                                 float* out2, float* out3, size_t shard,
+                                 int source) {
   float* targets[4] = {out0, out1, out2, out3};
   for (int phase = 0; phase < kRanks; ++phase) {
     int dest = (source + phase) % kRanks;
@@ -423,21 +438,20 @@ __global__ void scatterPacketLL(float const* input, float* output,
                                 mscclpp::LL16Packet* packets0,
                                 mscclpp::LL16Packet* packets1,
                                 mscclpp::LL16Packet* packets2,
-                                mscclpp::LL16Packet* packets3,
-                                size_t shard, int rank, uint32_t flag) {
-  mscclpp::LL16Packet* packets[4] = {packets0, packets1, packets2,
-                                     packets3};
+                                mscclpp::LL16Packet* packets3, size_t shard,
+                                int rank, uint32_t flag) {
+  mscclpp::LL16Packet* packets[4] = {packets0, packets1, packets2, packets3};
   size_t units = shard / 2;
   for (size_t i = threadIdx.x; i < units; i += blockDim.x) {
     for (int phase = 1; phase < kRanks; ++phase) {
       int dest = (rank + phase) % kRanks;
-      float2 value = reinterpret_cast<float2 const*>(
-          input + size_t(dest) * shard)[i];
+      float2 value =
+          reinterpret_cast<float2 const*>(input + size_t(dest) * shard)[i];
       packets[dest][size_t(rank) * units + i].write(
           make_uint2(__float_as_uint(value.x), __float_as_uint(value.y)), flag);
     }
-    float2 sum = reinterpret_cast<float2 const*>(
-        input + size_t(rank) * shard)[i];
+    float2 sum =
+        reinterpret_cast<float2 const*>(input + size_t(rank) * shard)[i];
     for (int source = 0; source < kRanks; ++source) {
       if (source == rank) continue;
       uint2 value = packets[rank][size_t(source) * units + i].read(flag);
@@ -494,13 +508,15 @@ __global__ void scatterHierLL(float const* input, float* output,
   }
 }
 __device__ void releaseSystemFlag(uint32_t* address, uint32_t value) {
-  asm volatile("st.release.sys.global.u32 [%0], %1;" ::
-                   "l"(address), "r"(value) : "memory");
+  asm volatile("st.release.sys.global.u32 [%0], %1;" ::"l"(address), "r"(value)
+               : "memory");
 }
 __device__ uint32_t acquireSystemFlag(uint32_t const* address) {
   uint32_t value;
-  asm volatile("ld.acquire.sys.global.u32 %0, [%1];" :
-                   "=r"(value) : "l"(address) : "memory");
+  asm volatile("ld.acquire.sys.global.u32 %0, [%1];"
+               : "=r"(value)
+               : "l"(address)
+               : "memory");
   return value;
 }
 __global__ void scatterFenceFused(float const* input, float* output,
@@ -521,8 +537,7 @@ __global__ void scatterFenceFused(float const* input, float* output,
       for (size_t i = threadIdx.x; i < shard / 4; i += blockDim.x)
         out[i] = in[i];
     } else
-      for (size_t i = threadIdx.x; i < shard; i += blockDim.x)
-        to[i] = from[i];
+      for (size_t i = threadIdx.x; i < shard; i += blockDim.x) to[i] = from[i];
     __syncthreads();
   }
   // Every thread publishes its own peer stores before one leader signals.
@@ -533,14 +548,13 @@ __global__ void scatterFenceFused(float const* input, float* output,
       if (dest != rank) releaseSystemFlag(flags[dest] + rank, flag);
     for (int source = 0; source < kRanks; ++source) {
       if (source == rank) continue;
-      while (acquireSystemFlag(flags[rank] + source) != flag)
-        __nanosleep(64);
+      while (acquireSystemFlag(flags[rank] + source) != flag) __nanosleep(64);
     }
   }
   __syncthreads();
   if (shard % 4 == 0) {
-    auto const* own = reinterpret_cast<float4 const*>(
-        input + size_t(rank) * shard);
+    auto const* own =
+        reinterpret_cast<float4 const*>(input + size_t(rank) * shard);
     auto const* peer = reinterpret_cast<float4 const*>(scratches[rank]);
     auto* out = reinterpret_cast<float4*>(output);
     for (size_t i = threadIdx.x; i < shard / 4; i += blockDim.x) {
@@ -700,7 +714,8 @@ struct HostRouter {
     for (int rank = 0; rank < kRanks; ++rank) {
       cudaCheck(cudaSetDevice(rank));
       hostNode[rank] = placeLocal ? gpuNumaNode(rank) : -1;
-      cudaCheck(cudaStreamCreateWithFlags(&uploads[rank], cudaStreamNonBlocking));
+      cudaCheck(
+          cudaStreamCreateWithFlags(&uploads[rank], cudaStreamNonBlocking));
       for (int slot = 0; slot < 2; ++slot) {
         if (placeLocal) {
           void* address = mmap(nullptr, chunkBytes, PROT_READ | PROT_WRITE,
@@ -714,8 +729,8 @@ struct HostRouter {
             throw std::runtime_error("router host mbind failed");
           }
           std::memset(address, 0, chunkBytes);
-          auto status = cudaHostRegister(address, chunkBytes,
-                                         cudaHostRegisterPortable);
+          auto status =
+              cudaHostRegister(address, chunkBytes, cudaHostRegisterPortable);
           if (status != cudaSuccess) {
             munmap(address, chunkBytes);
             cudaCheck(status);
@@ -760,8 +775,8 @@ struct HostRouter {
         // from its previous chunk have completed.
         if (piece >= 2)
           for (int dest = 0; dest < kRanks; ++dest)
-            cudaCheck(cudaStreamWaitEvent(uploads[source],
-                                          consumed[dest][slot], 0));
+            cudaCheck(
+                cudaStreamWaitEvent(uploads[source], consumed[dest][slot], 0));
         cudaCheck(cudaMemcpyAsync(
             stage[source][slot],
             reinterpret_cast<char*>(devices[source]->input) + offset, count,
@@ -889,17 +904,15 @@ void launchPeer(std::array<Device*, kRanks> const& devices, Operation op,
       float* target = op == Operation::Gather
                           ? devices[dest]->output + size_t(source) * shard
                           : devices[dest]->scratch + size_t(source) * shard;
-      float const* input = op == Operation::Gather
-                               ? s.input
-                               : s.input + size_t(dest) * shard;
+      float const* input =
+          op == Operation::Gather ? s.input : s.input + size_t(dest) * shard;
       if (source == dest) {
         if (!directSelf)
           cudaCheck(cudaMemcpyAsync(target, input, bytes,
                                     cudaMemcpyDeviceToDevice, s.stream));
-      }
-      else
-        cudaCheck(cudaMemcpyPeerAsync(target, dest, input, source, bytes,
-                                      s.stream));
+      } else
+        cudaCheck(
+            cudaMemcpyPeerAsync(target, dest, input, source, bytes, s.stream));
     }
     cudaCheck(cudaEventRecord(s.transferDone, s.stream));
   }
@@ -910,20 +923,19 @@ void launchPeer(std::array<Device*, kRanks> const& devices, Operation op,
     for (int source = 1; source < kRanks; ++source)
       cudaCheck(cudaStreamWaitEvent(devices[0]->stream,
                                     devices[source]->transferDone, 0));
-    cudaCheck(cudaEventRecord(devices[0]->transferAllDone,
-                              devices[0]->stream));
+    cudaCheck(cudaEventRecord(devices[0]->transferAllDone, devices[0]->stream));
   }
   for (int dest = 0; dest < kRanks; ++dest) {
     auto& d = *devices[dest];
     cudaCheck(cudaSetDevice(dest));
     if (compact) {
       if (dest != 0)
-        cudaCheck(cudaStreamWaitEvent(d.stream,
-                                      devices[0]->transferAllDone, 0));
+        cudaCheck(
+            cudaStreamWaitEvent(d.stream, devices[0]->transferAllDone, 0));
     } else
       for (int source = 0; source < kRanks; ++source)
-        cudaCheck(cudaStreamWaitEvent(d.stream,
-                                      devices[source]->transferDone, 0));
+        cudaCheck(
+            cudaStreamWaitEvent(d.stream, devices[source]->transferDone, 0));
     if (op == Operation::Scatter)
       sumFour<<<int((shard + 255) / 256), 256, 0, d.stream>>>(
           d.scratch, d.input, d.output, shard, dest, directSelf);
@@ -1067,8 +1079,7 @@ void launchPull(std::array<Device*, kRanks> const& devices, Operation op,
     auto& d = *devices[destination];
     cudaCheck(cudaSetDevice(destination));
     if (op == Operation::Gather)
-      pullGather<<<dim3(int((shard + 255) / 256), kRanks), 256, 0,
-                   d.stream>>>(
+      pullGather<<<dim3(int((shard + 255) / 256), kRanks), 256, 0, d.stream>>>(
           devices[0]->input, devices[1]->input, devices[2]->input,
           devices[3]->input, d.output, shard);
     else
@@ -1086,10 +1097,10 @@ void launchPullVec(std::array<Device*, kRanks> const& devices, size_t shard) {
   for (int destination = 0; destination < kRanks; ++destination) {
     auto& d = *devices[destination];
     cudaCheck(cudaSetDevice(destination));
-    pullVecGather<<<dim3(int(((shard + 3) / 4 + 127) / 128), kRanks), 128,
-                    0, d.stream>>>(devices[0]->input, devices[1]->input,
-                                    devices[2]->input, devices[3]->input,
-                                    d.output, shard);
+    pullVecGather<<<dim3(int(((shard + 3) / 4 + 127) / 128), kRanks), 128, 0,
+                    d.stream>>>(devices[0]->input, devices[1]->input,
+                                devices[2]->input, devices[3]->input, d.output,
+                                shard);
     cudaCheck(cudaGetLastError());
   }
 }
@@ -1119,13 +1130,12 @@ void launchPushSerial(std::array<Device*, kRanks> const& devices, Operation op,
           dim3(threads), args, 0, d.stream));
     } else if (op == Operation::Gather)
       pushSerialGather<<<1, threads, 0, d.stream>>>(
-          d.input, devices[0]->output, devices[1]->output,
-          devices[2]->output, devices[3]->output, shard, source);
+          d.input, devices[0]->output, devices[1]->output, devices[2]->output,
+          devices[3]->output, shard, source);
     else
       pushSerialScatter<<<1, threads, 0, d.stream>>>(
           d.input, devices[0]->scratch, devices[1]->scratch,
-          devices[2]->scratch, devices[3]->scratch, shard, source,
-          directSelf);
+          devices[2]->scratch, devices[3]->scratch, shard, source, directSelf);
     cudaCheck(cudaGetLastError());
     if (op == Operation::Scatter)
       cudaCheck(cudaEventRecord(d.transferDone, d.stream));
@@ -1135,8 +1145,8 @@ void launchPushSerial(std::array<Device*, kRanks> const& devices, Operation op,
       auto& d = *devices[dest];
       cudaCheck(cudaSetDevice(dest));
       for (int source = 0; source < kRanks; ++source)
-        cudaCheck(cudaStreamWaitEvent(d.stream,
-                                      devices[source]->transferDone, 0));
+        cudaCheck(
+            cudaStreamWaitEvent(d.stream, devices[source]->transferDone, 0));
       sumFour<<<int((shard + 255) / 256), 256, 0, d.stream>>>(
           d.scratch, d.input, d.output, shard, dest, directSelf);
       cudaCheck(cudaGetLastError());
@@ -1227,7 +1237,8 @@ void launchNccl(std::array<Device*, kRanks> const& devices,
 struct PacketRouter {
   std::array<uccl_lite::cpu_router::PacketPort, kRanks> ports{};
   uccl_lite::cpu_router::PacketPipeline pipeline;
-  static uccl_lite::cpu_router::PacketPipelineOptions options(Config const& cfg) {
+  static uccl_lite::cpu_router::PacketPipelineOptions options(
+      Config const& cfg) {
     uccl_lite::cpu_router::PacketPipelineOptions result;
     result.maxTensorBytes = cfg.end;
     result.packetBytes = cfg.packetBytes;
@@ -1277,21 +1288,28 @@ void launch(std::array<Device*, kRanks> const& devices,
     launchScatterHier(devices, shard);
   else if (backend == Backend::Peer)
     launchPeer(devices, op, shard);
-  else if (backend == Backend::Pull) launchPull(devices, op, shard);
-  else if (backend == Backend::PullVec) launchPullVec(devices, shard);
-  else if (backend == Backend::PushSerial) launchPushSerial(devices, op, shard);
-  else if (backend == Backend::ScatterLL) launchScatterLL(devices, shard);
-  else if (backend == Backend::ScatterFence) launchScatterFence(devices, shard);
-  else if (backend == Backend::Router) router->launch(devices, shard);
+  else if (backend == Backend::Pull)
+    launchPull(devices, op, shard);
+  else if (backend == Backend::PullVec)
+    launchPullVec(devices, shard);
+  else if (backend == Backend::PushSerial)
+    launchPushSerial(devices, op, shard);
+  else if (backend == Backend::ScatterLL)
+    launchScatterLL(devices, shard);
+  else if (backend == Backend::ScatterFence)
+    launchScatterFence(devices, shard);
+  else if (backend == Backend::Router)
+    router->launch(devices, shard);
   else if (backend == Backend::PacketRouter) {
 #ifdef UCCL_LITE_PACKET_ROUTER
-    if (!packetRouter) throw std::invalid_argument("packet router not prepared");
+    if (!packetRouter)
+      throw std::invalid_argument("packet router not prepared");
     packetRouter->launch(shard);
 #else
     throw std::invalid_argument("packet router not linked");
 #endif
-  }
-  else launchNccl(devices, comms, op, shard);
+  } else
+    launchNccl(devices, comms, op, shard);
 }
 void synchronize(std::array<Device*, kRanks> const& devices) {
   for (auto* d : devices) {
@@ -1305,10 +1323,10 @@ void fill(std::array<Device*, kRanks> const& devices, Operation op,
   for (auto* d : devices) {
     cudaCheck(cudaSetDevice(d->rank));
     fillInput<<<256, 256, 0, d->stream>>>(d->input, elements, d->rank,
-                                         generation);
+                                          generation);
     cudaCheck(cudaGetLastError());
-    cudaCheck(cudaMemsetAsync(d->output, 0xff,
-                              shard * kRanks * sizeof(float), d->stream));
+    cudaCheck(cudaMemsetAsync(d->output, 0xff, shard * kRanks * sizeof(float),
+                              d->stream));
     cudaCheck(cudaMemsetAsync(d->reference, 0xff,
                               shard * kRanks * sizeof(float), d->stream));
     cudaCheck(cudaDeviceSynchronize());
@@ -1321,8 +1339,8 @@ void verify(std::array<Device*, kRanks> const& devices, Operation op,
     cudaCheck(cudaSetDevice(d->rank));
     cudaCheck(cudaMemsetAsync(d->wrong, 0, sizeof(unsigned int), d->stream));
     checkOutput<<<256, 256, 0, d->stream>>>(
-        backend == Backend::Nccl ? d->reference : d->output, d->wrong,
-        elements, shard, d->rank, generation, op == Operation::Gather);
+        backend == Backend::Nccl ? d->reference : d->output, d->wrong, elements,
+        shard, d->rank, generation, op == Operation::Gather);
     cudaCheck(cudaGetLastError());
     unsigned int wrong = 0;
     cudaCheck(cudaMemcpyAsync(&wrong, d->wrong, sizeof(unsigned int),
@@ -1406,9 +1424,9 @@ double measure(std::array<Device*, kRanks> const& devices,
     verify(devices, op, backend, shard, generation);
     if (n >= cfg.warmups) {
       timedSum += slowest;
-      double hostUs = std::chrono::duration<double, std::micro>(hostEnd -
-                                                                 hostStart)
-                          .count();
+      double hostUs =
+          std::chrono::duration<double, std::micro>(hostEnd - hostStart)
+              .count();
       hostSum += hostUs;
       std::printf("# sample,%s,%zu,%s,%d,%d,%.3f\n", opName(op),
                   shard * kRanks * sizeof(float), backendName(backend),
@@ -1449,8 +1467,7 @@ int main(int argc, char** argv) {
     auto cfg = parse(argc, argv);
     int available = 0;
     cudaCheck(cudaGetDeviceCount(&available));
-    if (available < kRanks)
-      throw std::runtime_error("four GPUs are required");
+    if (available < kRanks) throw std::runtime_error("four GPUs are required");
     for (int rank = 0; rank < kRanks; ++rank) {
       for (int peer = 0; peer < kRanks; ++peer) {
         if (rank == peer) continue;
@@ -1459,8 +1476,10 @@ int main(int argc, char** argv) {
         if (!accessible) throw std::runtime_error("GPU peer access required");
         cudaCheck(cudaSetDevice(rank));
         auto result = cudaDeviceEnablePeerAccess(peer, 0);
-        if (result == cudaErrorPeerAccessAlreadyEnabled) cudaGetLastError();
-        else cudaCheck(result);
+        if (result == cudaErrorPeerAccessAlreadyEnabled)
+          cudaGetLastError();
+        else
+          cudaCheck(result);
       }
     }
     std::array<std::unique_ptr<Device>, kRanks> owned;
@@ -1493,24 +1512,27 @@ int main(int argc, char** argv) {
     if (cfg.packetRouterAg)
       packetRouter = std::make_unique<PacketRouter>(devices, cfg);
 #endif
-    std::printf("# four L4 peer AG/RS, float32; NCCL version=%d; "
-                "warmups=%d iterations=%d repeats=%d\n",
-                version, cfg.warmups, cfg.iterations, cfg.repeats);
-    std::puts("# full bytes per rank; slowest-rank per-call CUDA-event microseconds; "
-              "median of run-level means; every warmup and timed output checked");
+    std::printf(
+        "# four L4 peer AG/RS, float32; NCCL version=%d; "
+        "warmups=%d iterations=%d repeats=%d\n",
+        version, cfg.warmups, cfg.iterations, cfg.repeats);
+    std::puts(
+        "# full bytes per rank; slowest-rank per-call CUDA-event microseconds; "
+        "median of run-level means; every warmup and timed output checked");
     std::printf("# direct peer-read path eligible through %zu bytes\n",
                 cfg.pullMaxBytes);
     std::printf("# compact peer completion through AG %zu B, RS %zu B\n",
                 kCompactGatherBytes, kCompactScatterBytes);
-    std::puts("# RS direct self contribution at 256 KiB, 1-8 MiB, and >=32 MiB");
+    std::puts(
+        "# RS direct self contribution at 256 KiB, 1-8 MiB, and >=32 MiB");
     if (cfg.routerAg)
-      std::printf("# cpu-router AG: pinned host, two slots/source, chunk=%zu B; "
-                  "placement=%s nodes=%d,%d,%d,%d; "
-                  "host_sample includes launch and completion\n",
-                  cfg.routerChunkBytes,
-                  cfg.routerLocalNuma ? "local" : "cuda",
-                  router->hostNode[0], router->hostNode[1],
-                  router->hostNode[2], router->hostNode[3]);
+      std::printf(
+          "# cpu-router AG: pinned host, two slots/source, chunk=%zu B; "
+          "placement=%s nodes=%d,%d,%d,%d; "
+          "host_sample includes launch and completion\n",
+          cfg.routerChunkBytes, cfg.routerLocalNuma ? "local" : "cuda",
+          router->hostNode[0], router->hostNode[1], router->hostNode[2],
+          router->hostNode[3]);
     if (cfg.packetRouterAg)
       std::printf(
           "# packet-router AG: FP32 bitwise copy, 8 workers/NUMA, "
@@ -1545,11 +1567,11 @@ int main(int argc, char** argv) {
             op == Operation::Gather && bytes <= cfg.pushGridMaxBytes;
         bool ringEligible = cfg.rsRing && op == Operation::Scatter;
         bool hierEligible = cfg.rsHier && op == Operation::Scatter;
-        bool packetEligible = cfg.packetRouterAg &&
-                              bytes >= cfg.packetRouterMinBytes;
+        bool packetEligible =
+            cfg.packetRouterAg && bytes >= cfg.packetRouterMinBytes;
         bool pullEligible = bytes <= cfg.pullMaxBytes;
-        bool vecEligible = op == Operation::Gather &&
-                           bytes <= cfg.pullVecMaxBytes;
+        bool vecEligible =
+            op == Operation::Gather && bytes <= cfg.pullVecMaxBytes;
         bool serialEligible = op == Operation::Gather
                                   ? bytes <= cfg.pushSerialMaxBytes
                                   : bytes <= cfg.rsPushSerialMaxBytes;

@@ -1290,8 +1290,7 @@ static void runRank(int rank, mscclpp::UniqueId id, Cfg const& cfg) {
           bootstrap->allGather(all.data(), sizeof(double));
           double const worst = *std::max_element(all.begin(), all.end());
           if (rank == 0) {
-            std::printf("# sample,%d,%s,%d,%.3f\n", T, kName[v], r + 1,
-                        worst);
+            std::printf("# sample,%d,%s,%d,%.3f\n", T, kName[v], r + 1, worst);
             std::fflush(stdout);
           }
           if (worst < bestUs[v]) bestUs[v] = worst;

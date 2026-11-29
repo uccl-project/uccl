@@ -79,8 +79,7 @@ Cfg parse(int argc, char** argv) {
   if (c.begin < 1024 || c.begin > c.end || c.begin % 512 || c.end % 512 ||
       c.warm < 5 || c.iters < 10)
     throw std::runtime_error("invalid protocol");
-  if (c.gpusPerProcess != 1 &&
-      (c.gpusPerProcess != 2 || c.op != Op::AG))
+  if (c.gpusPerProcess != 1 && (c.gpusPerProcess != 2 || c.op != Op::AG))
     throw std::runtime_error("two GPUs per process requires AllGather");
   return c;
 }
@@ -163,7 +162,7 @@ int main(int argc, char** argv) {
         for (auto& device : devices) {
           cc(cudaSetDevice(device.physical));
           fill<<<256, 256, 0, device.stream>>>(device.input, inputCount,
-                                              device.rank, gen);
+                                               device.rank, gen);
           cc(cudaGetLastError());
           cc(cudaStreamSynchronize(device.stream));
         }
@@ -196,10 +195,11 @@ int main(int argc, char** argv) {
         unsigned int localWrong = 0, totalWrong = 0;
         for (auto& device : devices) {
           cc(cudaSetDevice(device.physical));
-          cc(cudaMemsetAsync(device.wrong, 0, sizeof(unsigned int), device.stream));
-          check<<<256, 256, 0, device.stream>>>(device.output, outputCount, shard,
-                                               device.rank, gen, cfg.op,
-                                               device.wrong);
+          cc(cudaMemsetAsync(device.wrong, 0, sizeof(unsigned int),
+                             device.stream));
+          check<<<256, 256, 0, device.stream>>>(device.output, outputCount,
+                                                shard, device.rank, gen, cfg.op,
+                                                device.wrong);
           cc(cudaGetLastError());
           unsigned int wrong = 0;
           cc(cudaMemcpyAsync(&wrong, device.wrong, sizeof(unsigned int),

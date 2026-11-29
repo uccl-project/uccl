@@ -60,8 +60,12 @@ int main(int argc, char** argv) {
     w.collective = Collective::AllReduce;
     require(!p.select(eight, w).cpuRouter,
             "historical AR result cannot enable a different host");
-    Measurement localEight{eight.identity, p.fallbackIdentity, w,
-                           {8, 9, 10},   {19, 20, 21},       3,
+    Measurement localEight{eight.identity,
+                           p.fallbackIdentity,
+                           w,
+                           {8, 9, 10},
+                           {19, 20, 21},
+                           3,
                            true};
     p.measurements.push_back(localEight);
     require(p.select(eight, w).cpuRouter,

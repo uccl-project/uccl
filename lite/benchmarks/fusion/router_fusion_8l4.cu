@@ -39,19 +39,17 @@ __global__ void fillA(__nv_bfloat16* p, size_t count, int k, int rowBase,
 __global__ void fillB(__nv_bfloat16* p, size_t count, int k, int rank) {
   for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < count;
        i += gridDim.x * blockDim.x)
-    p[i] = __float2bfloat16(float(rank + 1) *
-                            float(1 + ((i / k) % 4)) / 16.f);
+    p[i] = __float2bfloat16(float(rank + 1) * float(1 + ((i / k) % 4)) / 16.f);
 }
-__global__ void verify(__nv_bfloat16 const* p, size_t count, float scale,
-                       int n, int localM, int rank, bool gather, bool scatter,
+__global__ void verify(__nv_bfloat16 const* p, size_t count, float scale, int n,
+                       int localM, int rank, bool gather, bool scatter,
                        int* errors) {
   for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < count;
        i += gridDim.x * blockDim.x) {
     size_t global = scatter ? size_t(rank) * count + i : i;
     int row = int(global / n), col = int(global % n);
     float factor = gather ? float(row / localM + 1) * float(rank + 1) : 36.f;
-    float expected = scale * factor * float(1 + row % 4) *
-                     float(1 + col % 4);
+    float expected = scale * factor * float(1 + row % 4) * float(1 + col % 4);
     float actual = __bfloat162float(p[i]);
     if (!isfinite(actual) || fabsf(actual - expected) > expected * 0.02f)
       atomicAdd(errors, 1);
@@ -68,8 +66,7 @@ struct Rank {
 
 int main(int argc, char** argv) {
   try {
-    int m = 512, n = 4096, k = 4096, warmup = 2, iterations = 5,
-        repeats = 3;
+    int m = 512, n = 4096, k = 4096, warmup = 2, iterations = 5, repeats = 3;
     int packetKib = 0, tileM = 0, tileN = 0, tileK = 0, stages = 0,
         transportBlocks = 64, fusedTransportCrew = 0, workersPerNode = 23,
         scatterWorkersPerNode = 16, transportGrainKib = 16, gemmMGroup = 0,
@@ -100,44 +97,66 @@ int main(int argc, char** argv) {
       }
       if (arg == "--method") {
         std::string method = argv[i];
-        if (method == "nccl") selectedMethod = 0;
-        else if (method == "router") selectedMethod = 1;
-        else if (method == "fused") selectedMethod = 2;
-        else if (method == "cublas-only") selectedMethod = 3;
-        else if (method == "resident-only") selectedMethod = 4;
-        else throw std::runtime_error("invalid --method");
+        if (method == "nccl")
+          selectedMethod = 0;
+        else if (method == "router")
+          selectedMethod = 1;
+        else if (method == "fused")
+          selectedMethod = 2;
+        else if (method == "cublas-only")
+          selectedMethod = 3;
+        else if (method == "resident-only")
+          selectedMethod = 4;
+        else
+          throw std::runtime_error("invalid --method");
         continue;
       }
       int value = std::atoi(argv[i]);
-      if (arg == "--m") m = value;
-      else if (arg == "--n") n = value;
-      else if (arg == "--k") k = value;
-      else if (arg == "--warmup") warmup = value;
-      else if (arg == "--iterations") iterations = value;
-      else if (arg == "--repeats") repeats = value;
-      else if (arg == "--packet-kib") packetKib = value;
-      else if (arg == "--tile-m") tileM = value;
-      else if (arg == "--tile-n") tileN = value;
-      else if (arg == "--tile-k") tileK = value;
-      else if (arg == "--stages") stages = value;
-      else if (arg == "--transport-blocks") transportBlocks = value;
-      else if (arg == "--fused-transport-crew") fusedTransportCrew = value;
-      else if (arg == "--workers-per-node") workersPerNode = value;
+      if (arg == "--m")
+        m = value;
+      else if (arg == "--n")
+        n = value;
+      else if (arg == "--k")
+        k = value;
+      else if (arg == "--warmup")
+        warmup = value;
+      else if (arg == "--iterations")
+        iterations = value;
+      else if (arg == "--repeats")
+        repeats = value;
+      else if (arg == "--packet-kib")
+        packetKib = value;
+      else if (arg == "--tile-m")
+        tileM = value;
+      else if (arg == "--tile-n")
+        tileN = value;
+      else if (arg == "--tile-k")
+        tileK = value;
+      else if (arg == "--stages")
+        stages = value;
+      else if (arg == "--transport-blocks")
+        transportBlocks = value;
+      else if (arg == "--fused-transport-crew")
+        fusedTransportCrew = value;
+      else if (arg == "--workers-per-node")
+        workersPerNode = value;
       else if (arg == "--scatter-workers-per-node")
         scatterWorkersPerNode = value;
-      else if (arg == "--transport-grain-kib") transportGrainKib = value;
-      else if (arg == "--gemm-m-group") gemmMGroup = value;
+      else if (arg == "--transport-grain-kib")
+        transportGrainKib = value;
+      else if (arg == "--gemm-m-group")
+        gemmMGroup = value;
       else if (arg == "--batch-cpu-jobs")
         batchCpuJobs = value != 0;
-      else throw std::runtime_error("unknown option " + arg);
+      else
+        throw std::runtime_error("unknown option " + arg);
     }
-    if (m <= 0 || n <= 0 || k <= 0 || n % 8 || k % 8 ||
-        (gather && m % 8) || warmup < 0 ||
-        iterations < 1 || repeats < 1)
+    if (m <= 0 || n <= 0 || k <= 0 || n % 8 || k % 8 || (gather && m % 8) ||
+        warmup < 0 || iterations < 1 || repeats < 1)
       throw std::runtime_error("invalid shape or repetition count");
     if (!packetKib) packetKib = gather || scatter ? 512 : 128;
-    if (gather && m >= 512 && k >= 4096 && !tileM && !tileN &&
-        !tileK && !stages) {
+    if (gather && m >= 512 && k >= 4096 && !tileM && !tileN && !tileK &&
+        !stages) {
       tileM = 32;
       tileN = 128;
       tileK = 64;
@@ -152,8 +171,7 @@ int main(int argc, char** argv) {
     char const* operation = gather    ? "ag-gemm"
                             : scatter ? "gemm-rs"
                                       : "gemm-ar";
-    size_t aCount = size_t(gather ? m / ranks : m) * k,
-           bCount = size_t(n) * k,
+    size_t aCount = size_t(gather ? m / ranks : m) * k, bCount = size_t(n) * k,
            cCount = size_t(m) * n,
            outputCount = scatter ? cCount / ranks : cCount;
     std::vector<Rank> rank(ranks);
@@ -177,11 +195,11 @@ int main(int argc, char** argv) {
       check(cudaEventCreate(&x.stop));
       check(cublasCreate(&x.blas));
       check(cublasSetStream(x.blas, x.stream));
-      fillA<<<32, 256, 0, x.stream>>>(
-          static_cast<__nv_bfloat16*>(x.a.data()), aCount, k,
-          gather ? r * (m / ranks) : 0, gather ? r : 0);
-      fillB<<<32, 256, 0, x.stream>>>(
-          static_cast<__nv_bfloat16*>(x.b.data()), bCount, k, r);
+      fillA<<<32, 256, 0, x.stream>>>(static_cast<__nv_bfloat16*>(x.a.data()),
+                                      aCount, k, gather ? r * (m / ranks) : 0,
+                                      gather ? r : 0);
+      fillB<<<32, 256, 0, x.stream>>>(static_cast<__nv_bfloat16*>(x.b.data()),
+                                      bCount, k, r);
       a[r] = x.a.span();
       if (gather) gatheredA[r] = x.gathered.span();
       b[r] = x.b.span();
@@ -217,12 +235,11 @@ int main(int argc, char** argv) {
     if (gather)
       router->prepareAllGatherGemm(m / ranks, n, k, a, gatheredA, b, output);
     else
-      router->prepareGemm(m, n, k, a, b, partial,
-                          scatter ? PacketLayout::Scatter
-                                  : PacketLayout::Replicate);
-    PacketProgram plan = gather
-                             ? PacketProgram::allGather(aCount, ranks)
-                             : scatter
+      router->prepareGemm(
+          m, n, k, a, b, partial,
+          scatter ? PacketLayout::Scatter : PacketLayout::Replicate);
+    PacketProgram plan = gather ? PacketProgram::allGather(aCount, ranks)
+                         : scatter
                              ? PacketProgram::reduceScatter(outputCount, ranks)
                              : PacketProgram::allReduce(cCount, ranks);
 
@@ -290,14 +307,11 @@ int main(int argc, char** argv) {
       for (int r = 0; r < ranks; ++r) {
         check(cudaSetDevice(r));
         auto& x = rank[r];
-        check(cublasGemmEx(x.blas, CUBLAS_OP_T, CUBLAS_OP_N, n, m, k,
-                           &alpha, x.b.data(), CUDA_R_16BF, k,
-                           gather ? x.gathered.data() : x.a.data(),
-                           CUDA_R_16BF, k,
-                           &beta,
-                           gather ? x.output.data() : x.partial.data(),
-                           CUDA_R_16BF, n,
-                           CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
+        check(cublasGemmEx(
+            x.blas, CUBLAS_OP_T, CUBLAS_OP_N, n, m, k, &alpha, x.b.data(),
+            CUDA_R_16BF, k, gather ? x.gathered.data() : x.a.data(),
+            CUDA_R_16BF, k, &beta, gather ? x.output.data() : x.partial.data(),
+            CUDA_R_16BF, n, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
       }
     };
     auto run = [&](int method) {
@@ -329,14 +343,12 @@ int main(int argc, char** argv) {
           check(ncclGroupStart());
           for (int r = 0; r < ranks; ++r)
             if (scatter)
-              check(ncclReduceScatter(rank[r].partial.data(),
-                                      rank[r].output.data(), outputCount,
-                                      ncclBfloat16, ncclSum, rank[r].nccl,
-                                      rank[r].stream));
+              check(ncclReduceScatter(
+                  rank[r].partial.data(), rank[r].output.data(), outputCount,
+                  ncclBfloat16, ncclSum, rank[r].nccl, rank[r].stream));
             else
-              check(ncclAllReduce(rank[r].partial.data(),
-                                  rank[r].output.data(), cCount,
-                                  ncclBfloat16, ncclSum, rank[r].nccl,
+              check(ncclAllReduce(rank[r].partial.data(), rank[r].output.data(),
+                                  cCount, ncclBfloat16, ncclSum, rank[r].nccl,
                                   rank[r].stream));
           check(ncclGroupEnd());
         }
@@ -373,8 +385,8 @@ int main(int argc, char** argv) {
         check(cudaMemsetAsync(rank[r].errors.data(), 0, sizeof(int),
                               rank[r].stream));
         verify<<<32, 256, 0, rank[r].stream>>>(
-            static_cast<__nv_bfloat16 const*>(rank[r].output.data()), outputCount,
-            float(k) / 256.f, n, m / ranks, r, gather, scatter,
+            static_cast<__nv_bfloat16 const*>(rank[r].output.data()),
+            outputCount, float(k) / 256.f, n, m / ranks, r, gather, scatter,
             static_cast<int*>(rank[r].errors.data()));
       }
       sync();
@@ -410,9 +422,9 @@ int main(int argc, char** argv) {
           if (round >= warmup) {
             samples[method].push_back(ms);
             if (sampleFile)
-              sampleFile << operation << ',' << m << ','
-                         << n << ',' << k << ',' << round - warmup << ','
-                         << iter << ',' << names[method] << ',' << ms << '\n';
+              sampleFile << operation << ',' << m << ',' << n << ',' << k << ','
+                         << round - warmup << ',' << iter << ','
+                         << names[method] << ',' << ms << '\n';
           }
         }
       }
@@ -421,12 +433,13 @@ int main(int argc, char** argv) {
       auto& v = samples[method];
       if (v.empty()) continue;
       std::sort(v.begin(), v.end());
-      std::printf("op=%s shape=%dx%dx%d method=%s packet_kib=%d tile=%dx%dx%d stages=%d blocks=%d workers=%d mgroup=%d min_ms=%.4f median_ms=%.4f max_ms=%.4f samples=%zu\n",
-                  operation, m, n, k, names[method], packetKib,
-                  tileM, tileN, tileK, stages, transportBlocks, workersPerNode,
-                  gemmMGroup,
-                  v.front(), v[v.size() / 2],
-                  v.back(), v.size());
+      std::printf(
+          "op=%s shape=%dx%dx%d method=%s packet_kib=%d tile=%dx%dx%d "
+          "stages=%d blocks=%d workers=%d mgroup=%d min_ms=%.4f median_ms=%.4f "
+          "max_ms=%.4f samples=%zu\n",
+          operation, m, n, k, names[method], packetKib, tileM, tileN, tileK,
+          stages, transportBlocks, workersPerNode, gemmMGroup, v.front(),
+          v[v.size() / 2], v.back(), v.size());
     }
     mini.reset();
     separateRouter.reset();

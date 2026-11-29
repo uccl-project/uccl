@@ -12,7 +12,8 @@ void check(cudaError_t error) {
 std::vector<int> testDevices() {
   int count = 0;
   check(cudaGetDeviceCount(&count));
-  if (count < 4) throw std::runtime_error("dispatcher check requires four GPUs");
+  if (count < 4)
+    throw std::runtime_error("dispatcher check requires four GPUs");
   return count >= 8 ? std::vector<int>{0, 1, 4, 5}
                     : std::vector<int>{0, 1, 2, 3};
 }

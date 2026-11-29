@@ -1,11 +1,9 @@
 // Local topology and bandwidth probe. All timed GPU copies run concurrently;
 // CPU buffers are first-touched by workers pinned to their reported NUMA node.
-#include <cuda_runtime.h>
-#include <sched.h>
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -15,8 +13,8 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <memory>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <set>
 #include <sstream>
@@ -24,13 +22,16 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <cuda_runtime.h>
+#include <sched.h>
 #include <sys/utsname.h>
 
 namespace {
 using Clock = std::chrono::steady_clock;
 
 void check(cudaError_t status) {
-  if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
+  if (status != cudaSuccess)
+    throw std::runtime_error(cudaGetErrorString(status));
 }
 std::string read(std::string const& path) {
   std::ifstream input(path);
@@ -56,7 +57,8 @@ std::vector<int> parseList(std::string const& value) {
   while (std::getline(input, part, ',')) {
     auto dash = part.find('-');
     int first = std::stoi(part);
-    int last = dash == std::string::npos ? first : std::stoi(part.substr(dash + 1));
+    int last =
+        dash == std::string::npos ? first : std::stoi(part.substr(dash + 1));
     if (first < 0 || last < first || last >= CPU_SETSIZE)
       throw std::invalid_argument("invalid CPU list");
     for (int cpu = first; cpu <= last; ++cpu) result.push_back(cpu);
@@ -65,8 +67,8 @@ std::vector<int> parseList(std::string const& value) {
 }
 std::vector<int> parseDevices(std::string const& value) {
   auto devices = parseList(value);
-  if (devices.empty() || std::set<int>(devices.begin(), devices.end()).size() !=
-                             devices.size())
+  if (devices.empty() ||
+      std::set<int>(devices.begin(), devices.end()).size() != devices.size())
     throw std::invalid_argument("devices must be distinct");
   return devices;
 }
@@ -99,15 +101,24 @@ Config parse(int argc, char** argv) {
     }
     if (i + 1 == argc) throw std::invalid_argument("missing option value");
     std::string value = argv[++i];
-    if (arg == "--devices") cfg.devices = parseDevices(value);
-    else if (arg == "--peer-order") cfg.peerOrder = parseDevices(value);
-    else if (arg == "--gpu-bytes") cfg.gpuBytes = std::stoull(value);
-    else if (arg == "--cpu-bytes") cfg.cpuBytes = std::stoull(value);
-    else if (arg == "--iterations") cfg.iterations = std::stoi(value);
-    else if (arg == "--warmups") cfg.warmups = std::stoi(value);
-    else if (arg == "--repeats") cfg.repeats = std::stoi(value);
-    else if (arg == "--threads-per-node") cfg.threadsPerNode = std::stoi(value);
-    else throw std::invalid_argument("unknown option: " + arg);
+    if (arg == "--devices")
+      cfg.devices = parseDevices(value);
+    else if (arg == "--peer-order")
+      cfg.peerOrder = parseDevices(value);
+    else if (arg == "--gpu-bytes")
+      cfg.gpuBytes = std::stoull(value);
+    else if (arg == "--cpu-bytes")
+      cfg.cpuBytes = std::stoull(value);
+    else if (arg == "--iterations")
+      cfg.iterations = std::stoi(value);
+    else if (arg == "--warmups")
+      cfg.warmups = std::stoi(value);
+    else if (arg == "--repeats")
+      cfg.repeats = std::stoi(value);
+    else if (arg == "--threads-per-node")
+      cfg.threadsPerNode = std::stoi(value);
+    else
+      throw std::invalid_argument("unknown option: " + arg);
   }
   if (cfg.devices.empty() || cfg.gpuBytes < 4096 || cfg.cpuBytes < 4096 ||
       cfg.cpuBytes % 2 || cfg.iterations < 1 || cfg.warmups < 0 ||
@@ -118,7 +129,8 @@ Config parse(int argc, char** argv) {
   if (cfg.peerOrder.empty()) cfg.peerOrder = cfg.devices;
   if (std::set<int>(cfg.peerOrder.begin(), cfg.peerOrder.end()) !=
       std::set<int>(cfg.devices.begin(), cfg.devices.end()))
-    throw std::invalid_argument("peer order must contain each selected GPU once");
+    throw std::invalid_argument(
+        "peer order must contain each selected GPU once");
   return cfg;
 }
 std::vector<int> allowedCpus(int node, cpu_set_t const& allowed) {
@@ -131,8 +143,8 @@ std::vector<int> allowedCpus(int node, cpu_set_t const& allowed) {
 }
 std::vector<int> numaNodes() {
   std::vector<int> nodes;
-  for (auto const& entry : std::filesystem::directory_iterator(
-           "/sys/devices/system/node")) {
+  for (auto const& entry :
+       std::filesystem::directory_iterator("/sys/devices/system/node")) {
     std::string name = entry.path().filename().string();
     if (name.rfind("node", 0) == 0 && name.size() > 4 &&
         std::all_of(name.begin() + 4, name.end(), ::isdigit))
@@ -150,8 +162,8 @@ void topology(Config const& cfg) {
   std::cout << "# UCCL Lite hardware profiler: CUDA pinned host buffers; "
                "decimal GB/s\n";
   std::cout << "# host=" << host.nodename << " cuda_runtime=" << cudaVersion
-            << " cuda_driver_api=" << driverVersion << " cpu=\""
-            << cpuModel() << "\"\n";
+            << " cuda_driver_api=" << driverVersion << " cpu=\"" << cpuModel()
+            << "\"\n";
   std::cout << "# GPU topology: PCI path, current link, NUMA, and CUDA peer "
                "capability (1=accessible)\n";
   for (int d : cfg.devices) {
@@ -249,7 +261,8 @@ void gpuCopy(Config const& cfg, std::vector<GpuBuffers*> const& buffers,
           if (!published) ready.fetch_add(1);
         }
         done.fetch_add(1);
-        while (!release.load(std::memory_order_acquire)) std::this_thread::yield();
+        while (!release.load(std::memory_order_acquire))
+          std::this_thread::yield();
       });
     }
     while (ready.load() != int(buffers.size())) std::this_thread::yield();
@@ -265,7 +278,7 @@ void gpuCopy(Config const& cfg, std::vector<GpuBuffers*> const& buffers,
                       elapsed / 1e9);
   }
   report(direction == cudaMemcpyHostToDevice ? "pcie_h2d_concurrent"
-                                            : "pcie_d2h_concurrent",
+                                             : "pcie_d2h_concurrent",
          cfg.gpuBytes, int(buffers.size()), cfg.iterations, samples);
   for (auto* b : buffers) {
     check(cudaSetDevice(b->device));
@@ -288,14 +301,12 @@ void checkPeerOutput(GpuBuffers const& destination, size_t bytes) {
   check(cudaMemcpy(&first, destination.peerDestination, 1,
                    cudaMemcpyDeviceToHost));
   check(cudaMemcpy(
-      &last,
-      static_cast<uint8_t*>(destination.peerDestination) + bytes - 1, 1,
+      &last, static_cast<uint8_t*>(destination.peerDestination) + bytes - 1, 1,
       cudaMemcpyDeviceToHost));
   if (first != 1 || last != 1)
     throw std::runtime_error("GPU peer-copy output check failed");
 }
-void peerBandwidth(Config const& cfg,
-                   std::vector<GpuBuffers*> const& buffers) {
+void peerBandwidth(Config const& cfg, std::vector<GpuBuffers*> const& buffers) {
   std::map<int, GpuBuffers*> byDevice;
   for (auto* buffer : buffers) byDevice[buffer->device] = buffer;
   for (auto* source : buffers)
@@ -307,26 +318,28 @@ void peerBandwidth(Config const& cfg,
       if (!accessible) continue;
       check(cudaSetDevice(source->device));
       auto enabled = cudaDeviceEnablePeerAccess(destination->device, 0);
-      if (enabled == cudaErrorPeerAccessAlreadyEnabled) cudaGetLastError();
-      else check(enabled);
+      if (enabled == cudaErrorPeerAccessAlreadyEnabled)
+        cudaGetLastError();
+      else
+        check(enabled);
       std::vector<double> samples;
       for (int repeat = 0; repeat < cfg.repeats; ++repeat) {
         check(cudaSetDevice(source->device));
         for (int n = 0; n < cfg.warmups; ++n)
-          check(cudaMemcpyPeerAsync(destination->peerDestination,
-                                    destination->device, source->gpu,
-                                    source->device, cfg.gpuBytes,
-                                    source->stream));
+          check(cudaMemcpyPeerAsync(
+              destination->peerDestination, destination->device, source->gpu,
+              source->device, cfg.gpuBytes, source->stream));
         check(cudaStreamSynchronize(source->stream));
         auto start = Clock::now();
         for (int n = 0; n < cfg.iterations; ++n)
-          check(cudaMemcpyPeerAsync(destination->peerDestination,
-                                    destination->device, source->gpu,
-                                    source->device, cfg.gpuBytes,
-                                    source->stream));
+          check(cudaMemcpyPeerAsync(
+              destination->peerDestination, destination->device, source->gpu,
+              source->device, cfg.gpuBytes, source->stream));
         check(cudaStreamSynchronize(source->stream));
-        auto elapsed = std::chrono::duration<double>(Clock::now() - start).count();
-        samples.push_back(double(cfg.gpuBytes) * cfg.iterations / elapsed / 1e9);
+        auto elapsed =
+            std::chrono::duration<double>(Clock::now() - start).count();
+        samples.push_back(double(cfg.gpuBytes) * cfg.iterations / elapsed /
+                          1e9);
       }
       report("pcie_p2p_" + std::to_string(source->device) + "to" +
                  std::to_string(destination->device),
@@ -363,20 +376,17 @@ void peerBandwidth(Config const& cfg,
               byDevice.at(cfg.peerOrder[(i + 1) % cfg.peerOrder.size()]);
           check(cudaSetDevice(source->device));
           for (int n = 0; n < cfg.warmups; ++n)
-            check(cudaMemcpyPeerAsync(destination->peerDestination,
-                                      destination->device, source->gpu,
-                                      source->device, cfg.gpuBytes,
-                                      source->stream));
+            check(cudaMemcpyPeerAsync(
+                destination->peerDestination, destination->device, source->gpu,
+                source->device, cfg.gpuBytes, source->stream));
           check(cudaStreamSynchronize(source->stream));
           ready.fetch_add(1);
           published = true;
-          while (!go.load(std::memory_order_acquire))
-            std::this_thread::yield();
+          while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
           for (int n = 0; n < cfg.iterations; ++n)
-            check(cudaMemcpyPeerAsync(destination->peerDestination,
-                                      destination->device, source->gpu,
-                                      source->device, cfg.gpuBytes,
-                                      source->stream));
+            check(cudaMemcpyPeerAsync(
+                destination->peerDestination, destination->device, source->gpu,
+                source->device, cfg.gpuBytes, source->stream));
           check(cudaStreamSynchronize(source->stream));
         } catch (...) {
           failures[i] = std::current_exception();
@@ -441,11 +451,12 @@ void cpuBandwidth(Config const& cfg, std::vector<int> const& cpus, int node,
               std::memcpy(output.data(), source.data(), cfg.cpuBytes);
             ready.fetch_add(1);
             published = true;
-            while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+            while (!go.load(std::memory_order_acquire))
+              std::this_thread::yield();
             for (int n = 0; n < cfg.iterations; ++n)
               std::memcpy(output.data(), source.data(), cfg.cpuBytes);
-            checksums[t] = (uint64_t(output[t % cfg.cpuBytes]) << 8) |
-                           output.back();
+            checksums[t] =
+                (uint64_t(output[t % cfg.cpuBytes]) << 8) | output.back();
           } else {
             size_t elements = cfg.cpuBytes / 2;
             std::vector<uint16_t> source(4 * elements);
@@ -463,17 +474,19 @@ void cpuBandwidth(Config const& cfg, std::vector<int> const& cpus, int node,
             for (int n = 0; n < cfg.warmups; ++n) reduce();
             ready.fetch_add(1);
             published = true;
-            while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+            while (!go.load(std::memory_order_acquire))
+              std::this_thread::yield();
             for (int n = 0; n < cfg.iterations; ++n) reduce();
-            checksums[t] = (uint64_t(output[t % elements]) << 16) |
-                           output.back();
+            checksums[t] =
+                (uint64_t(output[t % elements]) << 16) | output.back();
           }
         } catch (...) {
           failures[t] = std::current_exception();
           if (!published) ready.fetch_add(1);
         }
         done.fetch_add(1);
-        while (!release.load(std::memory_order_acquire)) std::this_thread::yield();
+        while (!release.load(std::memory_order_acquire))
+          std::this_thread::yield();
       });
     }
     while (ready.load() != int(cpus.size())) std::this_thread::yield();
@@ -488,8 +501,7 @@ void cpuBandwidth(Config const& cfg, std::vector<int> const& cpus, int node,
     for (size_t t = 0; t < cpus.size(); ++t) {
       uint64_t expected = op == CpuOp::Copy
                               ? (uint64_t(t + 1) << 8) | uint64_t(t + 1)
-                              : (uint64_t(toBf16(15.0f)) << 16) |
-                                    toBf16(15.0f);
+                              : (uint64_t(toBf16(15.0f)) << 16) | toBf16(15.0f);
       if (checksums[t] != expected)
         throw std::runtime_error("CPU output check failed");
     }

@@ -1,11 +1,5 @@
-#include "uccl_lite/multiprocess_collectives.h"
 #include "nccl_fusion.h"
-
-#include <nccl.h>
-#include <cuda_runtime_api.h>
-#include <cublas_v2.h>
-#include <dlfcn.h>
-
+#include "uccl_lite/multiprocess_collectives.h"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -17,6 +11,10 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <cublas_v2.h>
+#include <cuda_runtime_api.h>
+#include <dlfcn.h>
+#include <nccl.h>
 
 #ifndef UCCL_LITE_REAL_NCCL
 #define UCCL_LITE_REAL_NCCL "libnccl.so.2"
@@ -37,7 +35,8 @@ void* realLibrary() {
   }();
   return library;
 }
-template <typename Fn> Fn real(const char* name) {
+template <typename Fn>
+Fn real(char const* name) {
   auto* symbol = dlsym(realLibrary(), name);
   if (!symbol) {
     std::fprintf(stderr, "UCCL Lite NCCL proxy: missing %s\n", name);
@@ -67,18 +66,22 @@ struct State {
     if (collective) {
       uccl_lite_mp_destroy(collective);
       std::fprintf(stderr,
-                   "UCCL Lite NCCL proxy: rank=%d completed AG=%llu RS=%llu AR=%llu AG_GEMM=%llu RS_SUM2=%llu RS_READY=%llu\n",
+                   "UCCL Lite NCCL proxy: rank=%d completed AG=%llu RS=%llu "
+                   "AR=%llu AG_GEMM=%llu RS_SUM2=%llu RS_READY=%llu\n",
                    rank, static_cast<unsigned long long>(agCalls),
                    static_cast<unsigned long long>(rsCalls),
                    static_cast<unsigned long long>(arCalls),
                    static_cast<unsigned long long>(agGemmCalls),
                    static_cast<unsigned long long>(rsSum2Calls),
                    static_cast<unsigned long long>(rsReadyCalls));
-      for (const auto& [shape, calls] : shapeCalls)
+      for (auto const& [shape, calls] : shapeCalls)
         std::fprintf(stderr,
-                     "UCCL Lite NCCL proxy SHAPE rank=%d op=%s count=%zu calls=%llu comm=%s\n",
+                     "UCCL Lite NCCL proxy SHAPE rank=%d op=%s count=%zu "
+                     "calls=%llu comm=%s\n",
                      rank,
-                     shape.first == 1 ? "AG" : shape.first == 2 ? "RS" : "AR",
+                     shape.first == 1   ? "AG"
+                     : shape.first == 2 ? "RS"
+                                        : "AR",
                      shape.second, static_cast<unsigned long long>(calls),
                      id.c_str());
     }
@@ -117,21 +120,21 @@ void remember(ncclComm_t comm, int ranks, ncclUniqueId id, int rank) {
                rank, ranks, state->id.c_str());
 }
 bool enabled() {
-  const char* value = std::getenv("UCCL_LITE_NCCL_ENABLE");
+  char const* value = std::getenv("UCCL_LITE_NCCL_ENABLE");
   return value && std::strcmp(value, "1") == 0;
 }
 size_t maxBytes() {
-  const char* value = std::getenv("UCCL_LITE_NCCL_MAX_BYTES");
+  char const* value = std::getenv("UCCL_LITE_NCCL_MAX_BYTES");
   if (!value || !*value) return 32UL << 20;
   char* end = nullptr;
   unsigned long long parsed = std::strtoull(value, &end, 10);
   if (!end || *end || !parsed || parsed > (1ULL << 30)) return 0;
   return static_cast<size_t>(parsed);
 }
-const char* operationName(int operation) {
+char const* operationName(int operation) {
   return operation == 1 ? "AG" : operation == 2 ? "RS" : "AR";
 }
-ncclResult_t dispatch(int operation, const void* send, void* recv, size_t count,
+ncclResult_t dispatch(int operation, void const* send, void* recv, size_t count,
                       ncclDataType_t dtype, ncclRedOp_t reduction,
                       ncclComm_t comm, cudaStream_t stream) {
   auto s = stateFor(comm);
@@ -140,15 +143,14 @@ ncclResult_t dispatch(int operation, const void* send, void* recv, size_t count,
       dtype != ncclBfloat16 ||
       (operation != 1 && operation != 2 && operation != 3) ||
       (operation != 1 && reduction != ncclSum) || !capacity ||
-      count > capacity /
-                  (sizeof(uint16_t) *
-                   (operation == 3 ? 1 : size_t(s->ranks))) ||
+      count > capacity / (sizeof(uint16_t) *
+                          (operation == 3 ? 1 : size_t(s->ranks))) ||
       !send || !recv)
     return ncclInvalidUsage;
   std::lock_guard<std::mutex> guard(s->lock);
   if (!s->collective) {
-    s->collective = uccl_lite_mp_create(s->id.c_str(), s->ranks, s->rank,
-                                         capacity);
+    s->collective =
+        uccl_lite_mp_create(s->id.c_str(), s->ranks, s->rank, capacity);
     if (!s->collective) {
       std::fprintf(stderr, "UCCL Lite NCCL proxy: create: %s\n",
                    uccl_lite_mp_last_error());
@@ -156,7 +158,7 @@ ncclResult_t dispatch(int operation, const void* send, void* recv, size_t count,
     }
   }
   if (uccl_lite_mp_enqueue(s->collective, operation, send, recv, count,
-                            stream) != 0) {
+                           stream) != 0) {
     std::fprintf(stderr, "UCCL Lite NCCL proxy: enqueue: %s\n",
                  uccl_lite_mp_last_error());
     return ncclSystemError;
@@ -164,28 +166,28 @@ ncclResult_t dispatch(int operation, const void* send, void* recv, size_t count,
   uint64_t calls = operation == 1   ? ++s->agCalls
                    : operation == 2 ? ++s->rsCalls
                                     : ++s->arCalls;
-  const char* traceShapes = std::getenv("UCCL_LITE_NCCL_TRACE_SHAPES");
+  char const* traceShapes = std::getenv("UCCL_LITE_NCCL_TRACE_SHAPES");
   if (s->rank == 0 && traceShapes && std::strcmp(traceShapes, "1") == 0) {
     auto& shapeCalls = s->shapeCalls[{operation, count}];
     if (++shapeCalls == 1)
-      std::fprintf(stderr,
-                   "UCCL Lite NCCL proxy SHAPE_FIRST rank=0 op=%s count=%zu comm=%s\n",
-                   operationName(operation), count, s->id.c_str());
+      std::fprintf(
+          stderr,
+          "UCCL Lite NCCL proxy SHAPE_FIRST rank=0 op=%s count=%zu comm=%s\n",
+          operationName(operation), count, s->id.c_str());
   }
   if (calls == 1)
     std::fprintf(stderr, "UCCL Lite NCCL proxy: rank=%d op=%s BF16 count=%zu\n",
                  s->rank, operationName(operation), count);
-  const char* trace = std::getenv("UCCL_LITE_NCCL_TRACE");
+  char const* trace = std::getenv("UCCL_LITE_NCCL_TRACE");
   if (s->rank == 0 && trace && std::strcmp(trace, "1") == 0)
-    std::fprintf(stderr,
-                 "UCCL Lite NCCL proxy TRACE rank=0 op=%s calls=%llu "
-                 "ag_calls=%llu rs_calls=%llu ar_calls=%llu count=%zu comm=%s\n",
-                 operationName(operation),
-                 static_cast<unsigned long long>(calls),
-                 static_cast<unsigned long long>(s->agCalls),
-                 static_cast<unsigned long long>(s->rsCalls),
-                 static_cast<unsigned long long>(s->arCalls), count,
-                 s->id.c_str());
+    std::fprintf(
+        stderr,
+        "UCCL Lite NCCL proxy TRACE rank=0 op=%s calls=%llu "
+        "ag_calls=%llu rs_calls=%llu ar_calls=%llu count=%zu comm=%s\n",
+        operationName(operation), static_cast<unsigned long long>(calls),
+        static_cast<unsigned long long>(s->agCalls),
+        static_cast<unsigned long long>(s->rsCalls),
+        static_cast<unsigned long long>(s->arCalls), count, s->id.c_str());
   return ncclSuccess;
 }
 }  // namespace
@@ -200,12 +202,11 @@ ncclResult_t uccl_lite_nccl_prepare_rs_ready(ncclComm_t comm) {
   std::lock_guard<std::mutex> guard(s->lock);
   if (!s->readyCollective) {
     std::string id = s->id + "-rs-ready";
-    const char* gpuOnly = std::getenv("UCCL_LITE_READY_RS_GPU_ONLY");
-    s->readyCollective = gpuOnly && std::strcmp(gpuOnly, "1") == 0
-                             ? uccl_lite_mp_create_rs_ready(id.c_str(),
-                                                             s->ranks, s->rank)
-                             : uccl_lite_mp_create(id.c_str(), s->ranks,
-                                                   s->rank, capacity);
+    char const* gpuOnly = std::getenv("UCCL_LITE_READY_RS_GPU_ONLY");
+    s->readyCollective =
+        gpuOnly && std::strcmp(gpuOnly, "1") == 0
+            ? uccl_lite_mp_create_rs_ready(id.c_str(), s->ranks, s->rank)
+            : uccl_lite_mp_create(id.c_str(), s->ranks, s->rank, capacity);
     if (!s->readyCollective) {
       std::fprintf(stderr, "UCCL Lite NCCL proxy: ready RS prepare: %s\n",
                    uccl_lite_mp_last_error());
@@ -216,29 +217,30 @@ ncclResult_t uccl_lite_nccl_prepare_rs_ready(ncclComm_t comm) {
 }
 
 ncclResult_t uccl_lite_nccl_reduce_scatter_ready_sum2(
-    const void* input, const void* auxiliary, void* output,
-    const uint32_t* ready, ncclComm_t comm, cudaStream_t stream) {
+    void const* input, void const* auxiliary, void* output,
+    uint32_t const* ready, ncclComm_t comm, cudaStream_t stream) {
   auto s = stateFor(comm);
   if (!enabled() || !s || groupDepth || s->ranks != 8 || !input || !auxiliary ||
       !output || !ready)
     return ncclInvalidUsage;
   std::lock_guard<std::mutex> guard(s->lock);
   if (!s->readyCollective) return ncclInvalidUsage;
-  if (uccl_lite_mp_enqueue_rs_ready_sum2(
-          s->readyCollective, input, auxiliary, output, ready, stream) != 0) {
+  if (uccl_lite_mp_enqueue_rs_ready_sum2(s->readyCollective, input, auxiliary,
+                                         output, ready, stream) != 0) {
     std::fprintf(stderr, "UCCL Lite NCCL proxy: ready RS enqueue: %s\n",
                  uccl_lite_mp_last_error());
     return ncclSystemError;
   }
   if (++s->rsReadyCalls == 1)
-    std::fprintf(stderr,
-                 "UCCL Lite NCCL proxy: rank=%d first RS_READY_SUM2 BF16 count=4096\n",
-                 s->rank);
+    std::fprintf(
+        stderr,
+        "UCCL Lite NCCL proxy: rank=%d first RS_READY_SUM2 BF16 count=4096\n",
+        s->rank);
   return ncclSuccess;
 }
 
 ncclResult_t uccl_lite_nccl_all_gather_gemm_128x4096(
-    const void* input, void* gathered, const void* weight, void* gemmOutput,
+    void const* input, void* gathered, void const* weight, void* gemmOutput,
     ncclComm_t comm, cudaStream_t stream) {
   auto s = stateFor(comm);
   size_t capacity = maxBytes();
@@ -246,26 +248,25 @@ ncclResult_t uccl_lite_nccl_all_gather_gemm_128x4096(
       !weight || !gemmOutput || capacity < 8 * 4096 * sizeof(uint16_t))
     return ncclInvalidUsage;
   std::lock_guard<std::mutex> guard(s->lock);
-  const char* backend = std::getenv("UCCL_LITE_AG_GEMM_BACKEND");
+  char const* backend = std::getenv("UCCL_LITE_AG_GEMM_BACKEND");
   bool useCublas = backend && std::strcmp(backend, "cublas") == 0;
   if (useCublas && !s->gateBlas &&
       cublasCreate(&s->gateBlas) != CUBLAS_STATUS_SUCCESS)
     return ncclSystemError;
   if (!s->collective) {
-    s->collective = uccl_lite_mp_create(s->id.c_str(), s->ranks, s->rank,
-                                         capacity);
+    s->collective =
+        uccl_lite_mp_create(s->id.c_str(), s->ranks, s->rank, capacity);
     if (!s->collective) {
       std::fprintf(stderr, "UCCL Lite NCCL proxy: AG+GEMM create: %s\n",
                    uccl_lite_mp_last_error());
       return ncclSystemError;
     }
   }
-  int enqueueStatus =
-      useCublas
-          ? uccl_lite_mp_enqueue(s->collective, 1, input, gathered, 4096,
-                                 stream)
-          : uccl_lite_mp_enqueue_ag_gemm_128x4096(
-                s->collective, input, gathered, weight, gemmOutput, stream);
+  int enqueueStatus = useCublas ? uccl_lite_mp_enqueue(s->collective, 1, input,
+                                                       gathered, 4096, stream)
+                                : uccl_lite_mp_enqueue_ag_gemm_128x4096(
+                                      s->collective, input, gathered, weight,
+                                      gemmOutput, stream);
   if (enqueueStatus != 0) {
     std::fprintf(stderr, "UCCL Lite NCCL proxy: AG+GEMM enqueue: %s\n",
                  uccl_lite_mp_last_error());
@@ -275,8 +276,8 @@ ncclResult_t uccl_lite_nccl_all_gather_gemm_128x4096(
     float alpha = 1.f, beta = 0.f;
     if (cublasSetStream(s->gateBlas, stream) != CUBLAS_STATUS_SUCCESS ||
         cublasGemmEx(s->gateBlas, CUBLAS_OP_T, CUBLAS_OP_N, 128, 8, 4096,
-                     &alpha, weight, CUDA_R_16BF, 4096, gathered,
-                     CUDA_R_16BF, 4096, &beta, gemmOutput, CUDA_R_16BF, 128,
+                     &alpha, weight, CUDA_R_16BF, 4096, gathered, CUDA_R_16BF,
+                     4096, &beta, gemmOutput, CUDA_R_16BF, 128,
                      CUBLAS_COMPUTE_32F,
                      CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS) {
       std::fprintf(stderr, "UCCL Lite NCCL proxy: AG+GEMM cuBLAS failed\n");
@@ -286,16 +287,19 @@ ncclResult_t uccl_lite_nccl_all_gather_gemm_128x4096(
   ++s->agCalls;
   if (++s->agGemmCalls == 1)
     std::fprintf(stderr,
-                 "UCCL Lite NCCL proxy: rank=%d first AG_GEMM BF16 8x128x4096 backend=%s\n",
+                 "UCCL Lite NCCL proxy: rank=%d first AG_GEMM BF16 8x128x4096 "
+                 "backend=%s\n",
                  s->rank, useCublas ? "cublas" : "kernel");
   return ncclSuccess;
 }
 
 // SGLang may call this explicit boundary only after its two MoE producers
 // finish on stream. It keeps NCCL's communicator identity and sequence order.
-ncclResult_t uccl_lite_nccl_reduce_scatter_sum2(
-    const void* input, const void* auxiliary, void* output, size_t shardCount,
-    ncclComm_t comm, cudaStream_t stream) {
+ncclResult_t uccl_lite_nccl_reduce_scatter_sum2(void const* input,
+                                                void const* auxiliary,
+                                                void* output, size_t shardCount,
+                                                ncclComm_t comm,
+                                                cudaStream_t stream) {
   auto s = stateFor(comm);
   size_t capacity = maxBytes();
   if (!enabled() || !s || groupDepth || s->ranks != 8 || !input || !auxiliary ||
@@ -304,8 +308,8 @@ ncclResult_t uccl_lite_nccl_reduce_scatter_sum2(
     return ncclInvalidUsage;
   std::lock_guard<std::mutex> guard(s->lock);
   if (!s->collective) {
-    s->collective = uccl_lite_mp_create(s->id.c_str(), s->ranks, s->rank,
-                                         capacity);
+    s->collective =
+        uccl_lite_mp_create(s->id.c_str(), s->ranks, s->rank, capacity);
     if (!s->collective) {
       std::fprintf(stderr, "UCCL Lite NCCL proxy: sum2 create: %s\n",
                    uccl_lite_mp_last_error());
@@ -313,7 +317,7 @@ ncclResult_t uccl_lite_nccl_reduce_scatter_sum2(
     }
   }
   if (uccl_lite_mp_enqueue_rs_sum2(s->collective, input, auxiliary, output,
-                                    shardCount, stream) != 0) {
+                                   shardCount, stream) != 0) {
     std::fprintf(stderr, "UCCL Lite NCCL proxy: sum2 enqueue: %s\n",
                  uccl_lite_mp_last_error());
     return ncclSystemError;
@@ -326,7 +330,7 @@ ncclResult_t uccl_lite_nccl_reduce_scatter_sum2(
   return ncclSuccess;
 }
 
-const char* ncclGetErrorString(ncclResult_t result) {
+char const* ncclGetErrorString(ncclResult_t result) {
   return real<decltype(&ncclGetErrorString)>("ncclGetErrorString")(result);
 }
 ncclResult_t ncclGetVersion(int* version) {
@@ -345,8 +349,8 @@ ncclResult_t ncclCommInitRank(ncclComm_t* comm, int ranks, ncclUniqueId id,
 ncclResult_t ncclCommInitRankConfig(ncclComm_t* comm, int ranks,
                                     ncclUniqueId id, int rank,
                                     ncclConfig_t* config) {
-  auto result = real<decltype(&ncclCommInitRankConfig)>("ncclCommInitRankConfig")(
-      comm, ranks, id, rank, config);
+  auto result = real<decltype(&ncclCommInitRankConfig)>(
+      "ncclCommInitRankConfig")(comm, ranks, id, rank, config);
   if (result == ncclSuccess) remember(*comm, ranks, id, rank);
   return result;
 }
@@ -357,7 +361,7 @@ ncclResult_t ncclCommDestroy(ncclComm_t comm) {
   }
   return real<decltype(&ncclCommDestroy)>("ncclCommDestroy")(comm);
 }
-ncclResult_t ncclAllGather(const void* send, void* recv, size_t count,
+ncclResult_t ncclAllGather(void const* send, void* recv, size_t count,
                            ncclDataType_t dtype, ncclComm_t comm,
                            cudaStream_t stream) {
   auto s = stateFor(comm);
@@ -365,11 +369,11 @@ ncclResult_t ncclAllGather(const void* send, void* recv, size_t count,
   if (!enabled() || !s || groupDepth || s->ranks != 8 ||
       dtype != ncclBfloat16 || !capacity ||
       count > capacity / (sizeof(uint16_t) * size_t(s->ranks)))
-    return real<decltype(&ncclAllGather)>("ncclAllGather")(
-        send, recv, count, dtype, comm, stream);
+    return real<decltype(&ncclAllGather)>("ncclAllGather")(send, recv, count,
+                                                           dtype, comm, stream);
   return dispatch(1, send, recv, count, dtype, ncclSum, comm, stream);
 }
-ncclResult_t ncclReduceScatter(const void* send, void* recv, size_t count,
+ncclResult_t ncclReduceScatter(void const* send, void* recv, size_t count,
                                ncclDataType_t dtype, ncclRedOp_t op,
                                ncclComm_t comm, cudaStream_t stream) {
   auto s = stateFor(comm);
@@ -381,7 +385,7 @@ ncclResult_t ncclReduceScatter(const void* send, void* recv, size_t count,
         send, recv, count, dtype, op, comm, stream);
   return dispatch(2, send, recv, count, dtype, op, comm, stream);
 }
-ncclResult_t ncclAllReduce(const void* send, void* recv, size_t count,
+ncclResult_t ncclAllReduce(void const* send, void* recv, size_t count,
                            ncclDataType_t dtype, ncclRedOp_t op,
                            ncclComm_t comm, cudaStream_t stream) {
   auto s = stateFor(comm);
@@ -393,27 +397,27 @@ ncclResult_t ncclAllReduce(const void* send, void* recv, size_t count,
         send, recv, count, dtype, op, comm, stream);
   return dispatch(3, send, recv, count, dtype, op, comm, stream);
 }
-ncclResult_t ncclReduce(const void* send, void* recv, size_t count,
+ncclResult_t ncclReduce(void const* send, void* recv, size_t count,
                         ncclDataType_t dtype, ncclRedOp_t op, int root,
                         ncclComm_t comm, cudaStream_t stream) {
-  return real<decltype(&ncclReduce)>("ncclReduce")(
-      send, recv, count, dtype, op, root, comm, stream);
+  return real<decltype(&ncclReduce)>("ncclReduce")(send, recv, count, dtype, op,
+                                                   root, comm, stream);
 }
-ncclResult_t ncclBroadcast(const void* send, void* recv, size_t count,
-                           ncclDataType_t dtype, int root,
-                           ncclComm_t comm, cudaStream_t stream) {
+ncclResult_t ncclBroadcast(void const* send, void* recv, size_t count,
+                           ncclDataType_t dtype, int root, ncclComm_t comm,
+                           cudaStream_t stream) {
   return real<decltype(&ncclBroadcast)>("ncclBroadcast")(
       send, recv, count, dtype, root, comm, stream);
 }
-ncclResult_t ncclSend(const void* send, size_t count, ncclDataType_t dtype,
+ncclResult_t ncclSend(void const* send, size_t count, ncclDataType_t dtype,
                       int peer, ncclComm_t comm, cudaStream_t stream) {
-  return real<decltype(&ncclSend)>("ncclSend")(
-      send, count, dtype, peer, comm, stream);
+  return real<decltype(&ncclSend)>("ncclSend")(send, count, dtype, peer, comm,
+                                               stream);
 }
-ncclResult_t ncclRecv(void* recv, size_t count, ncclDataType_t dtype,
-                      int peer, ncclComm_t comm, cudaStream_t stream) {
-  return real<decltype(&ncclRecv)>("ncclRecv")(
-      recv, count, dtype, peer, comm, stream);
+ncclResult_t ncclRecv(void* recv, size_t count, ncclDataType_t dtype, int peer,
+                      ncclComm_t comm, cudaStream_t stream) {
+  return real<decltype(&ncclRecv)>("ncclRecv")(recv, count, dtype, peer, comm,
+                                               stream);
 }
 ncclResult_t ncclGroupStart() {
   ++groupDepth;

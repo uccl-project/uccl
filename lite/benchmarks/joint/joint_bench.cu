@@ -20,17 +20,15 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-extern char **environ;
+extern char** environ;
 namespace {
 void ck(cudaError_t e) {
-  if (e != cudaSuccess)
-    throw std::runtime_error(cudaGetErrorString(e));
+  if (e != cudaSuccess) throw std::runtime_error(cudaGetErrorString(e));
 }
 void nk(ncclResult_t e) {
-  if (e != ncclSuccess)
-    throw std::runtime_error(ncclGetErrorString(e));
+  if (e != ncclSuccess) throw std::runtime_error(ncclGetErrorString(e));
 }
-char const *opName(int op) {
+char const* opName(int op) {
   return op == 0 ? "allreduce" : op == 1 ? "allgather" : "reducescatter";
 }
 __host__ __device__ unsigned mix(unsigned x) {
@@ -51,7 +49,7 @@ __host__ __device__ float value(size_t index, int rank, unsigned generation) {
 }
 constexpr size_t kGuard = 128;
 constexpr unsigned short kCanary = 0x55aa;
-__global__ void initialize(__nv_bfloat16 *in, __nv_bfloat16 *out, size_t inputs,
+__global__ void initialize(__nv_bfloat16* in, __nv_bfloat16* out, size_t inputs,
                            size_t outputs, int rank, unsigned generation,
                            unsigned long long delay) {
   if (delay) {
@@ -64,20 +62,20 @@ __global__ void initialize(__nv_bfloat16 *in, __nv_bfloat16 *out, size_t inputs,
     in[i] = __float2bfloat16(value(i, rank, generation));
   for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < outputs;
        i += blockDim.x * gridDim.x)
-    reinterpret_cast<unsigned short *>(out)[i] = 0x7fc1;
+    reinterpret_cast<unsigned short*>(out)[i] = 0x7fc1;
   for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < kGuard;
        i += blockDim.x * gridDim.x) {
-    reinterpret_cast<unsigned short *>(in)[ptrdiff_t(i) - ptrdiff_t(kGuard)] =
+    reinterpret_cast<unsigned short*>(in)[ptrdiff_t(i) - ptrdiff_t(kGuard)] =
         kCanary;
-    reinterpret_cast<unsigned short *>(in)[inputs + i] = kCanary;
-    reinterpret_cast<unsigned short *>(out)[ptrdiff_t(i) - ptrdiff_t(kGuard)] =
+    reinterpret_cast<unsigned short*>(in)[inputs + i] = kCanary;
+    reinterpret_cast<unsigned short*>(out)[ptrdiff_t(i) - ptrdiff_t(kGuard)] =
         kCanary;
-    reinterpret_cast<unsigned short *>(out)[outputs + i] = kCanary;
+    reinterpret_cast<unsigned short*>(out)[outputs + i] = kCanary;
   }
 }
-__global__ void verify(__nv_bfloat16 const *in, __nv_bfloat16 const *out,
+__global__ void verify(__nv_bfloat16 const* in, __nv_bfloat16 const* out,
                        size_t inputs, size_t outputs, int rank, int ranks,
-                       int op, size_t count, unsigned generation, int *errors) {
+                       int op, size_t count, unsigned generation, int* errors) {
   for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < outputs;
        i += blockDim.x * gridDim.x) {
     float expected = 0;
@@ -86,8 +84,7 @@ __global__ void verify(__nv_bfloat16 const *in, __nv_bfloat16 const *out,
     else
       for (int source = 0; source < ranks; ++source)
         expected += value(op == 2 ? rank * count + i : i, source, generation);
-    if (__bfloat162float(out[i]) != expected)
-      atomicAdd(errors, 1);
+    if (__bfloat162float(out[i]) != expected) atomicAdd(errors, 1);
   }
   for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < inputs;
        i += blockDim.x * gridDim.x)
@@ -95,8 +92,8 @@ __global__ void verify(__nv_bfloat16 const *in, __nv_bfloat16 const *out,
       atomicAdd(errors, 1);
   for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < kGuard;
        i += blockDim.x * gridDim.x) {
-    auto *a = reinterpret_cast<unsigned short const *>(in);
-    auto *b = reinterpret_cast<unsigned short const *>(out);
+    auto* a = reinterpret_cast<unsigned short const*>(in);
+    auto* b = reinterpret_cast<unsigned short const*>(out);
     if (a[ptrdiff_t(i) - ptrdiff_t(kGuard)] != kCanary ||
         a[inputs + i] != kCanary ||
         b[ptrdiff_t(i) - ptrdiff_t(kGuard)] != kCanary ||
@@ -113,7 +110,7 @@ struct Config {
 };
 struct Buffers {
   std::vector<int> devices;
-  std::vector<__nv_bfloat16 *> in, out;
+  std::vector<__nv_bfloat16*> in, out;
   std::vector<cudaStream_t> streams;
   std::vector<cudaEvent_t> start, stop;
   std::vector<int*> errors;
@@ -173,13 +170,13 @@ double median(std::vector<double> x) {
 struct Stats {
   double minimum, median, maximum;
 };
-Stats summarize(std::vector<double> const &x) {
+Stats summarize(std::vector<double> const& x) {
   return {*std::min_element(x.begin(), x.end()), median(x),
           *std::max_element(x.begin(), x.end())};
 }
 using Enqueue = std::function<void()>;
-double invocation(Buffers &b, int op, size_t bytes, unsigned generation,
-                  Enqueue const &enqueue, bool delayed = false) {
+double invocation(Buffers& b, int op, size_t bytes, unsigned generation,
+                  Enqueue const& enqueue, bool delayed = false) {
   int ranks = int(b.devices.size());
   size_t count = bytes / 2 / (op == 0 ? 1 : ranks);
   size_t inputs = count * (op == 2 ? ranks : 1),
@@ -220,10 +217,10 @@ double invocation(Buffers &b, int op, size_t bytes, unsigned generation,
   }
   return worst;
 }
-Stats measure(Config const &cfg, Buffers &b, int op, size_t bytes,
-              Enqueue const &enqueue, std::string const &backend,
-              std::string const &selected, std::ostream *raw,
-              unsigned &generation) {
+Stats measure(Config const& cfg, Buffers& b, int op, size_t bytes,
+              Enqueue const& enqueue, std::string const& backend,
+              std::string const& selected, std::ostream* raw,
+              unsigned& generation) {
   for (int i = 0; i < cfg.warmup; ++i)
     invocation(b, op, bytes, ++generation, enqueue);
   std::vector<double> roundMedians;
@@ -242,14 +239,13 @@ Stats measure(Config const &cfg, Buffers &b, int op, size_t bytes,
   return summarize(roundMedians);
 }
 struct Nccl {
-  Buffers &b;
+  Buffers& b;
   std::vector<ncclComm_t> comm;
-  explicit Nccl(Buffers &buffers) : b(buffers), comm(b.devices.size()) {
+  explicit Nccl(Buffers& buffers) : b(buffers), comm(b.devices.size()) {
     nk(ncclCommInitAll(comm.data(), int(comm.size()), b.devices.data()));
   }
   ~Nccl() {
-    for (auto c : comm)
-      ncclCommDestroy(c);
+    for (auto c : comm) ncclCommDestroy(c);
   }
   void enqueue(int op, size_t bytes) {
     size_t count = bytes / 2 / (op == 0 ? 1 : comm.size());
@@ -271,20 +267,20 @@ struct Nccl {
 };
 #ifndef NCCL_REFERENCE_ONLY
 using namespace uccl_lite;
-Topology topology(Config const &cfg, Buffers const &b) {
+Topology topology(Config const& cfg, Buffers const& b) {
   auto t = inspectTopology(b.devices);
   t.identity += ";joint-source=" + cfg.source;
   return t;
 }
-BackendPolicy policy(Config const &cfg) {
+BackendPolicy policy(Config const& cfg) {
   BackendPolicy p;
   if (!cfg.profile.empty() && std::filesystem::exists(cfg.profile))
     p.measurements = loadRouterProfile(cfg.profile);
   p.fallbackIdentity = JointCollectives::peerIdentity();
   return p;
 }
-void streamBurst(Buffers &b, int op, size_t bytes, unsigned seed,
-                 Enqueue const &enqueue) {
+void streamBurst(Buffers& b, int op, size_t bytes, unsigned seed,
+                 Enqueue const& enqueue) {
   int ranks = int(b.devices.size());
   size_t count = bytes / 2 / (op == 0 ? 1 : ranks);
   size_t inputs = count * (op == 2 ? ranks : 1),
@@ -314,11 +310,10 @@ void streamBurst(Buffers &b, int op, size_t bytes, unsigned seed,
     ck(cudaStreamSynchronize(b.streams[r]));
     int errors;
     ck(cudaMemcpy(&errors, b.errors[r], sizeof(int), cudaMemcpyDeviceToHost));
-    if (errors)
-      throw std::runtime_error("async stream reuse burst failed");
+    if (errors) throw std::runtime_error("async stream reuse burst failed");
   }
 }
-void hostOracle(Config const &cfg, Buffers &b, JointMode mode) {
+void hostOracle(Config const& cfg, Buffers& b, JointMode mode) {
   int ranks = int(b.devices.size());
   for (int op = 0; op < 3; ++op) {
     // Odd element count exercises tails, independently of the scored
@@ -340,7 +335,7 @@ void hostOracle(Config const &cfg, Buffers &b, JointMode mode) {
         if (op == 1) {
           static unsigned short const special[] = {
               0, 0x8000, 0x7f80, 0xff80, 0x7fc1, 0x7f81, 1, 0x8001};
-          reinterpret_cast<unsigned short *>(host[r].data())[i] =
+          reinterpret_cast<unsigned short*>(host[r].data())[i] =
               i < 8 ? special[(i + r) % 8] : unsigned(h);
         }
       }
@@ -358,8 +353,8 @@ void hostOracle(Config const &cfg, Buffers &b, JointMode mode) {
                     cudaMemcpyDeviceToHost));
       for (size_t i = 0; i < outputs; ++i) {
         if (op == 1) {
-          if (reinterpret_cast<unsigned short const *>(actual.data())[i] !=
-              reinterpret_cast<unsigned short const *>(
+          if (reinterpret_cast<unsigned short const*>(actual.data())[i] !=
+              reinterpret_cast<unsigned short const*>(
                   host[i / count].data())[i % count])
             throw std::runtime_error(
                 "allgather BF16 bit-pattern oracle failed");
@@ -385,7 +380,7 @@ void hostOracle(Config const &cfg, Buffers &b, JointMode mode) {
     }
   }
 }
-void selftest(Config const &cfg, Buffers &b) {
+void selftest(Config const& cfg, Buffers& b) {
   auto t = topology(cfg, b);
   for (int op = 0; op < 3; ++op) {
     auto c = b.call(op, 1024);
@@ -393,8 +388,9 @@ void selftest(Config const &cfg, Buffers &b) {
     if (!JointCollectives::peerSupported(t))
       throw std::runtime_error("selftest requires available physical peers");
     if (missing.decision(c).cpuRouter || missing.routerInitialized())
-      throw std::runtime_error("missing profile must fall back to peer without "
-                               "router initialization");
+      throw std::runtime_error(
+          "missing profile must fall back to peer without "
+          "router initialization");
     missing.prepare(c);
     for (int i = 0; i < 8; ++i)
       invocation(
@@ -446,10 +442,8 @@ void selftest(Config const &cfg, Buffers &b) {
       if (mutation == 0) stale.topologyIdentity += "stale";
       if (mutation == 1) stale.fallbackIdentity += "stale";
       if (mutation == 2) stale.workload.bytes *= 2;
-      if (mutation == 3)
-        stale.workload.inPlace = true;
-      if (mutation == 4)
-        stale.workload.alignment = 2;
+      if (mutation == 3) stale.workload.inPlace = true;
+      if (mutation == 4) stale.workload.alignment = 2;
       p.measurements = {stale};
       JointCollectives rejected(t, JointMode::Auto, p);
       if (rejected.decision(c).cpuRouter || rejected.routerInitialized())
@@ -462,17 +456,14 @@ void selftest(Config const &cfg, Buffers &b) {
     bool rejected = false;
     try {
       missing.enqueue(c);
-    } catch (std::exception const &) {
+    } catch (std::exception const&) {
       rejected = true;
     }
     cudaGraph_t graph = nullptr;
     auto end = cudaStreamEndCapture(b.streams[0], &graph);
-    if (graph)
-      ck(cudaGraphDestroy(graph));
-    if (!rejected)
-      throw std::runtime_error("peer graph capture not rejected");
-    if (end != cudaSuccess && end != cudaErrorStreamCaptureInvalidated)
-      ck(end);
+    if (graph) ck(cudaGraphDestroy(graph));
+    if (!rejected) throw std::runtime_error("peer graph capture not rejected");
+    if (end != cudaSuccess && end != cudaErrorStreamCaptureInvalidated) ck(end);
     cudaGetLastError();
     invocation(
         b, op, 1024, cfg.seed + 102, [&] { missing.enqueue(c); }, true);
@@ -486,14 +477,14 @@ void selftest(Config const &cfg, Buffers &b) {
          "source preservation, re-instantiation, capture rejection/recovery\n";
 }
 #endif
-void row(int op, size_t bytes, std::string const &backend,
-         std::string const &selected, Stats s) {
+void row(int op, size_t bytes, std::string const& backend,
+         std::string const& selected, Stats s) {
   std::cout << opName(op) << ',' << bytes << ',' << backend << ',' << selected
             << ',' << s.minimum << ',' << s.median << ',' << s.maximum << ",1\n"
             << std::flush;
 }
-} // namespace
-int main(int argc, char **argv) {
+}  // namespace
+int main(int argc, char** argv) {
   try {
     Config cfg;
 #ifdef NCCL_REFERENCE_ONLY
@@ -502,8 +493,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
       std::string a = argv[i];
       auto next = [&] {
-        if (++i == argc)
-          throw std::invalid_argument("missing option value");
+        if (++i == argc) throw std::invalid_argument("missing option value");
         return std::string(argv[i]);
       };
       if (a == "--gpus")
@@ -596,11 +586,9 @@ int main(int argc, char **argv) {
     for (int op = 0; op < 3; ++op)
       if (cfg.operation == "all" || cfg.operation == opName(op))
         ops.push_back(op);
-    if (ops.empty())
-      throw std::invalid_argument("unknown operation");
+    if (ops.empty()) throw std::invalid_argument("unknown operation");
     std::vector<size_t> sizes;
-    for (size_t n = cfg.begin; n <= cfg.end; n *= 2)
-      sizes.push_back(n);
+    for (size_t n = cfg.begin; n <= cfg.end; n *= 2) sizes.push_back(n);
     if (cfg.reverse) {
       std::reverse(sizes.begin(), sizes.end());
       std::reverse(ops.begin(), ops.end());
@@ -682,7 +670,7 @@ int main(int argc, char **argv) {
     std::cout
         << "# correctness: PASS (every invocation, full output/input/guards)\n";
     return 0;
-  } catch (std::exception const &e) {
+  } catch (std::exception const& e) {
     std::cerr << "FAIL " << e.what() << '\n';
     return 1;
   }

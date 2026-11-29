@@ -46,10 +46,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -1166,8 +1166,8 @@ static void runRank(int rank, mscclpp::UniqueId id, Cfg const& cfg) {
         worstErr =
             std::max(worstErr, *std::max_element(errs.begin(), errs.end()));
         if (rank == 0 && i >= cfg.warmup)
-          std::printf("# sample,%zu,%s,%d,%.3f,%.3e\n", bytes,
-                      kAlgoName[a], i - cfg.warmup + 1, worst,
+          std::printf("# sample,%zu,%s,%d,%.3f,%.3e\n", bytes, kAlgoName[a],
+                      i - cfg.warmup + 1, worst,
                       *std::max_element(errs.begin(), errs.end()));
         if (i >= cfg.warmup) timedSum += worst;
       }

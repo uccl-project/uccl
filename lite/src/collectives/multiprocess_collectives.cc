@@ -43,7 +43,8 @@ constexpr auto kTimeout = std::chrono::seconds(60);
 thread_local std::string lastError;
 
 void check(cudaError_t result) {
-  if (result != cudaSuccess) throw std::runtime_error(cudaGetErrorString(result));
+  if (result != cudaSuccess)
+    throw std::runtime_error(cudaGetErrorString(result));
 }
 
 // Shared POD is initialized once by rank 0. Aligned 64-bit atomics are
@@ -1037,7 +1038,8 @@ void CUDART_CB route(void* opaque) {
       waitFor(s->finished[r], call->sequence, s);
   } catch (std::exception const& e) {
     h->shared->failed.store(1, std::memory_order_release);
-    std::fprintf(stderr, "UCCL Lite multiprocess collective failed: %s\n", e.what());
+    std::fprintf(stderr, "UCCL Lite multiprocess collective failed: %s\n",
+                 e.what());
     // CUDA host callbacks have no error return. Never permit a following H2D
     // copy to publish stale output after a failed collective.
     std::abort();
@@ -1191,8 +1193,8 @@ std::unique_ptr<Handle> create(char const* identifier, int ranks, int rank,
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
   }
-  h->mapping = mmap(nullptr, h->mappedBytes, PROT_READ | PROT_WRITE,
-                    MAP_SHARED, h->fd, 0);
+  h->mapping = mmap(nullptr, h->mappedBytes, PROT_READ | PROT_WRITE, MAP_SHARED,
+                    h->fd, 0);
   if (h->mapping == MAP_FAILED) {
     h->mapping = nullptr;
     throw std::runtime_error("mmap collective failed");
@@ -1377,8 +1379,8 @@ extern "C" void* uccl_lite_mp_create(char const* identifier, int ranks,
     return nullptr;
   }
 }
-extern "C" void* uccl_lite_mp_create_rs_ready(char const* identifier,
-                                                int ranks, int rank) {
+extern "C" void* uccl_lite_mp_create_rs_ready(char const* identifier, int ranks,
+                                              int rank) {
   try {
     return create(identifier, ranks, rank, 65536, true).release();
   } catch (std::exception const& e) {
@@ -1396,24 +1398,23 @@ static int enqueueImpl(void* handle, int operation, void const* input,
         (operation != 1 && operation != 2 && operation != 3) ||
         count > SIZE_MAX / (sizeof(uint16_t) * size_t(h->ranks)))
       throw std::invalid_argument("invalid collective call");
-    size_t inputBytes = count * sizeof(uint16_t) *
-                        (operation == 2 ? size_t(h->ranks) : 1);
-    size_t outputBytes = count * sizeof(uint16_t) *
-                         (operation == 1 ? size_t(h->ranks) : 1);
+    size_t inputBytes =
+        count * sizeof(uint16_t) * (operation == 2 ? size_t(h->ranks) : 1);
+    size_t outputBytes =
+        count * sizeof(uint16_t) * (operation == 1 ? size_t(h->ranks) : 1);
     if (inputBytes > h->maxBytes || outputBytes > h->maxBytes)
       throw std::invalid_argument("collective exceeds prepared capacity");
     bool sum2GpuRs = operation == 2 && h->packetReduceScatter &&
                      (h->readyOnly || h->cpuReduceScatter) &&
-                     !h->pipelinedReduceScatter &&
-                     h->smallRsGpuMaxBytes && inputBytes >= 2048 &&
-                     inputBytes <= h->smallRsGpuMaxBytes;
+                     !h->pipelinedReduceScatter && h->smallRsGpuMaxBytes &&
+                     inputBytes >= 2048 && inputBytes <= h->smallRsGpuMaxBytes;
     bool agGemm = operation == 1 && gemmOutput;
     if (agGemm && (count != 4096 || !auxiliary || !h->packetAllGather))
       throw std::invalid_argument("AG+GEMM requires 4096-element packet AG");
     if (auxiliary && !sum2GpuRs && !agGemm)
       throw std::invalid_argument("unsupported fused collective input");
-    if (ready && (!sum2GpuRs || count != 4096 || !auxiliary ||
-                  h->hostGateReduceScatter))
+    if (ready &&
+        (!sum2GpuRs || count != 4096 || !auxiliary || h->hostGateReduceScatter))
       throw std::invalid_argument("ready RS requires 4096-element GPU packet");
     auto cudaStream = static_cast<cudaStream_t>(stream);
     // The ordinary API requires one stream to protect shared staging. The
@@ -1572,7 +1573,8 @@ static int enqueueImpl(void* handle, int operation, void const* input,
     }
     check(cudaMemcpyAsync(h->ownInput, input, inputBytes,
                           cudaMemcpyDeviceToHost, cudaStream));
-    auto call = std::make_unique<Call>(Call{h, h->nextSequence, operation, count});
+    auto call =
+        std::make_unique<Call>(Call{h, h->nextSequence, operation, count});
     check(cudaLaunchHostFunc(cudaStream, route, call.get()));
     call.release();
     if (operation == 1 && h->directAllGather) {
@@ -1633,9 +1635,8 @@ extern "C" int uccl_lite_mp_enqueue_ag_gemm_128x4096(
                      4096, stream);
 }
 extern "C" int uccl_lite_mp_enqueue_rs_sum2(void* handle, void const* input,
-                                              void const* auxiliary,
-                                              void* output, size_t shard_count,
-                                              void* stream) {
+                                            void const* auxiliary, void* output,
+                                            size_t shard_count, void* stream) {
   if (!auxiliary) {
     lastError = "sum2 auxiliary input is null";
     return -1;

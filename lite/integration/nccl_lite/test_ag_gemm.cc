@@ -1,15 +1,13 @@
 #include "nccl_fusion.h"
-
-#include <cublas_v2.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <cublas_v2.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace {
 uint16_t bf16(float value) {
@@ -52,14 +50,13 @@ void rankRun(int rank, ncclUniqueId id) {
   cublasHandle_t blas;
   check(cublasCreate(&blas));
   check(cublasSetStream(blas, stream));
-  std::vector<uint16_t> hostInput(k), hostWeight(n * k),
-      fusedGather(ranks * k), referenceGather(ranks * k),
-      fusedLogits(ranks * n), referenceLogits(ranks * n), rsOutput(k);
+  std::vector<uint16_t> hostInput(k), hostWeight(n * k), fusedGather(ranks * k),
+      referenceGather(ranks * k), fusedLogits(ranks * n),
+      referenceLogits(ranks * n), rsOutput(k);
   for (int i = 0; i < k; ++i)
     hostInput[i] = bf16(float(rank + 1) * float(i % 17 - 8) / 128.f);
   for (int i = 0; i < n * k; ++i)
-    hostWeight[i] = bf16(float((i / k) % 19 - 9) *
-                         float(i % 23 - 11) / 512.f);
+    hostWeight[i] = bf16(float((i / k) % 19 - 9) * float(i % 23 - 11) / 512.f);
   void *input = nullptr, *weight = nullptr, *gathered = nullptr;
   void *gatheredRef = nullptr, *logits = nullptr, *logitsRef = nullptr;
   void* rsOutputGpu = nullptr;
@@ -70,21 +67,21 @@ void rankRun(int rank, ncclUniqueId id) {
   check(cudaMalloc(&logits, ranks * n * 2));
   check(cudaMalloc(&logitsRef, ranks * n * 2));
   check(cudaMalloc(&rsOutputGpu, k * 2));
-  check(cudaMemcpyAsync(input, hostInput.data(), k * 2,
-                        cudaMemcpyHostToDevice, stream));
+  check(cudaMemcpyAsync(input, hostInput.data(), k * 2, cudaMemcpyHostToDevice,
+                        stream));
   check(cudaMemcpyAsync(weight, hostWeight.data(), n * k * 2,
                         cudaMemcpyHostToDevice, stream));
   for (int iteration = 0; iteration < 3; ++iteration) {
-    check(uccl_lite_nccl_all_gather_gemm_128x4096(
-        input, gathered, weight, logits, comm, stream));
+    check(uccl_lite_nccl_all_gather_gemm_128x4096(input, gathered, weight,
+                                                  logits, comm, stream));
     check(ncclAllGather(input, gatheredRef, k, ncclBfloat16, comm, stream));
     float alpha = 1.f, beta = 0.f;
     check(cublasGemmEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, n, ranks, k, &alpha,
                        weight, CUDA_R_16BF, k, gatheredRef, CUDA_R_16BF, k,
-                       &beta, logitsRef, CUDA_R_16BF, n,
-                       CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
-    check(uccl_lite_nccl_reduce_scatter_sum2(
-        gathered, gatheredRef, rsOutputGpu, k, comm, stream));
+                       &beta, logitsRef, CUDA_R_16BF, n, CUBLAS_COMPUTE_32F,
+                       CUBLAS_GEMM_DEFAULT));
+    check(uccl_lite_nccl_reduce_scatter_sum2(gathered, gatheredRef, rsOutputGpu,
+                                             k, comm, stream));
     check(cudaMemcpyAsync(fusedGather.data(), gathered, ranks * k * 2,
                           cudaMemcpyDeviceToHost, stream));
     check(cudaMemcpyAsync(referenceGather.data(), gatheredRef, ranks * k * 2,
@@ -105,9 +102,8 @@ void rankRun(int rank, ncclUniqueId id) {
     int differing = 0;
     for (int i = 0; i < ranks * n; ++i) {
       differing += fusedLogits[i] != referenceLogits[i];
-      largest = std::fmax(largest,
-                          std::fabs(fp32(fusedLogits[i]) -
-                                    fp32(referenceLogits[i])));
+      largest = std::fmax(
+          largest, std::fabs(fp32(fusedLogits[i]) - fp32(referenceLogits[i])));
     }
     if (rank == 0 && iteration == 0)
       std::fprintf(stderr, "AG+GEMM logits differing=%d/%d max_abs=%f\n",
@@ -118,8 +114,7 @@ void rankRun(int rank, ncclUniqueId id) {
       std::_Exit(6);
     }
     for (int i = 0; i < k; ++i) {
-      uint16_t source =
-          bf16(float(rank + 1) * float(i % 17 - 8) / 128.f);
+      uint16_t source = bf16(float(rank + 1) * float(i % 17 - 8) / 128.f);
       if (rsOutput[i] != bf16(16.f * fp32(source))) {
         std::fprintf(stderr, "AG+GEMM+RS mismatch rank=%d i=%d\n", rank, i);
         std::_Exit(7);
@@ -163,7 +158,7 @@ int main() {
       passed = false;
     }
   }
-  std::puts(passed ? "UCCL Lite AG+GEMM 8-process check passed" :
-                     "UCCL Lite AG+GEMM 8-process check failed");
+  std::puts(passed ? "UCCL Lite AG+GEMM 8-process check passed"
+                   : "UCCL Lite AG+GEMM 8-process check failed");
   return passed ? 0 : 1;
 }

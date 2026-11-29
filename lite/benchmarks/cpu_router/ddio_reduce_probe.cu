@@ -2,9 +2,6 @@
 // GPU writes into the same NUMA-local registered host buffers.
 #include "cpu_executor.hpp"
 #include "memory.hpp"
-#include <cuda_runtime.h>
-#include <immintrin.h>
-#include <sched.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -15,6 +12,9 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <cuda_runtime.h>
+#include <immintrin.h>
+#include <sched.h>
 
 using uccl_lite::cpu_router::CpuExecutor;
 using uccl_lite::cpu_router::MemorySpan;
@@ -26,7 +26,8 @@ constexpr size_t kMaxBytes = 8UL << 20;
 volatile uint64_t touched = 0;
 
 void check(cudaError_t status) {
-  if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
+  if (status != cudaSuccess)
+    throw std::runtime_error(cudaGetErrorString(status));
 }
 void pinCpu(int cpu) {
   cpu_set_t mask;
@@ -37,8 +38,7 @@ void pinCpu(int cpu) {
 }
 void flush(void const* ptr, size_t bytes) {
   auto* p = static_cast<char const*>(ptr);
-  for (size_t offset = 0; offset < bytes; offset += 64)
-    _mm_clflush(p + offset);
+  for (size_t offset = 0; offset < bytes; offset += 64) _mm_clflush(p + offset);
   _mm_mfence();
 }
 void warm(void const* ptr, size_t bytes) {
@@ -53,8 +53,8 @@ uint16_t bf16(int rank) {
   return values[rank];
 }
 __global__ void fill16(uint4* dest, size_t words, uint32_t pair) {
-  for (size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
-       i < words; i += size_t(gridDim.x) * blockDim.x)
+  for (size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x; i < words;
+       i += size_t(gridDim.x) * blockDim.x)
     dest[i] = make_uint4(pair, pair, pair, pair);
   __threadfence_system();
 }
@@ -65,16 +65,27 @@ struct Gpu {
   cudaStream_t stream = nullptr;
 };
 enum class Mode {
-  Hot, Cold, SmWrite, SmWriteFlushed, CopyEngine, CopyEngineFlushed
+  Hot,
+  Cold,
+  SmWrite,
+  SmWriteFlushed,
+  CopyEngine,
+  CopyEngineFlushed
 };
 char const* name(Mode mode) {
   switch (mode) {
-    case Mode::Hot: return "cpu_hot";
-    case Mode::Cold: return "cpu_flushed";
-    case Mode::SmWrite: return "gpu_sm_write";
-    case Mode::SmWriteFlushed: return "gpu_sm_write_flushed";
-    case Mode::CopyEngine: return "gpu_copy_engine";
-    case Mode::CopyEngineFlushed: return "gpu_copy_engine_flushed";
+    case Mode::Hot:
+      return "cpu_hot";
+    case Mode::Cold:
+      return "cpu_flushed";
+    case Mode::SmWrite:
+      return "gpu_sm_write";
+    case Mode::SmWriteFlushed:
+      return "gpu_sm_write_flushed";
+    case Mode::CopyEngine:
+      return "gpu_copy_engine";
+    case Mode::CopyEngineFlushed:
+      return "gpu_copy_engine_flushed";
   }
   return "unknown";
 }
@@ -90,17 +101,23 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
       if (i + 1 == argc) throw std::invalid_argument("missing option value");
       std::string option = argv[i], value = argv[++i];
-      if (option == "--trials") trials = std::stoi(value);
-      else if (option == "--warmups") warmups = std::stoi(value);
-      else if (option == "--node") node = std::stoi(value);
-      else if (option == "--cpu") cpu = std::stoi(value);
-      else throw std::invalid_argument("unknown option: " + option);
+      if (option == "--trials")
+        trials = std::stoi(value);
+      else if (option == "--warmups")
+        warmups = std::stoi(value);
+      else if (option == "--node")
+        node = std::stoi(value);
+      else if (option == "--cpu")
+        cpu = std::stoi(value);
+      else
+        throw std::invalid_argument("unknown option: " + option);
     }
     if (trials < 3 || warmups < 0 || node < 0 || cpu < 0)
       throw std::invalid_argument("invalid probe options");
     pinCpu(cpu);
     std::array<RegisteredMemory, kSources> host;
-    for (auto& buffer : host) buffer = RegisteredMemory::pinned(kMaxBytes, node);
+    for (auto& buffer : host)
+      buffer = RegisteredMemory::pinned(kMaxBytes, node);
     for (int rank = 0; rank < kSources; ++rank)
       std::fill_n(static_cast<uint16_t*>(host[rank].data()), kMaxBytes / 2,
                   bf16(rank));
@@ -125,9 +142,8 @@ int main(int argc, char** argv) {
               << " trials=" << trials << " warmups=" << warmups
               << " target=CpuExecutor::sumBf16\n";
     std::cout << "bytes_per_source,condition,median_us,min_us,max_us\n";
-    for (size_t bytes : {size_t(16) << 10, size_t(64) << 10,
-                         size_t(256) << 10, size_t(512) << 10,
-                         size_t(2) << 20, size_t(8) << 20}) {
+    for (size_t bytes : {size_t(16) << 10, size_t(64) << 10, size_t(256) << 10,
+                         size_t(512) << 10, size_t(2) << 20, size_t(8) << 20}) {
       std::array<MemorySpan, kSources> sourceSpans;
       for (int rank = 0; rank < kSources; ++rank)
         sourceSpans[rank] = host[rank].span().subspan(0, bytes);
@@ -146,8 +162,7 @@ int main(int argc, char** argv) {
                 auto& g = gpu[rank];
                 check(cudaSetDevice(g.device));
                 if (mode == Mode::SmWrite || mode == Mode::SmWriteFlushed) {
-                  uint32_t pattern = bf16(rank) |
-                                     (uint32_t(bf16(rank)) << 16);
+                  uint32_t pattern = bf16(rank) | (uint32_t(bf16(rank)) << 16);
                   fill16<<<256, 256, 0, g.stream>>>(
                       static_cast<uint4*>(g.mapped), bytes / 16, pattern);
                   check(cudaGetLastError());
@@ -179,11 +194,10 @@ int main(int argc, char** argv) {
       }
       for (int index = 0; index < 6; ++index) {
         auto& samples = timing[index];
-        std::cout << bytes << ',' << name(Mode(index)) << ','
-                  << std::fixed << std::setprecision(3) << median(samples)
-                  << ',' << *std::min_element(samples.begin(), samples.end())
-                  << ',' << *std::max_element(samples.begin(), samples.end())
-                  << '\n';
+        std::cout << bytes << ',' << name(Mode(index)) << ',' << std::fixed
+                  << std::setprecision(3) << median(samples) << ','
+                  << *std::min_element(samples.begin(), samples.end()) << ','
+                  << *std::max_element(samples.begin(), samples.end()) << '\n';
       }
       std::cout.flush();
     }

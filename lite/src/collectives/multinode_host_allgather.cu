@@ -42,7 +42,8 @@ constexpr int kTagLocal = 511;
 constexpr int kTagRelay = 512;
 
 void check(cudaError_t result) {
-  if (result != cudaSuccess) throw std::runtime_error(cudaGetErrorString(result));
+  if (result != cudaSuccess)
+    throw std::runtime_error(cudaGetErrorString(result));
 }
 void check(int result) {
   if (result != MPI_SUCCESS) {
@@ -90,7 +91,8 @@ Config parse(int argc, char** argv) {
           "Usage: uccl_lite_multinode_host_allgather "
           "[-b BYTES] [-e BYTES] [-k CHUNK_BYTES] "
           "[-w WARMUPS] [-n ITERATIONS] [-r REPEATS] "
-          "[--download sm|dma|contiguous-dma|contiguous-sm|packed-dma|packed-sm|combined] "
+          "[--download "
+          "sm|dma|contiguous-dma|contiguous-sm|packed-dma|packed-sm|combined] "
           "[--size-order ascending|alternating] "
           "[--upload dma|sm] [--consume-threads "
           "128|256|512] [--delay-consumer-rank RANK] [--gpu-workers 0|1] "
@@ -102,18 +104,26 @@ Config parse(int argc, char** argv) {
     }
     if (i + 1 == argc) throw std::invalid_argument("missing option value");
     char const* value = argv[++i];
-    if (option == "-b") cfg.begin = std::strtoull(value, nullptr, 0);
-    else if (option == "-e") cfg.end = std::strtoull(value, nullptr, 0);
-    else if (option == "-k") cfg.chunkBytes = std::strtoull(value, nullptr, 0);
-    else if (option == "-w") cfg.warmups = std::atoi(value);
-    else if (option == "-n") cfg.iterations = std::atoi(value);
-    else if (option == "-r") cfg.repeats = std::atoi(value);
+    if (option == "-b")
+      cfg.begin = std::strtoull(value, nullptr, 0);
+    else if (option == "-e")
+      cfg.end = std::strtoull(value, nullptr, 0);
+    else if (option == "-k")
+      cfg.chunkBytes = std::strtoull(value, nullptr, 0);
+    else if (option == "-w")
+      cfg.warmups = std::atoi(value);
+    else if (option == "-n")
+      cfg.iterations = std::atoi(value);
+    else if (option == "-r")
+      cfg.repeats = std::atoi(value);
     else if (option == "--download") {
       cfg.contiguousDownload = false;
       cfg.packedDownload = false;
       cfg.combinedDownload = false;
-      if (std::strcmp(value, "sm") == 0) cfg.dmaMulticast = false;
-      else if (std::strcmp(value, "dma") == 0) cfg.dmaMulticast = true;
+      if (std::strcmp(value, "sm") == 0)
+        cfg.dmaMulticast = false;
+      else if (std::strcmp(value, "dma") == 0)
+        cfg.dmaMulticast = true;
       else if (std::strcmp(value, "contiguous-dma") == 0 ||
                std::strcmp(value, "contiguous-sm") == 0) {
         cfg.contiguousDownload = true;
@@ -125,8 +135,8 @@ Config parse(int argc, char** argv) {
       } else if (std::strcmp(value, "combined") == 0) {
         cfg.combinedDownload = true;
         cfg.dmaMulticast = false;
-      }
-      else throw std::invalid_argument("invalid download method");
+      } else
+        throw std::invalid_argument("invalid download method");
     } else if (option == "--size-order") {
       if (std::strcmp(value, "ascending") == 0)
         cfg.alternatingSizes = false;
@@ -187,7 +197,8 @@ Config parse(int argc, char** argv) {
       cfg.gpuWorkers = std::atoi(value) != 0;
     else if (option == "--nccl")
       cfg.compareNccl = std::atoi(value) != 0;
-    else throw std::invalid_argument("unknown option " + option);
+    else
+      throw std::invalid_argument("unknown option " + option);
   }
   if (cfg.begin < 1024 || cfg.begin > cfg.end || cfg.end > (1UL << 30) ||
       cfg.begin % 128 || cfg.end % 128 || cfg.chunkBytes < 128 ||
@@ -208,7 +219,8 @@ Config parse(int argc, char** argv) {
   // each two-GPU MPI contribution (fullBytes / 4) within an int count.
   if (cfg.contiguousDownload &&
       (cfg.smUpload || cfg.gpuWorkers || cfg.earlyConsume || cfg.sharedLocal ||
-       cfg.pairedNetwork || cfg.directRdma || cfg.localInputs || cfg.leanContext))
+       cfg.pairedNetwork || cfg.directRdma || cfg.localInputs ||
+       cfg.leanContext))
     throw std::invalid_argument(
         "contiguous download requires DMA upload, host inputs, "
         "copy local exchange, multicast network and no early/worker modes");
@@ -246,18 +258,22 @@ CombinedPath combinedPath(size_t bytes) {
 }
 char const* combinedName(size_t bytes) {
   switch (combinedPath(bytes)) {
-    case CombinedPath::PackedCe: return "packed-ce";
-    case CombinedPath::EarlyPackedCe: return "packed-ce-early";
-    case CombinedPath::SharedCe: return "shared-self-ce";
-    default: return "shared-self-sm";
+    case CombinedPath::PackedCe:
+      return "packed-ce";
+    case CombinedPath::EarlyPackedCe:
+      return "packed-ce-early";
+    case CombinedPath::SharedCe:
+      return "shared-self-ce";
+    default:
+      return "shared-self-sm";
   }
 }
 void selectCombined(Config& cfg, size_t bytes) {
   auto path = combinedPath(bytes);
   cfg.packedDownload = path != CombinedPath::SharedSm;
   cfg.dmaMulticast = cfg.packedDownload;
-  cfg.sharedLocal = path == CombinedPath::SharedSm ||
-                    path == CombinedPath::SharedCe;
+  cfg.sharedLocal =
+      path == CombinedPath::SharedSm || path == CombinedPath::SharedCe;
   cfg.localInputs = cfg.sharedLocal ? 1 : 0;
   cfg.earlyConsume = path != CombinedPath::PackedCe;
 }
@@ -271,8 +287,7 @@ void bindGroupBeforeMpi() {
     throw std::runtime_error("CPU affinity failed");
   if (!std::getenv("UCX_NET_DEVICES"))
     setenv("UCX_NET_DEVICES", group == 0 ? "mlx5_0:1" : "mlx5_1:1", 1);
-  if (!std::getenv("UCX_TLS"))
-    setenv("UCX_TLS", "rc_mlx5,ud_mlx5,sm,self", 1);
+  if (!std::getenv("UCX_TLS")) setenv("UCX_TLS", "rc_mlx5,ud_mlx5,sm,self", 1);
 }
 struct HostBlock {
   char* host = nullptr;
@@ -296,9 +311,8 @@ struct HostBlock {
     }
     if (ownsMapping) std::memset(address, 0, bytes);
     check(cudaSetDevice(devices[0]));
-    auto result = cudaHostRegister(address, bytes,
-                                   cudaHostRegisterPortable |
-                                       cudaHostRegisterMapped);
+    auto result = cudaHostRegister(
+        address, bytes, cudaHostRegisterPortable | cudaHostRegisterMapped);
     if (result != cudaSuccess) {
       if (ownsMapping) munmap(address, bytes);
       check(result);
@@ -306,8 +320,8 @@ struct HostBlock {
     host = static_cast<char*>(address);
     for (int i = 0; i < kGpusPerGroup; ++i) {
       check(cudaSetDevice(devices[i]));
-      check(cudaHostGetDevicePointer(
-          reinterpret_cast<void**>(&mapped[i]), host, 0));
+      check(cudaHostGetDevicePointer(reinterpret_cast<void**>(&mapped[i]), host,
+                                     0));
     }
   }
   ~HostBlock() {
@@ -410,8 +424,10 @@ struct Device {
     check(cudaStreamCreateWithFlags(&upload, cudaStreamNonBlocking));
     check(cudaStreamCreateWithFlags(&consume, cudaStreamNonBlocking));
     for (int slot = 0; slot < kSlots; ++slot) {
-      check(cudaEventCreateWithFlags(&uploadDone[slot], cudaEventDisableTiming));
-      check(cudaEventCreateWithFlags(&consumeDone[slot], cudaEventDisableTiming));
+      check(
+          cudaEventCreateWithFlags(&uploadDone[slot], cudaEventDisableTiming));
+      check(
+          cudaEventCreateWithFlags(&consumeDone[slot], cudaEventDisableTiming));
     }
   }
   ~Device() {
@@ -427,11 +443,12 @@ struct Device {
     if (input) cudaFree(input);
   }
 };
-__global__ void fillInput(float* input, size_t count, int rank, int generation) {
+__global__ void fillInput(float* input, size_t count, int rank,
+                          int generation) {
   size_t stride = size_t(gridDim.x) * blockDim.x;
   float factor = float(rank + 1 + generation * kGpus);
-  for (size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
-       i < count; i += stride)
+  for (size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x; i < count;
+       i += stride)
     input[i] = factor * float(1 + i % 97);
 }
 // SM producer can publish the host packet and the GPU's own output shard in
@@ -468,12 +485,12 @@ __global__ void multicastPacket(Sources sources, uint4* output,
 __global__ void checkOutput(float const* output, unsigned int* wrong,
                             size_t count, size_t shard, int generation) {
   size_t stride = size_t(gridDim.x) * blockDim.x;
-  for (size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
-       i < count; i += stride) {
+  for (size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x; i < count;
+       i += stride) {
     int source = int(i / shard);
     size_t index = i % shard;
-    float expected = float(source + 1 + generation * kGpus) *
-                     float(1 + index % 97);
+    float expected =
+        float(source + 1 + generation * kGpus) * float(1 + index % 97);
     if (!(fabsf(output[i] - expected) <= 1e-5f)) atomicAdd(wrong, 1);
   }
 }
@@ -719,8 +736,7 @@ int main(int argc, char** argv) {
     int localRank = -1, localSize = 0;
     check(MPI_Comm_rank(localComm, &localRank));
     check(MPI_Comm_size(localComm, &localSize));
-    if (world != kRanks || localSize != kGroups ||
-        localRank != rank % kGroups)
+    if (world != kRanks || localSize != kGroups || localRank != rank % kGroups)
       throw std::runtime_error("requires two nodes, two NUMA groups per node");
     int node = rank / kGroups;
     int remoteBase = (1 - node) * kGroups;
@@ -746,9 +762,9 @@ int main(int argc, char** argv) {
     }
     std::array<std::unique_ptr<Device>, kGpusPerGroup> devices;
     for (int gpu = 0; gpu < kGpusPerGroup; ++gpu)
-      devices[gpu] = std::make_unique<Device>(
-          physical[gpu], node * 4 + localRank * 2 + gpu,
-          cfg.end / kGpus, cfg.end);
+      devices[gpu] = std::make_unique<Device>(physical[gpu],
+                                              node * 4 + localRank * 2 + gpu,
+                                              cfg.end / kGpus, cfg.end);
     size_t capacity = std::min(cfg.chunkBytes, cfg.end / kGpus);
     SharedPackets sharedPackets;
     // Prepare both layouts before timing. A completed call drains every slot
@@ -794,14 +810,16 @@ int main(int argc, char** argv) {
     if (sched_setaffinity(0, sizeof(mainAffinity), &mainAffinity))
       throw std::runtime_error("routing CPU affinity failed");
     if (rank == 0) {
-      std::printf("# two-node host-RDMA AllGather; FP32; 4 GPUs/node; "
-                  "2 MPI groups/node; 2 IB rails; chunk=%zu B; slots=%d; "
-                  "download=%s\n", cfg.chunkBytes, kSlots,
-                  cfg.combinedDownload ? "combined" : cfg.contiguousDownload
-                      ? (cfg.dmaMulticast ? "contiguous-dma" : "contiguous-sm")
-                      : cfg.packedDownload
-                      ? (cfg.dmaMulticast ? "packed-dma" : "packed-sm")
-                      : (cfg.dmaMulticast ? "dma" : "sm"));
+      std::printf(
+          "# two-node host-RDMA AllGather; FP32; 4 GPUs/node; "
+          "2 MPI groups/node; 2 IB rails; chunk=%zu B; slots=%d; "
+          "download=%s\n",
+          cfg.chunkBytes, kSlots,
+          cfg.combinedDownload ? "combined"
+          : cfg.contiguousDownload
+              ? (cfg.dmaMulticast ? "contiguous-dma" : "contiguous-sm")
+          : cfg.packedDownload ? (cfg.dmaMulticast ? "packed-dma" : "packed-sm")
+                               : (cfg.dmaMulticast ? "dma" : "sm"));
       std::printf(
           "# host network=%s local_input=%s gpu_workers=%d early_consume=%d "
           "progress=%s upload=%s lean_context=%d consume_threads=%d "
@@ -816,21 +834,27 @@ int main(int argc, char** argv) {
           cfg.readyProgress ? "ready" : "steps", cfg.smUpload ? "sm" : "dma",
           int(cfg.leanContext), cfg.consumeThreads,
           cfg.sharedLocal ? "shared" : "copy", cfg.delayConsumer);
-      std::printf("# timing=host enqueue+completion, slowest of 4 groups/8 GPUs; "
-                  "warmups=%d iterations=%d repeats=%d; every output checked\n",
-                  cfg.warmups, cfg.iterations, cfg.repeats);
+      std::printf(
+          "# timing=host enqueue+completion, slowest of 4 groups/8 GPUs; "
+          "warmups=%d iterations=%d repeats=%d; every output checked\n",
+          cfg.warmups, cfg.iterations, cfg.repeats);
       if (cfg.contiguousDownload)
-        std::puts("# contiguous schedule=full-tensor; chunk setting unused; "
-                  "one full-output H2D copy/kernel per GPU after all receives");
+        std::puts(
+            "# contiguous schedule=full-tensor; chunk setting unused; "
+            "one full-output H2D copy/kernel per GPU after all receives");
       if (cfg.packedDownload)
-        std::puts("# packed schedule=three-slot pipeline; direct receive into "
-                  "eight source rows; 2D H2D copy or SM scatter per phase");
+        std::puts(
+            "# packed schedule=three-slot pipeline; direct receive into "
+            "eight source rows; 2D H2D copy or SM scatter per phase");
       if (cfg.combinedDownload)
-        std::puts("# combined=explicit measured-size experiment; selection "
-                  "included in timing; unmeasured extents use shared SM");
+        std::puts(
+            "# combined=explicit measured-size experiment; selection "
+            "included in timing; unmeasured extents use shared SM");
       if (cfg.compareNccl)
-        std::printf("# paired NCCL version=%d; same two GPU streams and "
-                    "complete output check\n", ncclVersion);
+        std::printf(
+            "# paired NCCL version=%d; same two GPU streams and "
+            "complete output check\n",
+            ncclVersion);
       std::puts("collective,bytes,backend,median_us,min_us,max_us");
     }
     auto fill = [&](size_t fullBytes, int generation) {
@@ -840,8 +864,8 @@ int main(int argc, char** argv) {
         fillInput<<<256, 256, 0, device->upload>>>(
             device->input, shardElems, device->globalRank, generation);
         check(cudaGetLastError());
-        check(cudaMemsetAsync(device->output, 0xff, fullBytes,
-                              device->consume));
+        check(
+            cudaMemsetAsync(device->output, 0xff, fullBytes, device->consume));
         check(cudaDeviceSynchronize());
       }
     };
@@ -854,8 +878,7 @@ int main(int argc, char** argv) {
         check(cudaMemsetAsync(device->wrong, 0, sizeof(unsigned int),
                               device->consume));
         checkOutput<<<256, 256, 0, device->consume>>>(
-            device->output, device->wrong, outputElems, shardElems,
-            generation);
+            device->output, device->wrong, outputElems, shardElems, generation);
         check(cudaGetLastError());
         unsigned int wrong = 0;
         check(cudaMemcpyAsync(&wrong, device->wrong, sizeof(wrong),
@@ -864,8 +887,8 @@ int main(int argc, char** argv) {
         localWrong += wrong;
       }
       unsigned int totalWrong = 0;
-      check(MPI_Allreduce(&localWrong, &totalWrong, 1, MPI_UNSIGNED,
-                           MPI_SUM, MPI_COMM_WORLD));
+      check(MPI_Allreduce(&localWrong, &totalWrong, 1, MPI_UNSIGNED, MPI_SUM,
+                          MPI_COMM_WORLD));
       if (totalWrong)
         throw std::runtime_error("AllGather complete output mismatch: " +
                                  std::to_string(totalWrong));
@@ -893,10 +916,9 @@ int main(int argc, char** argv) {
         auto* target = cfg.packedDownload && !cfg.sharedLocal
                            ? slot.packed.host + device.globalRank * slot.length
                            : slot.send.host + gpu * slot.length;
-        check(cudaMemcpyAsync(target,
-                              reinterpret_cast<char*>(device.input) + offset,
-                              slot.length, cudaMemcpyDeviceToHost,
-                              device.upload));
+        check(cudaMemcpyAsync(
+            target, reinterpret_cast<char*>(device.input) + offset, slot.length,
+            cudaMemcpyDeviceToHost, device.upload));
       }
       check(cudaEventRecord(device.uploadDone[slotIndex], device.upload));
     };
@@ -947,11 +969,11 @@ int main(int argc, char** argv) {
               end = std::min(end, boundary);
             }
             if (own > first && own < end) end = own;
-            check(cudaMemcpy2DAsync(
-                reinterpret_cast<char*>(device.output) +
-                    size_t(first) * shardBytes + offset,
-                shardBytes, hostRow(first, false), slot.length, slot.length,
-                end - first, cudaMemcpyHostToDevice, device.consume));
+            check(cudaMemcpy2DAsync(reinterpret_cast<char*>(device.output) +
+                                        size_t(first) * shardBytes + offset,
+                                    shardBytes, hostRow(first, false),
+                                    slot.length, slot.length, end - first,
+                                    cudaMemcpyHostToDevice, device.consume));
             first = end;
           }
         } else {
@@ -1052,11 +1074,10 @@ int main(int argc, char** argv) {
         // later consumers never write this output row.
         for (auto const& device : devices) {
           check(cudaSetDevice(device->physical));
-          check(cudaMemcpyAsync(
-              reinterpret_cast<char*>(device->output) +
-                  size_t(device->globalRank) * shardBytes,
-              device->input, shardBytes, cudaMemcpyDeviceToDevice,
-              device->consume));
+          check(cudaMemcpyAsync(reinterpret_cast<char*>(device->output) +
+                                    size_t(device->globalRank) * shardBytes,
+                                device->input, shardBytes,
+                                cudaMemcpyDeviceToDevice, device->consume));
         }
       }
       if (cfg.contiguousDownload) {
@@ -1158,10 +1179,10 @@ int main(int argc, char** argv) {
         if (rdma) rdma->grant(slotIndex, slot.generation);
         for (int group = 0; group < kGroups && !rdma; ++group) {
           bool relay = cfg.pairedNetwork && group != localRank;
-          auto* target = cfg.packedDownload
-                             ? slot.packed.host +
-                                   size_t(remoteBase + group) * count
-                             : slot.remote[group].host;
+          auto* target =
+              cfg.packedDownload
+                  ? slot.packed.host + size_t(remoteBase + group) * count
+                  : slot.remote[group].host;
           check(MPI_Irecv(target, count, MPI_BYTE,
                           relay ? localPeer : remoteBase + group,
                           relay ? kTagRelay : kTagRemote, MPI_COMM_WORLD,
@@ -1208,14 +1229,13 @@ int main(int argc, char** argv) {
         } else if (cfg.pairedNetwork) {
           // One network copy per source group; the destination group relays
           // its immutable receive packet to the other local NUMA group.
-          check(MPI_Isend(payload, count, MPI_BYTE,
-                          remoteBase + localRank, kTagRemote, MPI_COMM_WORLD,
-                          &slot.outgoing[0]));
-        } else {
-          check(MPI_Isend(payload, count, MPI_BYTE, remoteBase,
+          check(MPI_Isend(payload, count, MPI_BYTE, remoteBase + localRank,
                           kTagRemote, MPI_COMM_WORLD, &slot.outgoing[0]));
-          check(MPI_Isend(payload, count, MPI_BYTE, remoteBase + 1,
-                          kTagRemote, MPI_COMM_WORLD, &slot.outgoing[1]));
+        } else {
+          check(MPI_Isend(payload, count, MPI_BYTE, remoteBase, kTagRemote,
+                          MPI_COMM_WORLD, &slot.outgoing[0]));
+          check(MPI_Isend(payload, count, MPI_BYTE, remoteBase + 1, kTagRemote,
+                          MPI_COMM_WORLD, &slot.outgoing[1]));
         }
         if (cfg.sharedLocal) {
           check(MPI_Irecv(nullptr, 0, MPI_BYTE, localPeer, 530 + slotIndex,
@@ -1407,24 +1427,29 @@ int main(int argc, char** argv) {
       for (int repeat = 0; repeat < cfg.repeats; ++repeat) {
         std::vector<int> order{0};
         if (cfg.compareNccl) {
-          if (repeat % 2 == 0) order.push_back(1);
-          else order = {1, 0};
+          if (repeat % 2 == 0)
+            order.push_back(1);
+          else
+            order = {1, 0};
         }
         for (int backend : order) {
           double sum = 0;
           for (int call = 0; call < cfg.warmups + cfg.iterations; ++call) {
-            int generation = 10 + repeat * (cfg.warmups + cfg.iterations) + call;
+            int generation =
+                10 + repeat * (cfg.warmups + cfg.iterations) + call;
             fill(bytes, generation);
             check(MPI_Barrier(MPI_COMM_WORLD));
             auto start = std::chrono::steady_clock::now();
-            if (backend == 0) launch(bytes);
-            else launchNccl(bytes);
+            if (backend == 0)
+              launch(bytes);
+            else
+              launchNccl(bytes);
             auto end = std::chrono::steady_clock::now();
-            double localUs = std::chrono::duration<double, std::micro>(
-                                 end - start).count();
+            double localUs =
+                std::chrono::duration<double, std::micro>(end - start).count();
             double maxUs = 0;
             check(MPI_Allreduce(&localUs, &maxUs, 1, MPI_DOUBLE, MPI_MAX,
-                                 MPI_COMM_WORLD));
+                                MPI_COMM_WORLD));
             verify(bytes, generation);
             if (call >= cfg.warmups) {
               sum += maxUs;
@@ -1443,8 +1468,8 @@ int main(int argc, char** argv) {
       }
       if (rank == 0) {
         for (int backend = 0; backend < (cfg.compareNccl ? 2 : 1); ++backend) {
-          auto bounds = std::minmax_element(runs[backend].begin(),
-                                             runs[backend].end());
+          auto bounds =
+              std::minmax_element(runs[backend].begin(), runs[backend].end());
           std::printf("allgather,%zu,%s,%.3f,%.3f,%.3f\n", bytes,
                       backend ? "nccl"
                               : (cfg.directRdma      ? "host-rdma-direct"

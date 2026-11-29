@@ -70,8 +70,8 @@ struct Duplex {
           }
       for (int slot = 0; slot < 2; ++slot) {
         stage[r][slot] = RegisteredMemory::pinned(chunkBytes, node);
-        check(cudaEventCreateWithFlags(&ready[r][slot],
-                                       cudaEventDisableTiming));
+        check(
+            cudaEventCreateWithFlags(&ready[r][slot], cudaEventDisableTiming));
         check(cudaEventCreateWithFlags(&consumed[r][slot],
                                        cudaEventDisableTiming));
       }
@@ -102,12 +102,12 @@ struct Duplex {
           for (int dest = 0; dest < kRanks; ++dest)
             if (!(localPeer && source / 4 == dest / 4) &&
                 !(selfDirect && source == dest))
-              check(cudaStreamWaitEvent(upload[source], consumed[dest][slot],
-                                        0));
-        check(cudaMemcpyAsync(stage[source][slot].data(),
-                              static_cast<char*>(ranks[source].input.data()) +
-                                  offset,
-                              count, cudaMemcpyDeviceToHost, upload[source]));
+              check(
+                  cudaStreamWaitEvent(upload[source], consumed[dest][slot], 0));
+        check(cudaMemcpyAsync(
+            stage[source][slot].data(),
+            static_cast<char*>(ranks[source].input.data()) + offset, count,
+            cudaMemcpyDeviceToHost, upload[source]));
         check(cudaEventRecord(ready[source][slot], upload[source]));
       }
       for (int dest = 0; dest < kRanks; ++dest) {
@@ -118,23 +118,21 @@ struct Duplex {
           if (source >= kRanks) source -= kRanks;
           void* target = static_cast<char*>(ranks[dest].output.data()) +
                          size_t(source) * contributionBytes + offset;
-          void* input = static_cast<char*>(ranks[source].input.data()) +
-                        offset;
+          void* input = static_cast<char*>(ranks[source].input.data()) + offset;
           if (source == dest && selfDirect)
             check(cudaMemcpyAsync(target, input, count,
                                   cudaMemcpyDeviceToDevice,
                                   ranks[dest].stream));
           else if (localPeer && source / 4 == dest / 4) {
-            check(cudaStreamWaitEvent(ranks[dest].stream,
-                                      ranks[source].start, 0));
+            check(cudaStreamWaitEvent(ranks[dest].stream, ranks[source].start,
+                                      0));
             check(cudaMemcpyPeerAsync(target, dest, input, source, count,
                                       ranks[dest].stream));
           } else {
-            check(cudaStreamWaitEvent(ranks[dest].stream,
-                                      ready[source][slot], 0));
+            check(cudaStreamWaitEvent(ranks[dest].stream, ready[source][slot],
+                                      0));
             check(cudaMemcpyAsync(target, stage[source][slot].data(), count,
-                                  cudaMemcpyHostToDevice,
-                                  ranks[dest].stream));
+                                  cudaMemcpyHostToDevice, ranks[dest].stream));
           }
         }
         check(cudaEventRecord(consumed[dest][slot], ranks[dest].stream));
@@ -161,22 +159,36 @@ int main(int argc, char** argv) {
       }
       if (i + 1 >= argc) throw std::invalid_argument("missing option value");
       std::string option = argv[i++];
-      if (option == "--begin") cfg.begin = std::stoull(argv[i]);
-      else if (option == "--end") cfg.end = std::stoull(argv[i]);
-      else if (option == "--chunk-bytes") cfg.chunk = std::stoull(argv[i]);
-      else if (option == "--warmup") cfg.warmup = std::stoi(argv[i]);
-      else if (option == "--iterations") cfg.iterations = std::stoi(argv[i]);
-      else if (option == "--repeats") cfg.repeats = std::stoi(argv[i]);
-      else if (option == "--samples") cfg.samples = argv[i];
+      if (option == "--begin")
+        cfg.begin = std::stoull(argv[i]);
+      else if (option == "--end")
+        cfg.end = std::stoull(argv[i]);
+      else if (option == "--chunk-bytes")
+        cfg.chunk = std::stoull(argv[i]);
+      else if (option == "--warmup")
+        cfg.warmup = std::stoi(argv[i]);
+      else if (option == "--iterations")
+        cfg.iterations = std::stoi(argv[i]);
+      else if (option == "--repeats")
+        cfg.repeats = std::stoi(argv[i]);
+      else if (option == "--samples")
+        cfg.samples = argv[i];
       else if (option == "--method") {
         std::string method = argv[i];
-        if (method == "nccl") cfg.method = 0;
-        else if (method == "packet") cfg.method = 1;
-        else if (method == "duplex") cfg.method = 2;
-        else throw std::invalid_argument("invalid method");
-      } else if (option == "--self-direct") cfg.selfDirect = std::stoi(argv[i]);
-      else if (option == "--local-peer") cfg.localPeer = std::stoi(argv[i]);
-      else throw std::invalid_argument("unknown option: " + option);
+        if (method == "nccl")
+          cfg.method = 0;
+        else if (method == "packet")
+          cfg.method = 1;
+        else if (method == "duplex")
+          cfg.method = 2;
+        else
+          throw std::invalid_argument("invalid method");
+      } else if (option == "--self-direct")
+        cfg.selfDirect = std::stoi(argv[i]);
+      else if (option == "--local-peer")
+        cfg.localPeer = std::stoi(argv[i]);
+      else
+        throw std::invalid_argument("unknown option: " + option);
     }
     if (cfg.begin < 128 || cfg.end < cfg.begin || cfg.end > (1UL << 30) ||
         cfg.begin % (kRanks * 2) || cfg.end % (kRanks * 2) ||
@@ -251,8 +263,7 @@ int main(int argc, char** argv) {
                               ranks[r].stream));
         verify<<<32, 256, 0, ranks[r].stream>>>(
             static_cast<__nv_bfloat16 const*>(ranks[r].output.data()),
-            bytes / 2, contribution,
-            static_cast<int*>(ranks[r].errors.data()));
+            bytes / 2, contribution, static_cast<int*>(ranks[r].errors.data()));
       }
       sync();
       double worst = 0;
@@ -262,9 +273,8 @@ int main(int argc, char** argv) {
         check(cudaMemcpy(&errors, ranks[r].errors.data(), sizeof(int),
                          cudaMemcpyDeviceToHost));
         if (errors)
-          throw std::runtime_error("wrong output on rank " +
-                                   std::to_string(r) + ": " +
-                                   std::to_string(errors));
+          throw std::runtime_error("wrong output on rank " + std::to_string(r) +
+                                   ": " + std::to_string(errors));
         float ms = 0;
         check(cudaEventElapsedTime(&ms, ranks[r].start, ranks[r].stop));
         worst = std::max(worst, double(ms) * 1000);
@@ -299,9 +309,11 @@ int main(int argc, char** argv) {
         auto& v = timings[method];
         if (v.empty()) continue;
         std::sort(v.begin(), v.end());
-        std::printf("bytes=%zu method=%s min_us=%.3f median_us=%.3f max_us=%.3f samples=%zu\n",
-                    bytes, names[method], v.front(), v[v.size() / 2],
-                    v.back(), v.size());
+        std::printf(
+            "bytes=%zu method=%s min_us=%.3f median_us=%.3f max_us=%.3f "
+            "samples=%zu\n",
+            bytes, names[method], v.front(), v[v.size() / 2], v.back(),
+            v.size());
       }
     }
     for (int r = 0; r < kRanks; ++r) {

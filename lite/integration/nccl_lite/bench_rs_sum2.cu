@@ -1,16 +1,14 @@
 #include "nccl_fusion.h"
-
-#include <cuda_bf16.h>
-#include <sys/mman.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <cuda_bf16.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace {
 constexpr int ranks = 8, shardCount = 4096, repeats = 5, warmups = 20,
@@ -36,8 +34,7 @@ void check(ncclResult_t result) {
     std::_Exit(3);
   }
 }
-__global__ void addBf16(__nv_bfloat16* output,
-                        __nv_bfloat16 const* first,
+__global__ void addBf16(__nv_bfloat16* output, __nv_bfloat16 const* first,
                         __nv_bfloat16 const* second, int count) {
   for (int i = int(blockIdx.x) * blockDim.x + threadIdx.x; i < count;
        i += int(gridDim.x) * blockDim.x)
@@ -61,8 +58,8 @@ void rankRun(int rank, ncclUniqueId id, Results* results) {
   check(cudaMalloc(&b, inputCount * 2));
   check(cudaMalloc(&sum, inputCount * 2));
   check(cudaMalloc(&output, shardCount * 2));
-  check(cudaMemcpyAsync(a, first.data(), inputCount * 2,
-                        cudaMemcpyHostToDevice, stream));
+  check(cudaMemcpyAsync(a, first.data(), inputCount * 2, cudaMemcpyHostToDevice,
+                        stream));
   check(cudaMemcpyAsync(b, second.data(), inputCount * 2,
                         cudaMemcpyHostToDevice, stream));
   check(cudaStreamSynchronize(stream));
@@ -71,16 +68,16 @@ void rankRun(int rank, ncclUniqueId id, Results* results) {
   check(cudaEventCreate(&stop));
   auto enqueue = [&](int method) {
     if (method == 0) {
-      addBf16<<<32, 256, 0, stream>>>(
-          static_cast<__nv_bfloat16*>(sum),
-          static_cast<__nv_bfloat16 const*>(a),
-          static_cast<__nv_bfloat16 const*>(b), inputCount);
+      addBf16<<<32, 256, 0, stream>>>(static_cast<__nv_bfloat16*>(sum),
+                                      static_cast<__nv_bfloat16 const*>(a),
+                                      static_cast<__nv_bfloat16 const*>(b),
+                                      inputCount);
       check(cudaGetLastError());
       check(ncclReduceScatter(sum, output, shardCount, ncclBfloat16, ncclSum,
                               comm, stream));
     } else {
       check(uccl_lite_nccl_reduce_scatter_sum2(a, b, output, shardCount, comm,
-                                                stream));
+                                               stream));
     }
   };
   for (int repeat = 0; repeat < repeats; ++repeat) {
