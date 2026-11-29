@@ -1,0 +1,23 @@
+---
+import type { MarkdownHeading } from "astro";
+
+interface Props {
+  sections: Pick<MarkdownHeading, "slug" | "text">[];
+  compact?: boolean;
+}
+
+const { sections, compact = false } = Astro.props;
+// Markdown adds a screen-reader heading for footnotes below our References heading.
+const visibleSections = sections.filter(({ slug }) => slug !== "footnote-label");
+const Container = compact ? "details" : "aside";
+const Title = compact ? "summary" : "p";
+---
+
+<Container class:list={["course-page-contents", { "is-compact": compact }]} data-pagefind-ignore>
+  <Title>On this page</Title>
+  <nav aria-label="On this page">
+    <ul>
+      {visibleSections.map(({ slug, text }) => <li><a href={`#${slug}`}>{text}</a></li>)}
+    </ul>
+  </nav>
+</Container>

@@ -1,6 +1,7 @@
 .github/CODEOWNERS @MaoZiming @YangZhou1997 @zhongjiechen
 /include/ @MaoZiming @YangZhou1997 @zhongjiechen
 
-/ep/ @MaoZiming @YangZhou1997 @zhenhuang12 @0z5a
-/p2p/ @YangZhou1997 @zhongjiechen @monopodium @praveingk @derekwin @0z5a
+/ep/ @MaoZiming @YangZhou1997 @zhenhuang12 @ZenAlexa @dezhenlu
+/p2p/ @YangZhou1997 @zhongjiechen @monopodium @praveingk @derekwin @ZenAlexa @dezhenlu
 /collective @zhongjiechen @YangZhou1997
+/distml-course/ @YangZhou1997
