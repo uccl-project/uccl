@@ -51,6 +51,21 @@ namespace nb = nanobind;
 
 static std::mutex g_proxies_mu;
 
+// Stops and drops every registered proxy. The registry holds Python objects,
+// so this must run while the interpreter is still alive.
+static void stop_and_clear_registered_proxies() {
+  std::lock_guard<std::mutex> lk(g_proxies_mu);
+  for (auto& kv : uccl::g_proxies_by_dev) {
+    for (auto& proxy : kv.second) {
+      try {
+        proxy.attr("stop")();
+      } catch (...) {
+      }
+    }
+  }
+  uccl::g_proxies_by_dev.clear();
+}
+
 struct EventOverlap {};
 struct Ctx {
   long num_tokens{0};
@@ -446,10 +461,11 @@ class Buffer {
     }
 
     // The pointer arrays behind the barrier signals hold 8-byte pointers;
-    // pad the signals so they stay aligned for an odd number of NVL peers
-    // (one GPU per node would otherwise put them at a 4-byte offset).
+    // pad the signals (one slot per NVL peer plus the barrier mode) so the
+    // arrays stay aligned.
+    EP_HOST_ASSERT(max_nvl_peers <= NUM_MAX_NVL_PEERS);
     int64_t const barrier_signal_bytes =
-        (max_nvl_peers * sizeof(int) + 15) / 16 * 16;
+        (NUM_BARRIER_SIGNAL_INTS * sizeof(int) + 15) / 16 * 16;
     int64_t const buffer_ptr_bytes = max_nvl_peers * sizeof(void*);
     int64_t const barrier_signal_ptr_bytes = max_nvl_peers * sizeof(int*);
 
@@ -484,6 +500,9 @@ class Buffer {
     cudaDeviceProp prop{};
     CUDA_CHECK(cudaGetDeviceProperties(&prop, device_index));
     num_device_sms = prop.multiProcessorCount;
+#ifndef DISABLE_SM90_FEATURES
+    shared_mem_per_block_optin = prop.sharedMemPerBlockOptin;
+#endif
 
     if (num_nvl_bytes > 0) {
       size_t total_bytes = static_cast<size_t>(num_nvl_bytes) +
@@ -651,10 +670,13 @@ class Buffer {
     CUDA_CHECK(cudaDeviceSynchronize());
 
     if (num_nvl_bytes > 0) {
-      // Barrier
-      intranode::barrier(barrier_signal_ptrs_gpu, nvl_rank, num_nvl_ranks,
-                         comm_stream);
-      CUDA_CHECK(cudaDeviceSynchronize());
+      // Barrier. Before sync() completes the peer barrier pointers are not
+      // set, so a buffer whose sync() failed must not run it.
+      if (is_available()) {
+        intranode::barrier(barrier_signal_ptrs_gpu, nvl_rank, num_nvl_ranks,
+                           comm_stream);
+        CUDA_CHECK(cudaDeviceSynchronize());
+      }
 
       // Close remote IPC
       if (is_available()) {
@@ -868,7 +890,7 @@ class Buffer {
         num_experts, num_scales, scale_token_stride, scale_hidden_stride,
         buffer_ptrs_gpu, rank, num_ranks, comm_stream, config.num_sms,
         config.num_max_nvl_chunked_send_tokens,
-        config.num_max_nvl_chunked_recv_tokens);
+        config.num_max_nvl_chunked_recv_tokens, shared_mem_per_block_optin);
 
     std::optional<EventHandle> event;
     if (async) {
@@ -1313,7 +1335,8 @@ class Buffer {
                        std::uintptr_t compute_stream_ptr,
                        int num_max_dispatch_tokens_per_rank, int num_experts,
                        bool use_fp8, bool round_scale, bool use_ue8m0,
-                       bool async, bool return_recv_hook) {
+                       bool async, bool return_recv_hook, int fp4_mode,
+                       std::uintptr_t packed_recv_x_gs_ptr, bool use_mxfp8) {
     EP_HOST_ASSERT(low_latency_mode);
     EP_HOST_ASSERT(x_rows == 0 || (x_ptr != 0 && topk_idx_ptr != 0));
     EP_HOST_ASSERT(packed_recv_x_ptr != 0 && packed_recv_count_ptr != 0);
@@ -1330,6 +1353,22 @@ class Buffer {
       EP_HOST_ASSERT(packed_recv_x_scales_ptr != 0);
       EP_HOST_ASSERT(x_cols % 512 == 0);
       if (use_ue8m0) EP_HOST_ASSERT(round_scale);
+    }
+    if (use_mxfp8) {
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__) || defined(USE_ROCM)
+      EP_HOST_ASSERT(false && "MXFP8 dispatch is CUDA-only");
+#endif
+      EP_HOST_ASSERT(use_fp8 && !use_ue8m0 && !round_scale && fp4_mode == 0);
+    }
+    // FP4 (1 = NVFP4, 2 = MXFP4): packed_recv_x is uint8 [E, R*T, hidden/2],
+    // scales are uint8 [E, R*T, hidden/block] (row-major), and NVFP4 also
+    // returns FP32 per-token decode scales [E, R*T].
+    EP_HOST_ASSERT(fp4_mode >= 0 && fp4_mode <= 2);
+    if (fp4_mode != 0) {
+      EP_HOST_ASSERT(!use_fp8 && "FP4 and FP8 are exclusive");
+      EP_HOST_ASSERT(packed_recv_x_scales_ptr != 0);
+      EP_HOST_ASSERT(x_cols % 512 == 0);
+      if (fp4_mode == 1) EP_HOST_ASSERT(packed_recv_x_gs_ptr != 0);
     }
 
     auto num_tokens = x_rows;
@@ -1385,7 +1424,8 @@ class Buffer {
           use_ue8m0, workspace, ll_num_sms(), launch_stream, phases, d_handles,
           num_d2h_channel_addrs, max_nvl_peers, low_latency_buffer_idx_used,
           d_ipc_rdma_base_ptrs, rdma_buffer_ptr, atomic_buffer_ptr,
-          buffer.dispatch_rdma_recv_count_buffer_internode);
+          buffer.dispatch_rdma_recv_count_buffer_internode, fp4_mode,
+          reinterpret_cast<float*>(packed_recv_x_gs_ptr), use_mxfp8);
     };
     launcher(return_recv_hook
                  ? LOW_LATENCY_SEND_PHASE
@@ -1424,8 +1464,12 @@ class Buffer {
       std::uintptr_t packed_recv_count_ptr = 0,
       std::uintptr_t comp_signal_ptr = 0, int block_m = 64, int threshold = 0,
       int num_sms = 0, std::uintptr_t src_signals_ptr = 0,
-      int src_signal_expect_value = 0) {
+      int src_signal_expect_value = 0, int fp4_mode = 0) {
     EP_HOST_ASSERT(low_latency_mode);
+    // fp4_mode 1 = NVFP4, 2 = MXFP4: the expert output is quantized inline
+    // before the send and dequantized in the reduce (BF16 in, BF16 out).
+    EP_HOST_ASSERT(fp4_mode >= 0 and fp4_mode <= 2);
+    EP_HOST_ASSERT(fp4_mode == 0 or (not use_logfmt and not zero_copy));
     EP_HOST_ASSERT(topk_rows == 0 ||
                    (x_ptr != 0 && topk_idx_ptr != 0 && topk_weights_ptr != 0));
     EP_HOST_ASSERT(topk_rows == 0 ||
@@ -1500,7 +1544,7 @@ class Buffer {
           ll_num_sms(), launch_stream, phases, zero_copy, d_handles,
           num_d2h_channel_addrs, max_nvl_peers, low_latency_buffer_idx_used,
           d_ipc_rdma_base_ptrs, rdma_buffer_ptr, atomic_buffer_ptr,
-          buffer.combine_rdma_recv_flag_buffer_internode);
+          buffer.combine_rdma_recv_flag_buffer_internode, fp4_mode);
     };
     launcher(return_recv_hook
                  ? LOW_LATENCY_SEND_PHASE
@@ -1805,6 +1849,91 @@ class Buffer {
     }
   }
 
+  // The atomic NVL barrier (`barrier_block`) updates each signal slot with a
+  // local `atomicAdd_system` and a remote `atomicSub_system` from the peer
+  // GPU. Without native atomics over the peer link (PCIe P2P on many
+  // systems), the remote read-modify-write is not atomic against the local
+  // one. An update can be lost; the barrier then hangs or passes early, and
+  // dispatch/combine read stale data without any error. Such links use the
+  // epoch barrier, which needs only peer stores.
+  //
+  // Returns 1 when every NVL rank pair has native peer atomics, 0 when a pair
+  // lacks them (named in `missing`), and -1 when the pairs cannot be queried.
+  int nvl_peer_atomics_state(std::vector<int> const& device_ids,
+                             std::string& missing) const {
+    int const offset = rdma_rank * num_nvl_ranks;
+    int num_devices = 0;
+    CUDA_CHECK(cudaGetDeviceCount(&num_devices));
+    std::vector<int> ids(device_ids.begin() + offset,
+                         device_ids.begin() + offset + num_nvl_ranks);
+    std::vector<int> sorted_ids = ids;
+    std::sort(sorted_ids.begin(), sorted_ids.end());
+    // Device IDs are per-process ordinals. They name the peers only when every
+    // rank sees every GPU of the node (not with one GPU per process).
+    bool const queryable =
+        std::adjacent_find(sorted_ids.begin(), sorted_ids.end()) ==
+            sorted_ids.end() &&
+        sorted_ids.front() >= 0 && sorted_ids.back() < num_devices &&
+        ids[nvl_rank] == device_index;
+    if (not queryable) return -1;
+    for (int i = 0; i < num_nvl_ranks; ++i) {
+      for (int j = 0; j < num_nvl_ranks; ++j) {
+        if (i == j) continue;
+        int native_atomics = 0;
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+        // hipify maps the CUDA enum to a name HIP does not define
+        CUDA_CHECK(hipDeviceGetP2PAttribute(&native_atomics,
+                                            hipDevP2PAttrNativeAtomicSupported,
+                                            ids[i], ids[j]));
+#else
+        CUDA_CHECK(cudaDeviceGetP2PAttribute(
+            &native_atomics, cudaDevP2PAttrNativeAtomicSupported, ids[i],
+            ids[j]));
+#endif
+        if (not native_atomics) {
+          missing = "GPU " + std::to_string(ids[i]) + " -> GPU " +
+                    std::to_string(ids[j]);
+          return 0;
+        }
+      }
+    }
+    return 1;
+  }
+
+  // UCCL_EP_NVL_BARRIER=auto (default) | atomic | epoch. All NVL ranks must
+  // pick the same mode; `auto` decides from the device IDs every rank shares.
+  int select_nvl_barrier_mode(std::vector<int> const& device_ids) const {
+    if (num_nvl_ranks == 1) return BARRIER_MODE_ATOMIC;
+    std::string missing;
+    int const state = nvl_peer_atomics_state(device_ids, missing);
+    char const* env = std::getenv("UCCL_EP_NVL_BARRIER");
+    std::string const choice = env ? env : "auto";
+    std::string const reason =
+        state == 0 ? missing +
+                         " has no native peer atomics "
+                         "(cudaDevP2PAttrNativeAtomicSupported = 0)"
+                   : "native peer atomics between the NVL ranks cannot be "
+                     "checked (each rank does not see all GPUs)";
+    if (choice == "epoch") return BARRIER_MODE_EPOCH;
+    if (choice == "atomic") {
+      if (state != 1 && nvl_rank == 0)
+        fprintf(stderr,
+                "WARNING: UCCL_EP_NVL_BARRIER=atomic, but %s; the intranode "
+                "kernels can return wrong results.\n",
+                reason.c_str());
+      return BARRIER_MODE_ATOMIC;
+    }
+    if (choice != "auto")
+      throw std::runtime_error(
+          "UCCL_EP_NVL_BARRIER must be auto, atomic or epoch, not '" + choice +
+          "'");
+    if (state == 1) return BARRIER_MODE_ATOMIC;
+    if (nvl_rank == 0)
+      fprintf(stderr, "UCCL EP: %s; using the epoch NVL barrier.\n",
+              reason.c_str());
+    return BARRIER_MODE_EPOCH;
+  }
+
   void sync(std::vector<int> const& device_ids,
             std::vector<std::optional<nb::bytes>> const& all_gathered_handles,
             std::optional<nb::bytes> const& root_unique_id_opt,
@@ -1815,6 +1944,7 @@ class Buffer {
     if (num_nvl_bytes > 0) {
       EP_HOST_ASSERT(static_cast<std::size_t>(num_ranks) == device_ids.size());
       EP_HOST_ASSERT(device_ids.size() == all_gathered_handles.size());
+      int const barrier_mode = select_nvl_barrier_mode(device_ids);
       for (int i = 0, offset = rdma_rank * num_nvl_ranks; i < num_nvl_ranks;
            ++i) {
         int global_rank = offset + i;
@@ -1854,11 +1984,14 @@ class Buffer {
       CUDA_CHECK(cudaMemcpy(barrier_signal_ptrs_gpu, barrier_signal_ptrs,
                             sizeof(int*) * max_nvl_peers,
                             cudaMemcpyHostToDevice));
+      // On `comm_stream`, after the constructor's memset of the signals
+      CUDA_CHECK(cudaMemcpyAsync(
+          barrier_signal_ptrs[nvl_rank] + BARRIER_MODE_SLOT, &barrier_mode,
+          sizeof(int), cudaMemcpyHostToDevice, comm_stream));
       CUDA_CHECK(cudaDeviceSynchronize());
     }
 
-    // Sync NVSHMEM handles and allocate memory
-    // NOTE(MaoZiming): drop nvshmem. we directly allocate rdma_buffer_ptr.
+    // Reset the local RDMA buffer and map peer RDMA IPC handles.
     if (num_rdma_bytes > 0) {
       // TODO(MaoZiming): this needs to be allocated by proxy.
       if (!rdma_buffer_ptr) {
@@ -1976,6 +2109,7 @@ class Buffer {
   int rdma_rank{0}, nvl_rank{0};
   int num_rdma_ranks{1}, num_nvl_ranks{1};
   int num_device_sms{0};
+  std::size_t shared_mem_per_block_optin{0};
   // Copy-engine dispatch: one stream per peer and fork / join events
   std::vector<cudaStream_t> ce_streams;
   std::vector<cudaEvent_t> ce_join_events;
@@ -2173,23 +2307,35 @@ NB_MODULE(ep, m) {
         return false;
       },
       nb::arg("device_index"));
-  m.def("stop_all_registered_proxies", []() {
-    std::lock_guard<std::mutex> lk(g_proxies_mu);
-    for (auto& kv : uccl::g_proxies_by_dev) {
-      for (auto& proxy : kv.second) {
-        try {
-          proxy.attr("stop")();
-        } catch (...) {
-        }
-      }
-    }
-    uccl::g_proxies_by_dev.clear();
-  });
+  m.def("stop_all_registered_proxies", &stop_and_clear_registered_proxies);
+  // The registry is a C++ static, destroyed after Python has finalized. A
+  // script that exits without destroy_uccl(), e.g. on an exception, would then
+  // crash in Py_DECREF. Release the proxies from an atexit hook instead.
+  nb::module_::import_("atexit").attr("register")(
+      nb::cpp_function(&stop_and_clear_registered_proxies));
 
   m.def("get_oob_ip", &uccl::get_oob_ip, "Get the OOB IP address");
   m.def(
       "num_max_nvl_peers", []() { return NUM_MAX_NVL_PEERS; },
       "GPUs per node the high-throughput kernels were built for");
+  m.def(
+      "build_config",
+      []() {
+        nb::dict d;
+        d["num_max_nvl_peers"] = nb::int_(NUM_MAX_NVL_PEERS);
+#ifdef PER_EXPERT_BATCHING
+        d["per_expert_batching"] = nb::bool_(true);
+#else
+        d["per_expert_batching"] = nb::bool_(false);
+#endif
+#ifdef DISABLE_AGGRESSIVE_PTX_INSTRS
+        d["disable_aggressive_ptx_instrs"] = nb::bool_(true);
+#else
+        d["disable_aggressive_ptx_instrs"] = nb::bool_(false);
+#endif
+        return d;
+      },
+      "Compile-time settings compared across ranks when a Buffer is built");
   m.def(
       "get_physical_gpu_rank",
       [](int device_index) {
@@ -2294,7 +2440,9 @@ NB_MODULE(ep, m) {
            nb::arg("num_max_dispatch_tokens_per_rank") = 0,
            nb::arg("num_experts") = 1, nb::arg("use_fp8") = true,
            nb::arg("round_scale") = false, nb::arg("use_ue8m0") = false,
-           nb::arg("is_async") = false, nb::arg("return_recv_hook") = false)
+           nb::arg("is_async") = false, nb::arg("return_recv_hook") = false,
+           nb::arg("fp4_mode") = 0, nb::arg("packed_recv_x_gs_ptr") = 0,
+           nb::arg("use_mxfp8") = false)
       .def("get_local_device_id", &Buffer::get_local_device_id)
       .def("get_local_ipc_handle", &Buffer::get_local_ipc_handle)
       .def("get_local_rdma_ipc_handle", &Buffer::get_local_rdma_ipc_handle)
@@ -2658,7 +2806,7 @@ NB_MODULE(ep, m) {
            nb::arg("comp_signal_ptr") = 0, nb::arg("block_m") = 64,
            nb::arg("threshold") = 0, nb::arg("num_sms") = 0,
            nb::arg("src_signals_ptr") = 0,
-           nb::arg("src_signal_expect_value") = 0);
+           nb::arg("src_signal_expect_value") = 0, nb::arg("fp4_mode") = 0);
   m.def("alloc_cmd_ring", &alloc_cmd_ring);
   m.def("free_cmd_ring", &free_cmd_ring);
   m.def("launch_gpu_issue_kernel", [](int blocks, int threads_per_block,
@@ -2725,13 +2873,12 @@ NB_MODULE(ep, m) {
   nb::class_<Stats>(m, "Stats");
   nb::class_<UcclProxy>(m, "Proxy")
       .def(nb::init<int, uintptr_t, size_t, int, int, int, int, int, int, bool,
-                    bool, bool, int, int, int>(),
+                    bool, int, int, int>(),
            nb::arg("thread_idx"), nb::arg("gpu_buffer_addr"),
            nb::arg("total_size"), nb::arg("rank") = 0, nb::arg("node_idx") = -1,
            nb::arg("local_rank") = 0, nb::arg("num_experts") = -1,
            nb::arg("num_ranks") = -1, nb::arg("num_nodes") = 0,
            nb::arg("use_normal_mode") = false, nb::arg("is_intranode") = false,
-           nb::arg("gpu_buffer_is_host_allocated") = false,
            nb::arg("barrier_local_rank") = -1, nb::arg("device_index") = -1,
            nb::arg("nic_local_rank") = -1)
       .def("start_sender", &UcclProxy::start_sender)

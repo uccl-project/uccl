@@ -1,0 +1,167 @@
+name: DistML course
+
+on:
+  pull_request:
+    paths:
+      - 'distml-course/**'
+      - '.github/workflows/distml-course.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'distml-course/**'
+      - '.github/workflows/distml-course.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distml-course-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  course-clang-format:
+    name: Course C++/CUDA formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # Keep formatter versions aligned with the repository's pyproject.toml.
+      - run: python -m pip install clang-format==14.0.6
+      - name: Check course C, C++, and CUDA sources
+        run: |
+          git ls-files -z -- 'distml-course/**/*.c' 'distml-course/**/*.cc' \
+            'distml-course/**/*.cpp' 'distml-course/**/*.cxx' \
+            'distml-course/**/*.h' 'distml-course/**/*.hpp' \
+            'distml-course/**/*.cu' 'distml-course/**/*.cuh' \
+            | xargs -0 -r clang-format --dry-run --Werror --style=file
+
+  course-python-format:
+    name: Course Python formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install black==26.5.1
+      - name: Check course Python sources
+        run: |
+          git ls-files -z -- 'distml-course/**/*.py' 'distml-course/**/*.pyi' \
+            | xargs -0 -r black --check --diff --target-version py312
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: distml-course/webs
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.11.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: distml-course/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distml-course
+          path: distml-course/dist
+          retention-days: 7
+
+  website-build:
+    name: Website integration
+    needs: build
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - name: Checkout website main
+        uses: actions/checkout@v4
+        with:
+          repository: uccl-project/uccl-project.github.io
+          ref: main
+          path: website
+          persist-credentials: false
+      - name: Check website integration is available
+        run: |
+          if [ ! -f scripts/assemble-distml.mjs ]; then
+            echo "::error::Website main is missing scripts/assemble-distml.mjs, which is required for the combined website build."
+            exit 1
+          fi
+      - name: Download this PR's course build
+        uses: actions/download-artifact@v4
+        with:
+          name: distml-course
+          path: distml-course/dist
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.11.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: website/pnpm-lock.yaml
+      - name: Build website
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Assemble course, search, and sitemaps
+        run: node scripts/assemble-distml.mjs ../distml-course/dist
+      - name: Save combined website preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: distml-website-preview
+          path: website/dist
+          if-no-files-found: error
+          retention-days: 7
+      - name: Summarize website check
+        env:
+          COURSE_SHA: ${{ github.sha }}
+        run: |
+          printf '%s\n' \
+            "Combined website build succeeded." \
+            "Course source (PR merge commit): $COURSE_SHA" \
+            "Website source (main): $(git rev-parse HEAD)" \
+            'The distml-website-preview artifact includes the website and /distml/ course, search indexes, and sitemaps.' \
+            'This check does not publish to GitHub Pages.' >> "$GITHUB_STEP_SUMMARY"
+
+  notify-website:
+    needs: [build, course-clang-format, course-python-format]
+    if: >-
+      github.repository == 'uccl-project/uccl' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Request website deployment from the latest main branches
+        env:
+          GH_TOKEN: ${{ secrets.DISTML_WEBSITE_DISPATCH_TOKEN }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Set the DISTML_WEBSITE_DISPATCH_TOKEN Actions secret in uccl. See distml-course/README.md."
+            exit 1
+          fi
+          gh api --method POST repos/uccl-project/uccl-project.github.io/dispatches \
+            -f event_type=distml-updated \
+            -f "client_payload[source_sha]=$SOURCE_SHA"

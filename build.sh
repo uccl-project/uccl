@@ -109,6 +109,9 @@ if [[ "$BUILD_TYPE" =~ (ep|all|p2p) ]]; then
   if [[ "$TARGET" == cu* ]] && command -v nvidia-smi &>/dev/null; then
     DETECTED_GPU_ARCH="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n1 | tr -d ' ' || true)"
 
+    case "$DETECTED_GPU_ARCH" in
+      10.3|12.0) DETECTED_GPU_ARCH="${DETECTED_GPU_ARCH}a" ;;
+    esac
     if [[ -n "$DETECTED_GPU_ARCH" ]]; then
       msg_info "Auto-detected CUDA compute capability: ${DETECTED_GPU_ARCH}"
     fi
@@ -399,7 +402,7 @@ if [[ "$CONTAINER_ENGINE" == "apptainer" ]]; then
   fi
 
   for env_var in TARGET PY_VER ARCH ROCM_IDX_URL IS_EFA WHEEL_DIR BUILD_TYPE \
-    USE_DIETGPU USE_INTEL_RDMA_NIC USE_DMABUF PER_EXPERT_BATCHING \
+    USE_DIETGPU USE_NFH USE_INTEL_RDMA_NIC USE_DMABUF PER_EXPERT_BATCHING \
     TORCH_CUDA_ARCH_LIST HOST_GLIBC_VER UCCL_RETAG_TO_HOST_GLIBC \
     PYTORCH_ROCM_ARCH UCCL_LOCAL_VERSION; do
     value="${!env_var-}"
@@ -431,6 +434,7 @@ else
     -e WHEEL_DIR="${WHEEL_DIR}" \
     -e BUILD_TYPE="${BUILD_TYPE}" \
     -e USE_DIETGPU="${USE_DIETGPU:-0}" \
+    -e USE_NFH="${USE_NFH:-0}" \
     -e USE_INTEL_RDMA_NIC="${USE_INTEL_RDMA_NIC:-0}" \
     -e USE_DMABUF="${USE_DMABUF:-0}" \
     -e PER_EXPERT_BATCHING="${PER_EXPERT_BATCHING:-0}" \

@@ -18,11 +18,17 @@ from uccl.ep import EventHandle, Config
 # 1) As part of the packaged deep_ep_wrapper (symlinked buffer inside a package): uses relative import `.utils`.
 # 2) As a standalone benchmark script from the `ep/bench` directory (no package): falls back to plain `utils`.
 try:
+    from .config_check import check_consistency, effective_env
+except ImportError:
+    from config_check import check_consistency, effective_env
+
+try:
     from .utils import (
         EventOverlap,
         check_nvlink_connections,
         initialize_uccl,
         destroy_uccl,
+        detect_group_topology,
         _fp8_e4m3_dtype,
     )
 except ImportError:
@@ -31,6 +37,7 @@ except ImportError:
         check_nvlink_connections,
         initialize_uccl,
         destroy_uccl,
+        detect_group_topology,
         _fp8_e4m3_dtype,
     )
 
@@ -112,6 +119,11 @@ class Buffer:
             raise NotImplementedError(
                 "UCCL EP does not currently support enable_shrink=True"
             )
+        # Every rank must agree on the settings that decide where peers write.
+        # Check once, before any buffer is allocated or any proxy is started.
+        Buffer._check_cross_rank_config(
+            group, num_nvl_bytes, num_rdma_bytes, low_latency_mode
+        )
         # The high-throughput internode kernels split ranks by
         # NUM_MAX_NVL_PEERS and assume full nodes; with fewer GPUs per node the
         # RDMA buffer hint is 0 bytes and setup crashes later. Fail here.
@@ -136,11 +148,20 @@ class Buffer:
             device_index = torch.cuda.current_device()
 
         if hasattr(ep, "get_rdma_buffer"):
+            # Intranode low-latency mode starts no proxy, so peers can reach this
+            # buffer only through CUDA IPC. A host (cudaMallocHost) fallback has
+            # no IPC handle and the first LL call would hang; keep it on the
+            # device. Internode keeps the host fallback (e.g. host-staged GB10).
+            force_device_alloc = False
+            if low_latency_mode and num_rdma_bytes > 0 and group.size() > 1:
+                if is_intranode is None:
+                    is_intranode = detect_group_topology(group)[-1]
+                force_device_alloc = bool(is_intranode)
             # Allocate outside PyTorch's CUDA allocator so RDMA/IPC sees a raw
             # cudaMalloc/cudaMallocHost-style allocation instead of a possibly
             # segmented caching-allocator mapping.
             scratch_dlpack, rdma_buffer_is_host_allocated = ep.get_rdma_buffer(
-                num_rdma_bytes, device_index
+                num_rdma_bytes, device_index, force_device_alloc=force_device_alloc
             )
             self.scratch = torch.utils.dlpack.from_dlpack(scratch_dlpack)
         else:
@@ -183,7 +204,6 @@ class Buffer:
             group,
             use_normal_mode=not low_latency_mode,
             is_intranode=is_intranode,
-            rdma_buffer_is_host_allocated=rdma_buffer_is_host_allocated,
         )
         check_nvlink_connections(group)
 
@@ -245,6 +265,62 @@ class Buffer:
         for proxy in self.proxies:
             proxy.set_atomic_buffer_ptr(self.proxies[0].get_atomic_buffer_ptr())
 
+    @staticmethod
+    def _config_signature(
+        group_size: int, num_nvl_bytes: int, num_rdma_bytes: int, low_latency_mode: bool
+    ) -> dict:
+        build = {
+            "num_max_nvl_peers": (
+                ep.num_max_nvl_peers() if hasattr(ep, "num_max_nvl_peers") else None
+            ),
+            "num_proxy_threads": ep.get_num_proxy_threads(),
+            "sm90_features": bool(ep.is_sm90_compiled()),
+        }
+        if hasattr(ep, "build_config"):
+            build.update(ep.build_config())
+
+        def as_tuple(cfg):
+            return (
+                cfg.num_sms,
+                cfg.num_max_nvl_chunked_send_tokens,
+                cfg.num_max_nvl_chunked_recv_tokens,
+                cfg.num_max_rdma_chunked_send_tokens,
+                cfg.num_max_rdma_chunked_recv_tokens,
+            )
+
+        config = {}
+        for name, get in (
+            ("dispatch", Buffer.get_dispatch_config),
+            ("combine", Buffer.get_combine_config),
+        ):
+            try:
+                config[name] = as_tuple(get(group_size))
+            except (AssertionError, ValueError) as exc:
+                config[name] = f"unavailable: {exc}"
+        return {
+            "build": build,
+            "args": {
+                "low_latency_mode": bool(low_latency_mode),
+                "num_nvl_bytes": int(num_nvl_bytes),
+                "num_rdma_bytes": int(num_rdma_bytes),
+            },
+            "config": config,
+            "env": effective_env(),
+        }
+
+    @staticmethod
+    def _check_cross_rank_config(
+        group, num_nvl_bytes: int, num_rdma_bytes: int, low_latency_mode: bool
+    ) -> str:
+        signature, error = {}, ""
+        try:
+            signature = Buffer._config_signature(
+                group.size(), num_nvl_bytes, num_rdma_bytes, low_latency_mode
+            )
+        except Exception as exc:  # still gather, so no rank is left waiting
+            error = f"{type(exc).__name__}: {exc}"
+        return check_consistency(group, signature, error)
+
     def _ll_compute_stream_ptr(self, device: torch.device):
         """
         Return the current CUDA stream pointer for low-latency runtime calls.
@@ -279,8 +355,12 @@ class Buffer:
         return ep.is_sm90_compiled()
 
     @staticmethod
-    def _is_efa() -> bool:
-        return os.path.exists(os.getenv("EFA_HOME", "/opt/amazon/efa"))
+    def _default_rdma_recv_tokens(num_ranks: int) -> int:
+        if num_ranks in (16, 32) and os.path.exists(
+            os.getenv("EFA_HOME", "/opt/amazon/efa")
+        ):
+            return 512
+        return 128
 
     @staticmethod
     def set_num_sms(new_num_sms: int) -> None:
@@ -319,6 +399,8 @@ class Buffer:
         use_ue8m0: bool = False,
         async_finish: bool = False,
         return_recv_hook: bool = False,
+        use_fp4: Optional[str] = None,
+        use_mxfp8: bool = False,
     ) -> Tuple[
         Tuple[torch.Tensor, torch.Tensor], torch.Tensor, Tuple, EventOverlap, Callable
     ]:
@@ -349,10 +431,25 @@ class Buffer:
             return_recv_hook: return a receiving hook if set. If set, the kernel will just do the RDMA request issues,
                 but **without actually receiving the data**. You must call the received hook to make sure the data's arrival.
                 If you do not set this flag, the kernel will ensure the data's arrival.
+            use_fp4: `None`, `"nvfp4"` or `"mxfp4"`: quantize tokens to block-scaled E2M1 inside the dispatch kernel
+                (requires `use_fp8=False` and `hidden % 512 == 0`). See `recv_x` below for the returned layout.
+            use_mxfp8: use E4M3 with one row-major UE8M0 byte per 32 elements.
+                Requires CUDA, `use_fp8=True` and `hidden % 512 == 0`. The legacy
+                `round_scale`, `use_ue8m0` and `use_fp4` options must stay disabled.
 
         Returns:
             recv_x: a tensor or tuple with received tokens for each expert.
-                With `use_fp8=True`: the first element is a `torch.Tensor` shaped as
+                With `use_fp4="nvfp4"`: a tuple `(data, block_scales, token_scales)`; `data` is `torch.uint8`
+                `[num_local_experts, num_max_dispatch_tokens_per_rank * num_ranks, hidden // 2]` (two E2M1 values per
+                byte, the even element in the low nibble), `block_scales` is `torch.uint8` E4M3 bits shaped
+                `[..., hidden // 16]` (row-major), `token_scales` is `torch.float` `[num_local_experts, num_recv_tokens]`,
+                and `x ~= e2m1 * e4m3(block_scale) * token_scale`.
+                With `use_fp4="mxfp4"`: a tuple `(data, block_scales)` with `block_scales` UE8M0 bytes
+                `[..., hidden // 32]` (row-major), and `x ~= e2m1 * 2 ** (block_scale - 127)`.
+                With `use_mxfp8=True`: the first element is the E4M3 tensor. The
+                second is row-major `torch.uint8` with shape
+                `[num_local_experts, num_recv_tokens, hidden // 32]`.
+                With legacy `use_fp8=True`: the first element is a `torch.Tensor` shaped as
                 `[num_local_experts, num_max_dispatch_tokens_per_rank * num_ranks, hidden]` with `torch.float8_e4m3fn`.
                 The second tensor is the corresponding scales for the first element with shape
                 `[num_local_experts, num_max_dispatch_tokens_per_rank * num_ranks, hidden // 128]` with `torch.float`,
@@ -369,6 +466,17 @@ class Buffer:
             event: the event after executing the kernel (valid only if `async_finish` is set).
             hook: the receiving hook function (valid only if `return_recv_hook` is set).
         """
+        if use_mxfp8 and (
+            not use_fp8
+            or use_ue8m0
+            or round_scale
+            or use_fp4 is not None
+            or x.size(1) % 512 != 0
+            or torch.version.hip is not None
+        ):
+            raise ValueError(
+                "MXFP8 requires CUDA, hidden divisible by 512 and only use_fp8 enabled"
+            )
         for proxy in self.proxies:
             proxy.notify_proxy_thread_adaptive_sleeper()
             proxy.calculate_and_set_dispatch_recv_data_offset(
@@ -379,10 +487,20 @@ class Buffer:
         num_ranks = self.group.size()
         num_local_experts = num_experts // num_ranks
         num_recv_tokens = num_ranks * num_max_dispatch_tokens_per_rank
+        fp4_mode = {None: 0, "nvfp4": 1, "mxfp4": 2}[use_fp4]
+        assert not (fp4_mode and use_fp8), "use_fp4 requires use_fp8=False"
         packed_recv_x = torch.empty(
-            (num_local_experts, num_recv_tokens, x.size(1)),
+            (
+                num_local_experts,
+                num_recv_tokens,
+                x.size(1) // 2 if fp4_mode else x.size(1),
+            ),
             device=x.device,
-            dtype=_fp8_e4m3_dtype() if use_fp8 else torch.bfloat16,
+            dtype=(
+                torch.uint8
+                if fp4_mode
+                else (_fp8_e4m3_dtype() if use_fp8 else torch.bfloat16)
+            ),
         )
         packed_recv_count = torch.empty(
             (num_local_experts,), device=x.device, dtype=torch.int32
@@ -396,7 +514,14 @@ class Buffer:
         packed_recv_x_scales_storage = None
         packed_recv_x_scales = None
         packed_recv_x_scales_ptr = 0
-        if use_fp8:
+        if use_mxfp8:
+            packed_recv_x_scales = torch.empty(
+                (num_local_experts, num_recv_tokens, x.size(1) // 32),
+                device=x.device,
+                dtype=torch.uint8,
+            )
+            packed_recv_x_scales_ptr = packed_recv_x_scales.data_ptr()
+        elif use_fp8:
             if use_ue8m0:
                 packed_recv_x_scales_storage = torch.empty(
                     (num_local_experts, x.size(1) // 512, num_recv_tokens),
@@ -411,6 +536,24 @@ class Buffer:
                 )
             packed_recv_x_scales = packed_recv_x_scales_storage.transpose(1, 2)
             packed_recv_x_scales_ptr = packed_recv_x_scales.data_ptr()
+        packed_recv_x_gs = None
+        if fp4_mode:
+            packed_recv_x_scales = torch.empty(
+                (
+                    num_local_experts,
+                    num_recv_tokens,
+                    x.size(1) // (16 if fp4_mode == 1 else 32),
+                ),
+                device=x.device,
+                dtype=torch.uint8,
+            )
+            packed_recv_x_scales_ptr = packed_recv_x_scales.data_ptr()
+            if fp4_mode == 1:
+                packed_recv_x_gs = torch.empty(
+                    (num_local_experts, num_recv_tokens),
+                    device=x.device,
+                    dtype=torch.float32,
+                )
 
         compute_stream_ptr = self._ll_compute_stream_ptr(x.device)
         event, hook = self.runtime.low_latency_dispatch(
@@ -443,6 +586,9 @@ class Buffer:
             bool(use_ue8m0),
             bool(async_finish),
             bool(return_recv_hook),
+            int(fp4_mode),
+            0 if packed_recv_x_gs is None else packed_recv_x_gs.data_ptr(),
+            **({"use_mxfp8": True} if use_mxfp8 else {}),
         )
         handle = (
             packed_recv_src_info,
@@ -461,13 +607,20 @@ class Buffer:
             packed_recv_layout_range,
             packed_recv_x_scales_storage,
             cumulative_local_expert_recv_stats,
+            packed_recv_x_gs,
         )
         # The zero-token early-return path returns hook=None; substitute a
         # no-op so callers can unconditionally invoke hook().
         if return_recv_hook and hook is None:
             hook = lambda: None
+        if fp4_mode == 1:
+            recv_x = (packed_recv_x, packed_recv_x_scales, packed_recv_x_gs)
+        elif fp4_mode == 2 or use_fp8:
+            recv_x = (packed_recv_x, packed_recv_x_scales)
+        else:
+            recv_x = packed_recv_x
         return (
-            (packed_recv_x, packed_recv_x_scales) if use_fp8 else packed_recv_x,
+            recv_x,
             packed_recv_count,
             handle,
             EventOverlap(event, tensors_to_record if async_finish else None),
@@ -502,6 +655,7 @@ class Buffer:
         # Blackwell-path overlap kwargs (src_signals protocol).
         src_signals: Optional[torch.Tensor] = None,
         src_signal_expect_value: int = 0,
+        use_fp4: Optional[str] = None,
     ) -> Tuple[torch.Tensor, EventOverlap, Callable]:
         """
         A low-latency implementation for combining tokens (reduce **with weights**) with IBGDA.
@@ -536,6 +690,11 @@ class Buffer:
                 (`packed_recv_count`, `comp_signal`, `block_m`, `threshold`, `num_sms` for Hopper;
                 `src_signals`, `src_signal_expect_value` for Blackwell) are parsed but only validated
                 once overlap kernel support lands in a follow-up PR.
+            use_fp4: `None`, `"nvfp4"` or `"mxfp4"`. If set, each expert output row is quantized inline to
+                FP4 (E2M1) before it is sent and dequantized in the weighted reduce, so the wire carries
+                `hidden / 2` bytes of data plus block scales (NVFP4: E4M3 per 16 elements and one FP32
+                per-token scale; MXFP4: UE8M0 per 32 elements). Input and output stay `torch.bfloat16`.
+                Lossy; excludes `use_logfmt` and `zero_copy`; needs `hidden % 512 == 0`.
 
         Returns:
             combined_x: the reduced token tensor, with shape `[num_combined_tokens, hidden]` and type `torch.bfloat16`.
@@ -549,6 +708,10 @@ class Buffer:
                 "with DeepEP and SGLang SBO callers; enabling the overlap kernel path requires "
                 "changes to internode_ll::combine() that will land in a follow-up PR."
             )
+        fp4_mode = {None: 0, "nvfp4": 1, "mxfp4": 2}[use_fp4]
+        assert fp4_mode == 0 or not (
+            use_logfmt or zero_copy
+        ), "use_fp4 excludes use_logfmt and zero_copy"
         for proxy in self.proxies:
             proxy.notify_proxy_thread_adaptive_sleeper()
 
@@ -602,6 +765,7 @@ class Buffer:
             bool(async_finish),
             bool(return_recv_hook),
             combined_x.data_ptr(),
+            fp4_mode=int(fp4_mode),
         )
         tensors_to_record = (
             x_for_combine,
@@ -833,7 +997,7 @@ class Buffer:
         self._next_low_latency_combine_buffer = torch.empty(
             (num_local_experts, num_recv_tokens, hidden),
             dtype=torch.bfloat16,
-            device="cuda",
+            device=src_info.device,
         )
         return self._next_low_latency_combine_buffer
 
@@ -991,6 +1155,21 @@ class Buffer:
         return table[dtype]
 
     @staticmethod
+    def _get_x_scales_metadata(
+        x_scales: Optional[torch.Tensor],
+    ) -> Tuple[int, int, int]:
+        """Return the scale count and element strides expected by UCCL kernels."""
+        if x_scales is None:
+            return 0, 0, 0
+        if x_scales.dim() == 1:
+            return 1, int(x_scales.stride(0)), 0
+        return (
+            x_scales.size(1),
+            int(x_scales.stride(0)),
+            int(x_scales.stride(1)),
+        )
+
+    @staticmethod
     def _config_from_env(name: str) -> Optional[Config]:
         value = os.getenv(name)
         if not value:
@@ -1046,19 +1225,23 @@ class Buffer:
 
         # TODO: automatically tune
         config_map = {
-            2: Config(Buffer.num_sms, 24, 256, 6, 128),
-            4: Config(Buffer.num_sms, 6, 256, 6, 128),
-            8: Config(Buffer.num_sms, 6, 256, 6, 128),
-            16: Config(Buffer.num_sms, 36, 288, 20, 512 if Buffer._is_efa() else 128),
-            24: Config(Buffer.num_sms, 8, 288, 32, 128),
-            32: Config(Buffer.num_sms, 32, 288, 32, 512 if Buffer._is_efa() else 128),
-            64: Config(Buffer.num_sms, 20, 288, 28, 128),
-            128: Config(Buffer.num_sms, 20, 560, 32, 128),
-            144: Config(Buffer.num_sms, 32, 720, 12, 128),
-            160: Config(Buffer.num_sms, 28, 720, 12, 128),
+            2: (24, 256, 6),
+            4: (24, 256, 6),
+            8: (6, 256, 6),
+            16: (36, 288, 20),
+            24: (8, 288, 32),
+            32: (32, 288, 32),
+            64: (20, 288, 28),
+            128: (20, 560, 32),
+            144: (32, 720, 12),
+            160: (28, 720, 12),
         }
         assert num_ranks in config_map, f"Unsupported number of EP ranks: {num_ranks}"
-        return config_map[num_ranks]
+        return Config(
+            Buffer.num_sms,
+            *config_map[num_ranks],
+            Buffer._default_rdma_recv_tokens(num_ranks),
+        )
 
     @staticmethod
     def get_combine_config(num_ranks: int) -> Config:
@@ -1078,19 +1261,23 @@ class Buffer:
 
         # TODO: automatically tune
         config_map = {
-            2: Config(Buffer.num_sms, 10, 256, 6, 128),
-            4: Config(Buffer.num_sms, 9, 256, 6, 128),
-            8: Config(Buffer.num_sms, 4, 256, 6, 128),
-            16: Config(Buffer.num_sms, 4, 288, 12, 512 if Buffer._is_efa() else 128),
-            24: Config(Buffer.num_sms, 1, 288, 8, 128),
-            32: Config(Buffer.num_sms, 1, 288, 8, 512 if Buffer._is_efa() else 128),
-            64: Config(Buffer.num_sms, 1, 288, 20, 128),
-            128: Config(Buffer.num_sms, 1, 560, 12, 128),
-            144: Config(Buffer.num_sms, 2, 720, 8, 128),
-            160: Config(Buffer.num_sms, 2, 720, 8, 128),
+            2: (10, 256, 6),
+            4: (9, 256, 6),
+            8: (4, 256, 6),
+            16: (4, 288, 12),
+            24: (1, 288, 8),
+            32: (1, 288, 8),
+            64: (1, 288, 20),
+            128: (1, 560, 12),
+            144: (2, 720, 8),
+            160: (2, 720, 8),
         }
         assert num_ranks in config_map, f"Unsupported number of EP ranks: {num_ranks}"
-        return config_map[num_ranks]
+        return Config(
+            Buffer.num_sms,
+            *config_map[num_ranks],
+            Buffer._default_rdma_recv_tokens(num_ranks),
+        )
 
     # noinspection PyTypeChecker
     def get_dispatch_layout(
@@ -1296,13 +1483,9 @@ class Buffer:
                 send_head,
             ) = handle
             num_topk = 0
-            num_scales = (
-                0
-                if x_scales is None
-                else (1 if x_scales.dim() == 1 else x_scales.size(1))
+            num_scales, scale_token_stride, scale_hidden_stride = (
+                self._get_x_scales_metadata(x_scales)
             )
-            scale_token_stride = 0 if x_scales is None else int(x_scales.stride(0))
-            scale_hidden_stride = 0 if x_scales is None else int(x_scales.stride(1))
             alloc_recv_tokens = max(num_recv_tokens, 1)
             alloc_ctx = (
                 torch.cuda.stream(self.get_comm_stream())
@@ -1415,13 +1598,9 @@ class Buffer:
                     self._ll_compute_stream_ptr(x.device),
                 )
             )
-            num_scales = (
-                0
-                if x_scales is None
-                else (1 if x_scales.dim() == 1 else x_scales.size(1))
+            num_scales, scale_token_stride, scale_hidden_stride = (
+                self._get_x_scales_metadata(x_scales)
             )
-            scale_token_stride = 0 if x_scales is None else int(x_scales.stride(0))
-            scale_hidden_stride = 0 if x_scales is None else int(x_scales.stride(1))
             alloc_recv_tokens = max(num_recv_tokens, 1)
             alloc_ctx = (
                 torch.cuda.stream(self.get_comm_stream())
@@ -1727,11 +1906,9 @@ class Buffer:
         assert config is not None
 
         x, x_scales = x if isinstance(x, tuple) else (x, None)
-        num_scales = (
-            0 if x_scales is None else (1 if x_scales.dim() == 1 else x_scales.size(1))
+        num_scales, scale_token_stride, scale_hidden_stride = (
+            self._get_x_scales_metadata(x_scales)
         )
-        scale_token_stride = 0 if x_scales is None else int(x_scales.stride(0))
-        scale_hidden_stride = 0 if x_scales is None else int(x_scales.stride(1))
         num_topk = 0 if topk_idx is None else int(topk_idx.size(1))
         num_rdma_ranks = self.runtime.get_num_rdma_ranks()
         num_channels = int(getattr(config, "num_sms", Buffer.num_sms)) // 2
