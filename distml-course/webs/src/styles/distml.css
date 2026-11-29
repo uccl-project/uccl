@@ -54,9 +54,20 @@
   border-bottom: 1px solid var(--course-line);
 }
 .course-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 1.125rem;
   font-weight: 750;
   letter-spacing: -0.03em;
+}
+.course-brand-logo {
+  display: block;
+  width: auto;
+  height: 2rem;
+  flex-shrink: 0;
 }
 .course-header nav {
   display: flex;
@@ -92,7 +103,7 @@
   margin-bottom: 0.5rem;
   color: var(--course-muted);
   font-size: 0.6875rem;
-  text-transform: uppercase;
+  text-transform: none;
   letter-spacing: 0.08em;
 }
 .course-nav,
@@ -110,19 +121,10 @@
   margin-top: 0.35rem;
 }
 .course-nav h2 {
-  display: grid;
-  gap: 0.1rem;
   padding: 0 0.65rem;
   margin: 0 0 0.25rem;
   font-size: 0.8125rem;
   font-weight: 700;
-}
-.course-nav h2 span {
-  color: var(--course-muted);
-  font-size: 0.6875rem;
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
 }
 .course-nav ol,
 .course-page-contents ul {
@@ -176,7 +178,7 @@
   color: var(--course-muted);
   font-size: 0.75rem;
   font-weight: 650;
-  text-transform: uppercase;
+  text-transform: none;
   letter-spacing: 0.08em;
 }
 .distml-course h1 {
@@ -335,6 +337,23 @@
 .course-prose .course-diagram {
   width: 100%;
 }
+.course-prose figure {
+  margin: 2em 0;
+}
+.course-prose figure img {
+  margin-block: 0;
+}
+.course-prose figcaption {
+  margin-top: 0.5rem;
+  color: var(--course-muted);
+  font-size: 0.875em;
+  font-style: italic;
+  line-height: 1.5;
+  text-align: left;
+}
+.course-prose figcaption p {
+  margin: 0;
+}
 .course-prose table {
   display: block;
   width: fit-content;
@@ -383,6 +402,9 @@
   }
   .course-header {
     padding: 0.875rem 1.25rem;
+  }
+  .course-brand-logo {
+    height: 1.75rem;
   }
   .course-shell {
     display: block;
@@ -441,6 +463,17 @@
 }
 
 @media (max-width: 480px) {
+  .course-header {
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+  }
+  .course-brand {
+    gap: 0.5rem;
+    font-size: 1rem;
+  }
+  .course-brand-logo {
+    height: 1.5rem;
+  }
   .course-header nav {
     gap: 0.85rem;
     font-size: 0.8125rem;

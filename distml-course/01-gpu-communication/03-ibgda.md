@@ -105,11 +105,17 @@ Therefore, I think the proxy-based IBGDA as talked about below remains useful ev
 * <u>UCCL-EP proxy:</u> Its FIFO uses 16-byte commands based on MSCCL++ [^msccfifo]. UCCL-EP [^ucclcode] reduces GPU–CPU traffic by keeping the producer index and cached consumer credits on the GPU. Producers reserve slots with an atomic increment and reload the host's consumer index [^msccfifo] only when cached credits run out. The CPU consumes commands in order and releases slots for reuse. A shared producer index can still become a contention point, so UCCL-EP spreads requests across several FIFO channels and CPU proxies.
 * <u>KIWI proxy:</u> KIWI [^kiwi] [^kiwisource] improves on MSCCL++'s shared FIFO with one queue per producer and register-cached indices, avoiding shared-index atomics. Our benchmark uses 16-byte commands.
 
+<figure>
 <a href="/distml/01-gpu-communication/images/03-proxy.png" aria-label="Open the CPU proxy diagram at full resolution">
   <img class="course-diagram" src="/distml/01-gpu-communication/images/03-proxy.png" width="3520" height="1376" loading="lazy" decoding="async" alt="GPU warps enqueue 16-byte commands in FIFO channels. CPU proxies consume the commands and post RDMA. A separate data path transfers GPU buffers through the local and remote NICs." />
 </a>
 
+<figcaption>
+
 The diagram separates FIFO commands and credits [^uccl] from the RDMA data path, following Figure 6 of the UCCL-EP paper. Releasing a FIFO slot does not necessarily mean the RDMA operation has completed; that depends on the proxy protocol.
+
+</figcaption>
+</figure>
 
 Now, let's benchmark the FIFO performance by measuring how quickly CPU proxies can consume GPU commands. Here we use many producers to keep the proxies supplied and expose their scaling: on a GH200 GPU, 32 SMs each run 32 producer warps, for 1,024 warps total; only lane 0 posts, with 65,536 commands per warp. Each FIFO queue has 1,024 slots. 
 All three designs use one, two, or four CPU proxies. NCCL and UCCL-EP have one FIFO per proxy, while KIWI has one per producer warp.

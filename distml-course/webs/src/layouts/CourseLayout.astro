@@ -40,7 +40,12 @@ const part = COURSE_PARTS.find((entry) => entry.number === chapter?.data.part);
   <body class="distml-course">
     <a class="course-skip-link" href="#course-main">Skip to content</a>
     <header class="course-header" data-pagefind-ignore>
-      <a href="/distml/" class="course-brand">DistML Course</a>
+      <div class="course-brand">
+        <a href="https://github.com/uccl-project/uccl" aria-label="UCCL GitHub repository">
+          <img src="/distml/logos/uccl_logo_side.png" width="1666" height="1270" alt="UCCL" class="course-brand-logo" />
+        </a>
+        <a href="/distml/">DistML Course</a>
+      </div>
       <nav aria-label="Site navigation">
         <a href="https://github.com/uccl-project/uccl" title="Star UCCL on GitHub"><span aria-hidden="true">☆</span> Course Repository</a>
         <a href="/distml/search/">Search</a>
@@ -49,7 +54,7 @@ const part = COURSE_PARTS.find((entry) => entry.number === chapter?.data.part);
 
     <div class:list={["course-shell", { "has-page-contents": sections.length > 0 }]}>
       <aside class="course-sidebar" data-pagefind-ignore>
-        <p class="course-sidebar-label">Table of contents</p>
+        <p class="course-sidebar-label">Table of Contents</p>
         <CourseContents chapters={chapters} currentSlug={chapter?.id} />
       </aside>
 

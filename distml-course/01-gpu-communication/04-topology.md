@@ -10,22 +10,28 @@ order: 4
 ## Introduction
 
 We have talked a lot about how to program NVLink and RDMA in the last three chapters, but only knowing these is not enough to get extreme performance.
-One important piece of knowledge is the hardware topology: how hundreds of thousands of GPUs are stitched together to perform like a giant computer.
+One important piece of knowledge we are missing now is the hardware topology--how hundreds of thousands of GPUs are stitched together to perform like a giant computer.
 Topology is important as it largely decides the data proximity and locality, which further determines the overall achieved TFLOPs.
 Now, let's look at these hardware topologies from a multi-GPU server to an NVL72 rack, then to a GPU cluster.
 
 ## A multi-GPU server
 
-**NVLink-based 8xGPU server:** An eight-GPU Hopper node uses separate paths for local GPU communication and RDMA. These correspond to the mechanisms from the previous chapters:
+**NVLink-based 8xGPU server:** An eight-GPU Hopper node uses separate paths for intra-server communication and inter-server RDMA. These correspond to the mechanisms from the previous chapters:
 
 * <u>GPU-to-GPU:</u> All eight GPUs connect to four NVSwitches [^fabric-manager], so a peer-memory read/write stays on NVLink even when the GPUs belong to different CPU sockets.
 * <u>GPU-to-NIC:</u> Each GPU reaches a nearby 400 Gb/s ConnectX-7 NIC through PCIe. A PCIe 5 ×16 link provides about 64 GB/s per direction before overhead, enough for the NIC's 50 GB/s network rate.
 
+<figure>
 <a href="/distml/01-gpu-communication/images/04-h100-server.png" aria-label="Open the Hopper node topology at full resolution">
   <img class="course-diagram" src="/distml/01-gpu-communication/images/04-h100-server.png" width="3840" height="1992" loading="lazy" decoding="async" alt="Simplified Hopper topology: two CPUs connect to eight PCIe switches, each serving one GPU and one CX7 NIC. All eight GPUs connect to four NVSwitches." />
 </a>
 
+<figcaption>
+
 Hopper node layout adapted from Figure 2 of the DeepSeek-V3 hardware paper [^deepseek]. Each GPU–NIC pair has a PCIe switch; NVLink lines represent link bundles.
+
+</figcaption>
+</figure>
 
 Some Hopper nodes put two GPUs and two NICs under the same PCIe switch, as in NVIDIA's HGX reference layout [^hgx-b200]. Does sharing the switch halve their bandwidth? It depends on whether the traffic stays inside the switch or goes up to the CPU:
 
@@ -39,11 +45,17 @@ Blackwell Ultra increases network bandwidth by widening the GPU-facing PCIe path
 * <u>GPU side:</u> PCIe 6 ×16 provides about 128 GB/s per direction, enough for an 800 Gb/s NIC, or 100 GB/s.
 * <u>CPU side:</u> PCIe 5 ×16 still provides about 64 GB/s per direction. The NIC can therefore reach a higher rate with GPU memory than with CPU memory through this connection.
 
+<figure>
 <a href="/distml/01-gpu-communication/images/04-b300-server.png" aria-label="Open the HGX B300 topology at full resolution">
   <img class="course-diagram" src="/distml/01-gpu-communication/images/04-b300-server.png" width="3840" height="1680" loading="lazy" decoding="async" alt="Eight B300 GPUs connect to eight CX8 NICs over PCIe 6, with PCIe 5 links from the NICs to two CPUs. Each GPU also connects to two NVSwitches." />
 </a>
 
+<figcaption>
+
 HGX B300 topology [^hgx-b300]. Each CX8 includes its PCIe switch; the two NVSwitches connect all eight GPUs [^fabric-manager].
+
+</figcaption>
+</figure>
 
 This CPU-side bottleneck can propagate into the network. If remote GPUs RDMA-write into CPU memory faster than the receiver can drain its NIC, receive buffers fill. On RoCE with PFC [^pfc] enabled, the receiver can pause upstream traffic, spreading backpressure. We therefore need to bound inflight data and pace traffic to the receiver's capacity, which we will discuss in the [Congestion chapter](/distml/gpu-communication/congestion/).
 
@@ -52,11 +64,17 @@ This CPU-side bottleneck can propagate into the network. If remote GPUs RDMA-wri
 * <u>Topology:</u> Each PCIe switch connects two RTX PRO 6000 Blackwell Server Edition GPUs and one 400 Gb/s NIC. Sharing evenly gives each GPU 200 Gb/s of network bandwidth.
 * <u>Contention:</u> Peer-memory reads/writes and RDMA use the same GPU PCIe port. Even when the peer transfer stays inside one switch, it consumes bandwidth that the NIC could otherwise use.
 
+<figure>
 <a href="/distml/01-gpu-communication/images/04-rtx-server.png" aria-label="Open the RTX PRO server topology at full resolution">
   <img class="course-diagram" src="/distml/01-gpu-communication/images/04-rtx-server.png" width="3840" height="1536" loading="lazy" decoding="async" alt="Eight RTX PRO GPUs are grouped in pairs under four PCIe switches. Each pair shares one 400 Gb/s NIC, and each switch connects to a CPU." />
 </a>
 
+<figcaption>
+
 RTX PRO server topology [^rtx], with storage and management connections omitted.
+
+</figcaption>
+</figure>
 
 Overlapping local copies with RDMA therefore requires enough spare PCIe bandwidth. Moving the operations into concurrent kernels does not increase the capacity of their shared port; we also need to consider which GPU pair shares a switch and NIC.
 
@@ -66,11 +84,17 @@ Overlapping local copies with RDMA therefore requires enough spare PCIe bandwidt
 * <u>NIC access:</u> Each GPU has its own CX8, with the same PCIe 6 GPU-facing and PCIe 5 CPU-facing split as the B300 design above.
 * <u>CPU locality:</u> The two Grace CPUs communicate through narrower CLinks [^gb300-tray]. Accessing the other CPU's memory crosses this additional link, so CPU buffers should still be placed near their consuming GPU.
 
+<figure>
 <a href="/distml/01-gpu-communication/images/04-gb300-tray.png" aria-label="Open the GB300 compute-tray topology at full resolution">
   <img class="course-diagram" src="/distml/01-gpu-communication/images/04-gb300-tray.png" width="3840" height="1584" loading="lazy" decoding="async" alt="Two Grace CPUs each connect to two GPUs through NVLink-C2C. CLinks connect the CPUs. Four CX8 NICs connect to the GPUs through PCIe 6 and to the CPUs through PCIe 5." />
 </a>
 
+<figcaption>
+
 GB300 compute tray [^nvl72]. GPU-to-GPU NVLink connections extend to the rack's switches, shown next.
+
+</figcaption>
+</figure>
 
 Vera Rubin keeps the four-GPU, two-CPU tray structure while increasing link rates. Its ConnectX-9 NICs [^rubin] provide 1.6 Tb/s per GPU. Across these generations, the next step is the same: connect the compute trays into one larger NVLink domain.
 
@@ -82,11 +106,17 @@ Vera Rubin keeps the four-GPU, two-CPU tray structure while increasing link rate
 * <u>Switches:</u> 9 trays × 2 NVSwitch chips = 18 NVSwitches.
 * <u>Connections:</u> Each GPU has one NVLink to each of the 18 switches. Any GPU pair can therefore communicate through one NVSwitch hop, including pairs in different trays.
 
+<figure>
 <a href="/distml/01-gpu-communication/images/04-nvl72-fabric.png" aria-label="Open the NVL72 rack and fabric topology at full resolution">
   <img class="course-diagram" src="/distml/01-gpu-communication/images/04-nvl72-fabric.png" width="3840" height="1800" loading="lazy" decoding="async" alt="NVL72 has ten compute trays above nine switch trays and eight compute trays below. All 72 GPUs connect to all 18 NVSwitch chips, with one NVLink per GPU per switch." />
 </a>
 
+<figcaption>
+
 GB200/GB300 rack and NVLink fabric [^nvl72], with repeated connections omitted.
+
+</figcaption>
+</figure>
 
 **Practical deployment:** A 72-GPU NVLink domain can span more than one physical rack. Meta's Prometheus deployment [^prometheus] shows how network bandwidth and operational needs affect this layout:
 
@@ -102,29 +132,47 @@ NVLink gives these GPUs a fast local domain, but a larger job must also communic
 
 * <u>Fat-tree:</u> A fat-tree provides multiple paths between servers. In the two-tier folded-Clos example below, every leaf connects to every spine, so an inter-leaf transfer follows a leaf–spine–leaf path. Full bisection bandwidth [^network-topology] requires enough uplink capacity: 16 GPU-facing ports sharing eight equal-speed uplinks would create a 2:1 bottleneck for traffic leaving the leaf.
 
+<figure>
 <a href="/distml/01-gpu-communication/images/04-fat-tree.png" aria-label="Open the fat-tree topology at full resolution">
   <img class="course-diagram" src="/distml/01-gpu-communication/images/04-fat-tree.png" width="3840" height="1392" loading="lazy" decoding="async" alt="A two-tier folded-Clos network: four leaf switches each connect to all three spine switches, giving multiple paths between GPU-server NICs." />
 </a>
 
+<figcaption>
+
 A small leaf/spine example following NVIDIA's scale-out architecture [^network-topology].
+
+</figcaption>
+</figure>
 
 * <u>Rail-optimized fat-tree:</u> Rails keep corresponding GPU–NIC pairs from different servers close together. NIC 0 from each server connects to rail 0, NIC 1 to rail 1, and so on. Same-index GPUs can communicate within a leaf group [^pxn], while NVLink moves data between GPU indices inside a server. This reduces use of the upper fabric when collectives communicate along matching rails.
 
+<figure>
 <a href="/distml/01-gpu-communication/images/04-rail-optimized.png" aria-label="Open the rail-optimized topology at full resolution">
   <img class="course-diagram" src="/distml/01-gpu-communication/images/04-rail-optimized.png" width="3840" height="1776" loading="lazy" decoding="async" alt="Corresponding GPU and NIC indices from two servers connect to the same rail leaves. NVLink connects GPUs within each server, and spine switches connect the rails." />
 </a>
 
+<figcaption>
+
 A four-rail example [^pxn]. Solid and dashed network links distinguish the two servers.
+
+</figcaption>
+</figure>
 
 Alibaba's HPN [^hpn] adds redundant leaf attachments to this rail-based organization. Each NIC uses two 200 Gb/s ports connected to different top-of-rack switches, so one leaf failure does not remove the GPU's only network path. Its two-tier, dual-plane design connects roughly 15,000 GPUs. This introduces another useful idea: one GPU can reach the network through multiple independent attachments.
 
 * <u>Multi-plane topology:</u> Planes spread each GPU's bandwidth across separate fabrics. OpenAI [^mrc-blog] splits an 800 Gb/s NIC into eight 100 Gb/s connections, one per plane. A 51.2 Tb/s switch can then expose 512 logical 100 Gb/s ports instead of 64 logical 800 Gb/s ports. This higher port count lets each plane connect many more GPUs with only two tiers.
 
+<figure>
 <a href="/distml/01-gpu-communication/images/04-mrc-multiplane.png" aria-label="Open OpenAI's multi-plane topology at full resolution">
   <img class="course-diagram" src="/distml/01-gpu-communication/images/04-mrc-multiplane.png" width="3840" height="2083" loading="lazy" decoding="async" alt="OpenAI's eight-plane network uses 512 leaf switches and 256 spine switches per plane. Each leaf attaches 256 GPUs, for 131072 GPUs sharing all eight planes." />
 </a>
 
+<figcaption>
+
 OpenAI's multi-plane topology [^mrc-blog], rendered from the original vector figure. The same GPUs connect to all eight planes.
+
+</figcaption>
+</figure>
 
 Using all those paths requires support from the transport. MRC [^mrc-spec] sprays one transfer's packets across paths and handles out-of-order arrival at the receiver. A rail groups corresponding NICs from different GPUs; a plane gives the same GPU another fabric connection. Thus, rails and planes can be combined rather than being competing choices.
 

@@ -19,10 +19,7 @@ const { chapters, currentSlug } = Astro.props;
   {
     COURSE_PARTS.map((part) => (
       <section class="course-nav-part">
-        <h2>
-          <span>Part {part.number}</span>
-          {part.title}
-        </h2>
+        <h2>{part.title}</h2>
         <ol>
           {chapters
             .filter((chapter) => chapter.data.part === part.number)
