@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+uccl_lite_env=${1:-${UCCL_LITE_RUNTIME_ENV:?supply runtime_env.sh or set UCCL_LITE_RUNTIME_ENV}}
+uccl_lite_env=$(realpath -- "$uccl_lite_env")
 # Source the existing isolated environment; do not install or alter system tools.
-uccl_lite_env=${1:-/home/wxzheng/eat-pcieccl-vllm-pro6000-20261115-074910/runtime_env.sh}
 uccl_lite_experiment=$(cd "$(dirname "$uccl_lite_env")" && pwd -P)
 source "$uccl_lite_env"
 cd "$(dirname "$0")/.."

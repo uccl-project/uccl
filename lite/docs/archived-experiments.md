@@ -1,7 +1,7 @@
 # Archived experiments and measurement provenance
 
-The working tree keeps current runtime documentation, buildable benchmark
-harnesses, README figures and their required measurement inputs. Raw run logs,
+The working tree keeps the benchmark harnesses and seven offline test fixtures.
+The [v1 evidence bundle](https://github.com/zhongjiechen/uccl-zhongjie-dev/releases/tag/lite-benchmarks-v1) supplies the [published figures](../benchmarks/results.md), their inputs and the renderers as one download. Raw run logs,
 trace dumps, old figure variants, frozen source copies, packaged wheels and
 superseded progress reports were removed from the source distribution.
 
@@ -28,6 +28,30 @@ See [benchmark inputs and reproduction](../benchmarks/README.md),
 [current runtime capabilities](topology-runtime-status.md), and
 [validation](validation.md). New run outputs and binary artifacts belong in
 `build/`, outside source directories.
+
+## Historical benchmark scripts
+
+The old eight-L4 GPU/SHM plots, compact-transfer, packet AllGather, duplex,
+full-refresh and ReduceScatter recovery runs, and earlier four-L4 and multi-node
+comparison plots used inputs removed from the current source distribution.
+Their runners, summarizers and renderers are in the [archived scripts directory](https://github.com/zhongjiechen/uccl-zhongjie-dev/tree/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/scripts),
+next to the [matching datasets](https://github.com/zhongjiechen/uccl-zhongjie-dev/tree/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/benchmarks/data).
+Use that checkout for commands quoted in the dated records. To regenerate the
+figures published here, use the [current renderer commands](../benchmarks/README.md#regenerate-the-benchmark-figures).
+
+## Earlier runtime design notes
+
+The [local preparation guide](prepared-runtime.md) and
+[distributed preparation guide](prepared-network-runtime.md) describe the
+current contracts. For the original measurements, negative results, checker
+arguments and development logs, use the notes at the revision before consolidation:
+
+- Local [selection](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/87080ba56a0c0f671e7774a098185b1b502a9a47/lite/docs/prepared-local-runtime.md),
+  [dtypes](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/87080ba56a0c0f671e7774a098185b1b502a9a47/lite/docs/scalar-runtime.md) and
+  [graph qualification](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/87080ba56a0c0f671e7774a098185b1b502a9a47/lite/docs/prepared-graphs.md).
+- Distributed [candidate selection](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/87080ba56a0c0f671e7774a098185b1b502a9a47/lite/docs/network-candidate-selection.md),
+  [resource calibration](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/87080ba56a0c0f671e7774a098185b1b502a9a47/lite/docs/automatic-network-calibration.md) and
+  [cache checks](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/87080ba56a0c0f671e7774a098185b1b502a9a47/lite/docs/network-plan-cache.md).
 
 ## Local-only records
 

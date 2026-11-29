@@ -4,9 +4,9 @@
 a caller-supplied baseline. `integration/nccl_lite/native_fallback.hpp` adapts an
 existing native NCCL communicator to that interface. Core topology/planning and
 CPU-router code still have no NCCL dependency. The prepared interface now
-supports [BF16/FP32 candidates and FP16 native-only fallback](scalar-runtime.md).
+supports [BF16/FP32 candidates and FP16 native-only fallback](prepared-runtime.md#local-selection).
 The adapter also supplies native graph baselines to the core's
-[owned graph selector](prepared-graphs.md), with independent graph qualification.
+[owned graph selector](prepared-runtime.md#graphs-and-ordering), with independent graph qualification.
 It now also supplies the baseline for
 [distributed network admission](prepared-network-runtime.md), which compares
 whole network calls during collective preparation and retains native execution

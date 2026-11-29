@@ -85,8 +85,7 @@ At 1 GiB in-place:
 | AllGather | 5.25 GB/s | 5.04 GB/s |
 | ReduceScatter | 5.59 GB/s | 4.86 GB/s |
 
-Regenerate both plots, together with the other reference figures, using
-`python3 scripts/plot_results.py --preview`. This redraws committed measurements;
-reproducing the historical benchmark requires its recorded source revision and
-eight-GPU testbed. The new port has its own build, selection, and calibration
-instructions in [cpu-router.md](cpu-router.md).
+To regenerate these two historical plots, run `python3 scripts/plot_results.py --preview`
+from `lite/` in the [archived checkout containing the renderer and measurements](https://github.com/zhongjiechen/uccl-zhongjie-dev/tree/cea1faf6473fc76b5bd192db025f5291169d3b58/lite).
+Running the benchmark itself requires its recorded source revision and eight-GPU
+testbed. For the current implementation, see the [CPU router guide](cpu-router.md).

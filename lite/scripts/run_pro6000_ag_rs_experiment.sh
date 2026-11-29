@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+uccl_lite_env=${2:-${UCCL_LITE_RUNTIME_ENV:?supply runtime_env.sh or set UCCL_LITE_RUNTIME_ENV}}
+uccl_lite_env=$(realpath -- "$uccl_lite_env")
 # Use the existing isolated PRO6000 environment; never install system tools.
-uccl_lite_env=${2:-/home/wxzheng/eat-pcieccl-vllm-pro6000-20261115-074910/runtime_env.sh}
 source "$uccl_lite_env"
 export LD_LIBRARY_PATH="$CUDA_HOME/lib:$CUDA_HOME/lib64"
 cd "$(dirname "$0")/.."

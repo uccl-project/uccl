@@ -68,7 +68,11 @@ def main():
     parser.add_argument("--jobs", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--ranks", type=int, choices=(4, 8), default=8)
-    parser.add_argument("--lock", type=Path, default=Path("/home/wxzheng/uccl-eval.lock"))
+    parser.add_argument(
+        "--lock", type=Path,
+        default=os.environ.get("UCCL_LITE_EVAL_LOCK", Path.home() / "uccl-eval.lock"),
+        help="Shared GPU benchmark lock (default: UCCL_LITE_EVAL_LOCK or ~/uccl-eval.lock)",
+    )
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--keep-going", action="store_true")
     args = parser.parse_args()

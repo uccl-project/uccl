@@ -359,11 +359,16 @@ def main():
     parser.add_argument("--input", type=Path)
     parser.add_argument("--ar-policy", type=Path)
     parser.add_argument("--ag-rs-policy", type=Path)
+    parser.add_argument(
+        "--lock", type=Path,
+        default=os.environ.get("UCCL_LITE_EVAL_LOCK", Path.home() / "uccl-eval.lock"),
+        help="Shared GPU benchmark lock (default: UCCL_LITE_EVAL_LOCK or ~/uccl-eval.lock)",
+    )
     args = parser.parse_args()
     if args.stage == "summarize":
         summarize(args.input, args.output)
         return
-    with Path("/home/wxzheng/uccl-eval.lock").open("a") as lock:
+    with args.lock.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         devices = subprocess.check_output(["nvidia-smi", "--query-gpu=memory.used,utilization.gpu", "--format=csv,noheader"], text=True)
         require(len(devices.splitlines()) == 8 and all(int(v.split()[0]) == 0 for l in devices.splitlines() for v in l.split(",")), "GPUs are not idle")

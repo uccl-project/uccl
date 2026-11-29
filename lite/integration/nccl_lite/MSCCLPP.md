@@ -3,7 +3,7 @@
 > comparison points have no measured regression versus the original README
 > UCCL Lite binaries**. All nine unchanged nccl-tests sweeps also pass.
 > The default policy is now `graph512`; native NCCL fallback is forbidden.
-> [Qualification and default-build evidence](../../benchmarks/data/uccl_reference_gap_20261118/reference_protocol/qualified_release/README.md).
+> [Qualification and default-build evidence](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/uccl_reference_gap_20261118/reference_protocol/qualified_release/README.md).
 > Earlier failures remain in the [progress record](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/docs/uccl-reference-no-regression.md).
 
 # Strict UCCL Lite NCCL ABI replacement

@@ -1,6 +1,6 @@
 # Effective GPU/NIC path measurements
 
-Eligible prepared runtimes can now [measure an absent profile automatically](automatic-network-calibration.md)
+Eligible prepared runtimes can now [measure an absent profile automatically](prepared-network-runtime.md#resource-calibration)
 through MSCCL++ bootstrap, without MPI. The standalone MPI probe below remains
 available for explicit experiments with its original timing scope.
 

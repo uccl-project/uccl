@@ -1,6 +1,6 @@
 # Large-message end-to-end measurements on eight L4s
 
-![All five serving cases, including the short-prompt control](../../docs/assets/sglang-large-prefill-e2e-8l4.svg)
+![All five serving cases, including the short-prompt control](https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/sglang-large-prefill-e2e-8l4.svg)
 
 Fresh GLM-4.5-Air-FP8 serving measurements show **18.4% lower whole-batch
 latency (1.23× throughput)** for 32 concurrent requests with 2,048 input tokens
@@ -84,7 +84,7 @@ To reproduce this case, use the serving command below with
   carry BF16. The model and prompts are identical within every comparison.
 
 The [software record](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/integration/nccl_lite/data/e2e_large_messages_8l4_20261115/software.json),
-[source/build provenance](data/e2e_large_messages_8l4_20261115/provenance.json),
+[source/build provenance](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/integration/nccl_lite/data/e2e_large_messages_8l4_20261115/provenance.json),
 GPU records, manifests, and server logs retain the exact local configuration.
 
 ## Server profile and measurement
@@ -160,7 +160,7 @@ used by that environment's PyTorch ProcessGroup.
 
 ## Large-message training steps
 
-![Full training-step latency and gains](../../docs/assets/training-large-message-e2e-8l4.svg)
+![Full training-step latency and gains](https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/training-large-message-e2e-8l4.svg)
 
 A separate, controlled causal-transformer benchmark exercises large gradient
 AllReduce with DDP, and parameter AllGather plus gradient ReduceScatter with
@@ -299,19 +299,21 @@ These are eager, single-node, eight-GPU checks. No CUDA-graph or multi-node
 validation is claimed. This work supplies benchmark/integration evidence,
 not an automatic routing calibration or a newly enabled production backend.
 
-The [data directory](data/e2e_large_messages_8l4_20261115/) retains all **54
+The [data directory](https://github.com/zhongjiechen/uccl-zhongjie-dev/tree/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/integration/nccl_lite/data/e2e_large_messages_8l4_20261115) retains all **54
 timed serving batches**, all **eight final training trials** (80 timed steps),
 the failed memory/compatibility/verifier attempts, short checks, raw logs,
 library/source hashes, and the diagnostic trace. The
 [validation record](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/integration/nccl_lite/data/e2e_large_messages_8l4_20261115/validation.json) lists
 the final check commands and return codes.
-[summary.json](data/e2e_large_messages_8l4_20261115/summary.json) contains every
+[summary.json](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/integration/nccl_lite/data/e2e_large_messages_8l4_20261115/summary.json) contains every
 reported case, both independent session/trial medians where available,
 throughput ratios, and output/numerical comparison fields.
-[checksums.json](data/e2e_large_messages_8l4_20261115/checksums.json) covers the
+[checksums.json](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/integration/nccl_lite/data/e2e_large_messages_8l4_20261115/checksums.json) covers the
 retained dataset.
 
 Rebuild the summary from the retained data without a GPU or PyTorch:
+
+For the preserved figures use the [figure archive](../../benchmarks/README.md#regenerate-the-benchmark-figures). The commands below rebuild the summary from the larger raw logs; run them from `lite/` in the [original checkout](https://github.com/zhongjiechen/uccl-zhongjie-dev/tree/cea1faf6473fc76b5bd192db025f5291169d3b58/lite).
 
 ```bash
 uccl_e2e_data=integration/nccl_lite/data/e2e_large_messages_8l4_20261115

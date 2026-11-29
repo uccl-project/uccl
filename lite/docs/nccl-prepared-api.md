@@ -13,9 +13,9 @@ Rank, device and size are read from that native communicator. Host ownership,
 GPU UUIDs, visibility, NUMA groups and candidate eligibility are discovered by
 the core. Applications do not select a machine-specific library or provider.
 The default resource-probing flag also enables [automatic calibration of an
-absent network profile](automatic-network-calibration.md) during eligible prepare.
+absent network profile](prepared-network-runtime.md#resource-calibration) during eligible prepare.
 Candidate diagnostics expose its identity, timing scopes and path/cohort counts.
-`UCCL_LITE_NETWORK_PLAN_CACHE` optionally enables [persistent network plans](network-plan-cache.md).
+`UCCL_LITE_NETWORK_PLAN_CACHE` optionally enables [persistent network plans](prepared-network-runtime.md#plan-cache).
 Reports separate `from_cache` and the original qualification samples from fresh
 `validation_samples_us`/`validation_baseline_samples_us`; graph admission stays
 independent of eager cache records.
@@ -94,7 +94,7 @@ resources. Domain codes are local=0, distributed=1, caller-only=2; backend codes
 are caller=0, peer=1, host=2, peer-packet=3, network-hierarchy=4,
 peer-tree=5 and direct-exchange=6. Distributed reports include both candidates,
 per-rank direct configuration identities and optional final-pool timing arrays;
-see [distributed candidate selection](network-candidate-selection.md).
+see [distributed candidate selection](prepared-network-runtime.md#qualification).
 The [source-ordered peer tree](peer-tree-runtime.md) uses backend code 5 and
 reports `peer_tree_parents`; the broad peer flag enables its qualification.
 Its [graph-model diagnostics](overlap-model.md) also expose serialized,

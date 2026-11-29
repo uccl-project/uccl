@@ -1,55 +1,59 @@
-# Unified collective preparation
+# Prepare and run a collective
 
-`PreparedRuntime` is the common caller-baseline interface. Applications provide
-their logical rank, current CUDA device, communicator size, capacity and a ready
-baseline. They do not select a local/network implementation or provide host
-counts and GPU groups.
+Use [PreparedRuntime](../include/uccl_lite/runtime/prepared.hpp) when the application
+can prepare its workloads before submitting them. Build with `make prepared-runtime`.
+For a native communicator use the [C attachment API](nccl-prepared-api.md);
+for ordinary NCCL calls use the [NCCL ABI](prepared-nccl-abi.md), which has
+its own qualification and native handoff rules.
+
+## Request and lifetime
+
+Give each process one participating GPU. Distribute the bootstrap ID returned
+by `PreparedRuntime::createUniqueId()` to all ranks; it is separate from the
+native NCCL ID. Set the logical rank, CUDA device, rank count and per-rank
+capacity. A [native baseline](native-fallback.md) needs a ready blocking
+communicator from the named native library. The caller owns its lifetime.
 
 ```cpp
-RuntimeContext context; // id, rank, device, ranks, capacity
-// Rank zero generates PreparedRuntime::createUniqueId(); distribute that ID.
+// context and nativeComm describe the same participants.
 PreparationOptions options;
 options.dtype = ScalarType::Float32;
 options.fallback = integration::makeNativeNcclFallback(
     context, nativeComm, nativeLibrary, configurationIdentity, options.dtype);
 PreparedRuntime runtime(context, options);
-auto plan = runtime.prepare(request); // collective, idle, native groups closed
+auto plan = runtime.prepare(request);  // collective; idle and outside groups/capture
 runtime.enqueue(plan, input, output, stream);
 runtime.synchronize();
 ```
 
-The bootstrap ID is distinct from the caller's native NCCL ID. Construction is
-CPU-only. The first prepare discovers actual host identities and owned GPU UUIDs,
-then resolves participating GPUs through each process's CUDA-visible view. The
-participant map is revalidated on later preparation and is immutable for the
-runtime lifetime. One process per participating GPU and 1–32 ranks are supported
-by this interface contract.
+All ranks must agree on operation, NCCL element count and the layout of **each**
+rank: legal in-place or out-of-place placement and actual pointer alignment
+(capped at 256 bytes). Use matching buffers at enqueue. A layout mismatch is an
+error; one rank cannot switch to another transport on its own. Serialize host
+calls on the runtime. Preparation owns probing, qualification and allocation;
+enqueue uses the retained plan and chains completion across streams. After a
+failed prepare, collectively revalidate before enqueuing again.
 
-## Discovery and selection
+## Local selection
 
-| Discovered scope | Preparation path |
+Discovery matches GPU UUIDs to logical ranks. A single host with incomplete or
+different views of its participating GPUs keeps the caller baseline. With
+consistent views, exact BF16 and FP32 requests can qualify these alternatives:
+
+| Candidate | What must be true |
 | --- | --- |
-| One host with consistent, complete participating CUDA views | Local peer/host/packet candidate qualification |
-| Multiple hosts, including partial local CUDA views | Distributed hierarchy/direct candidate qualification |
-| One host with incomplete or differing CUDA views | Caller-only execution |
+| Staged peer | All participating pairs have CUDA peer access. |
+| [Peer tree](peer-tree-runtime.md) | Connected reciprocal access edges permit forwarding; all-pairs access is unnecessary. |
+| BF16 host packet | Mapped host memory, NUMA placement and CPU capabilities admit the packet path. |
+| [FP32 peer packet](peer-packet-mapping.md) | Four ranks in two physical NUMA pairs, full peer access, supported extent and alignment. |
 
-This chooses a selector, not an accelerated backend. Each selector still checks
-dtype, exact extent/layout, actual topology/software capabilities and measured
-evidence. Unsupported network layouts, FP16, and unavailable paths can retain the
-caller. Candidate selection and timing rules are those documented in
-[local preparation](prepared-local-runtime.md) and
-[distributed preparation](prepared-network-runtime.md).
-
-Local selectors receive logical-rank device order. Distributed selectors receive
-a stable per-host participating inventory and discover logical ownership through
-metadata. A multi-host process seeing only its own GPU can qualify direct IB exchange
-or retain the caller, without pretending it has a complete CUDA peer view. Missing peers are never inferred
-from GPU count alone.
-
-`placement()` reports the discovered scope and each logical participant's host,
-GPU UUID and CUDA device. `selection()` returns a common backend enum plus each
-candidate's eligibility, correctness, paired raw samples and available execution
-rank/NIC/resource-model diagnostics. All qualification remains outside enqueue.
+FP16 retains the caller. With a caller baseline, each eligible candidate must
+pass full-buffer and guard checks, improve the paired median by more than 3%,
+and have a nonoverlapping faster sample range. Timing covers maximum-rank
+enqueue through completion. Resource estimates can propose a candidate but
+cannot qualify one. Without a caller baseline, the lower-level local selector
+uses staged peer as its reference and requires its access graph.
+For [multiple hosts](prepared-network-runtime.md) the eligible algorithms differ.
 
 ## Graphs and ordering
 
@@ -57,71 +61,23 @@ rank/NIC/resource-model diagnostics. All qualification remains outside enqueue.
 auto graph = runtime.prepareGraph(request, input, output);
 runtime.launchGraph(graph, stream);
 runtime.synchronize();
-runtime.releaseGraph(graph); // collective and idle
+runtime.releaseGraph(graph);
 ```
 
-Single-host graph requests use independent local graph qualification. Distributed
-and caller-only graph requests currently use the caller's graph implementation;
-no eager network result is promoted as graph evidence. A caller that cannot
-prepare graphs rejects collectively. Graph buffers must remain valid until
-release or runtime destruction. Handles are never recycled.
+Prepare and release collectively while idle. Keep the bound allocations alive
+until release or runtime destruction. Local graph replay has separate correctness
+and timing checks; an eager winner does not qualify its graph. Distributed and
+caller-only graphs use the caller's graph implementation and reject collectively
+if it is unavailable. External capture and open native groups are outside the
+core API; see the [ABI handoff contract](prepared-nccl-abi.md#native-ownership-and-completion)
+if the application uses them.
 
-The facade chains graph/eager calls across streams and delegates transport
-retirement to the selected runtime. A common control envelope detects mismatched
-prepare modes, requests, policies, handle state and release calls before entering
-different selector protocols. Failed prepare disables execution until successful
-collective revalidation. External capture and open native groups remain outside
-the contract. The caller retains ownership of its native communicator.
+## Check a decision
 
-## Build and validation
-
-`make prepared-runtime prepared-runtime-check` builds static/shared libraries and
-the same correctness client for local, distributed and caller-only cases. The
-core has no NCCL/MPI link dependency; native NCCL is supplied by the separate
-adapter. Optional host candidates use the CPU executor without linking a native
-NCCL implementation into the core.
-
-Combining the local and network algorithms exposed a C++ layout collision:
-3-slot and 8-slot shared-host storage used the same inline class symbols.
-`SharedHostPacketsStorage<SlotCount>` now makes those configurations distinct
-types. The original failing log is `build/unified-prepared-local.log`; the small
-64-KiB-capacity case is retained rather than enlarged to hide the failure.
-`build/unified-storage-symbols.txt` records the separate instantiated symbols.
-
-Validation uses the documented four-L4 local host and two real four-L4 hosts,
-including interleaved MPI ranks, reverse GPU ownership, one visible GPU per rank,
-two three-GPU hosts and FP16/native-only operation. Independent complete-buffer
-oracles cover signed reductions, bitwise AG edge values, aliases/alignment,
-retained handles, cache reuse, graph/eager producer-consumer chains, invalid
-bindings, mode/release disagreement, recovery and native use after teardown.
-Forced transition tests use an explicitly labeled 3-ms baseline delay; these
-timings do not claim a gain against native NCCL.
-
-This is the explicit core preparation API. The separate
-[prepared NCCL ABI](prepared-nccl-abi.md) provides ordinary-call dispatch and
-native group/capture handoff. Distributed preparation now supports
-[automatic resource calibration](automatic-network-calibration.md),
-[direct operation calibration](direct-model-calibration.md) and
-[persistent plan evidence](network-plan-cache.md). Accelerated support remains
-bounded by each executor's capabilities; unsupported requests retain the caller.
-
-Final evidence includes `build/unified-prepared-local-fixed.log`,
-`unified-prepared-shared.log`, and `unified-prepared-single.log`. The common
-client's distributed, hidden-view, six-rank, FP16, forced-transition and fallback
-cases are under `build/unified-prepared-cases/`. Both
-`build/unified-prepared-local-memcheck.log` and
-`build/unified-prepared-memcheck/run.log` report zero memory errors on every
-rank, using correctness-only identities and preserving device memory checks.
-
-The storage-layout change also passes the two-host public ABI sweep through
-32 MiB in `build/unified-storage-network-regression/`, including V3 rank maps,
-resource-evidence matching and collective rejection checks. The retained local
-packet path passes complete extents through 64 MiB in
-`build/unified-storage-peer-regression.log`. These are correctness checks;
-historical timing does not qualify the rebuilt algorithms.
-
-The distributed selector now [compares hierarchy, direct exchange and the caller](network-candidate-selection.md).
-Multi-host partial visibility uses the distributed selector; single-host partial
-visibility remains caller-only. Additional preparation can demote earlier plans
-when their simultaneous resource pool no longer qualifies. Existing handles
-keep working through the updated choice, and reports are refreshed.
+Inspect `placement()` for logical rank, host, GPU UUID and CUDA device. Inspect
+`selection(plan)` or `graphSelection(graph)` for the chosen backend, candidate
+eligibility, correctness and paired samples. First check the actual rank layout,
+then the capability checks, then the measured gain. In the strict NCCL frontend,
+the [profile workflow](../integration/nccl_lite/RUNTIME.md#candidate-workflow)
+also binds the launch environment and declared shapes. See [validation](validation.md)
+for build and execution checks.

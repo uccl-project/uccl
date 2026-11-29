@@ -115,7 +115,7 @@ $(BUILD)/header_check.o: benchmarks/header_check.cu | $(BUILD)
 	$(NVCC) $(NVCC_FLAGS) -std=c++17 $(FUSION_FLAGS) $(FUSION_INC) -c $< -o $@
 
 help:
-	@printf '%s\n' 'Topology-driven runtime targets:' '  make prepared-runtime prepared-runtime-check: unified discovery/selection API and checks' '  make topology calibrate-hardware planner: discovery, calibration and resource planning' '  make peer-runtime: standalone peer library' '  make prepared-local-runtime: multiprocess selection core' '  make prepared-network-runtime prepared-network-check: distributed caller-baseline selection and checks' '  make nccl-runtime: common strict NCCL adapter' '  make native-nccl-fallback: optional caller-owned native adapter' '  make nccl-prepared-api nccl-prepared-api-check: native communicator C extension and checks' '  make nccl-prepared-abi nccl-auto-init-check: native NCCL ABI with opt-in automatic preparation' '  make prepared-local-check prepared-scalar-check prepared-graph-check: build correctness clients' '  make network-runtime-check: build the two-host registry checker' 'See docs/build.md and docs/topology-runtime-refactor.md for supported capabilities.'
+	@printf '%s\n' 'Topology-driven runtime targets:' '  make prepared-runtime prepared-runtime-check: unified discovery/selection API and checks' '  make topology calibrate-hardware planner: discovery, calibration and resource planning' '  make peer-runtime: standalone peer library' '  make prepared-local-runtime: multiprocess selection core' '  make prepared-network-runtime prepared-network-check: distributed caller-baseline selection and checks' '  make nccl-runtime: common strict NCCL adapter' '  make native-nccl-fallback: optional caller-owned native adapter' '  make nccl-prepared-api nccl-prepared-api-check: native communicator C extension and checks' '  make nccl-prepared-abi nccl-auto-init-check: native NCCL ABI with opt-in automatic preparation' '  make prepared-local-check prepared-scalar-check prepared-graph-check: build correctness clients' '  make network-runtime-check: build the two-host registry checker' 'See docs/build.md and docs/topology-runtime-status.md for supported capabilities.'
 	@printf '%s\n' 'UCCL Lite targets:' '  make single-node  (default): AllReduce and All-to-All' '  make peer-collectives: four-GPU AllGather/ReduceScatter + NCCL comparison' '  make fusion: dense and expert-parallel MoE benchmarks' '  make probes: hardware topology/bandwidth and GEMM/overlap diagnostics' '  make headers: compile-check reusable MoE headers' '  make all: all of the above' '  make multinode: two-node benchmarks (Open MPI required)' '  make <name>: build one executable, e.g. multinode_allreduce' 'See docs/build.md for dependency paths and launch commands.'
 	@printf '%s\n' '  make cpu-router: optional static/shared CPU-router module' '  make local-collectives: two-NUMA BF16 fallback library' '  make adaptive-collectives: BF16 dispatcher + local/router calibration (optional NCCL control)' '  make router-checks local-collectives-check: core, policy, eager, and graph correctness executables'
 	@printf '%s\n' '  make eight-gpu-alltoall: BF16 host/peer paths against NCCL on two four-GPU NUMA groups'
@@ -146,13 +146,18 @@ $(BUILD)/uccl_lite_compact_collectives: benchmarks/cpu_router/compact_collective
 # Optional NCCL ABI adapter: MSCCL++ algorithm runtime + retained UCCL kernels.
 include integration/nccl_lite/policy.mk
 
-.PHONY: nccl-dropin-figures
-nccl-dropin-figures:
-	MPLCONFIGDIR=$(abspath $(BUILD)/mplconfig) python3 -B scripts/plot_nccl_dropin.py --preview
-
-.PHONY: nccl-local8-figures
-nccl-local8-figures:
-	MPLCONFIGDIR=$(abspath $(BUILD)/mplconfig) python3 -B scripts/plot_nccl_local8.py --preview
+# Historical figures are rendered from a verified bundle into a fresh build directory.
+BENCHMARK_SNAPSHOT ?= $(BUILD)/uccl-lite-benchmarks-v1
+.PHONY: benchmark-figures nccl-dropin-figures nccl-local8-figures
+benchmark-figures: FIGURE_SUITE := all
+nccl-dropin-figures: FIGURE_SUITE := nccl-dropin
+nccl-local8-figures: FIGURE_SUITE := nccl-local8
+benchmark-figures nccl-dropin-figures nccl-local8-figures:
+	@test -f "$(BENCHMARK_SNAPSHOT)/reproduce.sh" || { echo "Extract the benchmark bundle first; see benchmarks/README.md." >&2; exit 1; }
+	@mkdir -p "$(BUILD)"
+	@cd "$(BUILD)" && BENCHMARK_SNAPSHOT="$(abspath $(BENCHMARK_SNAPSHOT))" \
+	  PYTHON="$(if $(findstring /,$(PYTHON)),$(abspath $(PYTHON)),$(PYTHON))" \
+	  bash "$(abspath $(BENCHMARK_SNAPSHOT))/reproduce.sh" "$(FIGURE_SUITE)"
 
 # Track named policy changes even when an existing BUILD directory is reused.
 # Experimental EXTRA_NVCC_FLAGS changes still require a fresh BUILD directory.

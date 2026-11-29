@@ -1,23 +1,2 @@
-# Preserve raw benchmark stdout exactly as captured by NCCL and MPI.
-benchmarks/data/multinode_peer_20261110/** -whitespace
-# Preserve raw RS CSVs, archived patches, and generated SVGs byte-for-byte.
-benchmarks/data/rs_opt_8l4_20261113/** -text -whitespace
-benchmarks/data/rs_submit_8l4_20261113/** -text -whitespace
-# Preserve raw AR/AG confirmation and its source patch byte-for-byte.
-benchmarks/data/ar_ag_transfer_8l4_20261113/** -text -whitespace
-# Preserve refreshed SHM samples and overview provenance byte-for-byte.
-benchmarks/data/shm_refresh_8l4_20261114/** -text -whitespace
-benchmarks/data/overview_8l4_20261114/** -text -whitespace
-# Preserve the transfer experiment's raw samples and recorded source patches.
-benchmarks/data/transfer_4to8_20261114/** -text -whitespace
-benchmarks/data/full_refresh_8l4_20261114/** -text -whitespace
-# Retain four-L4 measured evidence without newline or whitespace rewriting.
-benchmarks/data/analysis_4l4_20261113/** -text -whitespace
-benchmarks/data/optimization_4l4_20261113/** -text -whitespace
-benchmarks/data/small_medium_4l4_20261113/** -text -whitespace
-# Matplotlib emits trailing spaces in generated SVG path data.
-docs/assets/collectives-4l4-*.svg -whitespace
-
-# Preserve L4 application measurements and generated figures byte-for-byte.
-integration/l4_e2e/data/** -text -whitespace
-docs/assets/*-e2e-*x4l4.svg -whitespace
+# Preserve the archived byte hashes of the offline regression fixtures.
+benchmarks/data/** -text

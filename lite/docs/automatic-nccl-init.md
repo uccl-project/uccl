@@ -116,7 +116,7 @@ Destroy/abort removes those diagnostics. Opt-out calls retain native behavior.
 The algorithm support limits remain those of the core: local peer trees can
 represent sparse access graphs, while the retained hierarchy is
 specialized to two hosts with four GPUs each. The
-[distributed portfolio](network-candidate-selection.md) now also qualifies general
+[distributed portfolio](prepared-network-runtime.md#qualification) now also qualifies general
 direct exchange for other supported layouts and BF16; hierarchy's own contract
 is unchanged. Host/NUMA measurement coverage, control/SM costs and
 broader distributed algorithms are still tracked in

@@ -72,7 +72,7 @@ ReduceScatter and its peer/network progress.
 
 ## Small-message path
 
-The [small-message regression fix](../benchmarks/data/ar_small_fix_2x4l4_20261115/README.md)
+The [small-message regression fix](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/ar_small_fix_2x4l4_20261115/README.md)
 retains the single-CTA GPU AllReduce through 256 KiB when the explicit hybrid
 option is selected. From 512 KiB upward the combined GPU-RS/host-AG operation
 is unchanged. Small-only sweeps skip construction of the host-gather engine.
