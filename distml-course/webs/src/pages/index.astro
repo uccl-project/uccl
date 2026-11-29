@@ -1,6 +1,7 @@
 ---
 import { getEntry, render } from "astro:content";
 import CourseLayout from "@layouts/CourseLayout.astro";
+import CourseByline from "@components/CourseByline.astro";
 import { COURSE_PARTS } from "../data/distml";
 import { getCourseChapters } from "@utils/distml";
 
@@ -23,7 +24,7 @@ const sections = [
 <CourseLayout overview={overview.data} sections={sections}>
   <header class="course-intro">
     <h1 id="course-overview">{overview.data.title}</h1>
-    <p class="course-byline">By {overview.data.author}</p>
+    <CourseByline author={overview.data.author} completed={overview.data.completed} />
     {overview.data.description && <p class="course-lead">{overview.data.description}</p>}
     <div class="course-overview course-prose prose">
       <Overview />

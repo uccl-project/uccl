@@ -2,6 +2,7 @@
 slug: gpu-communication/congestion
 title: "Congestion"
 author: "Yang Zhou and the UCCL community"
+completed: "2026-11"
 description: ""
 part: 1
 order: 5

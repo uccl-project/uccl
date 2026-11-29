@@ -2,6 +2,7 @@
 slug: overview
 title: "Distributed ML Systems"
 author: "Yang Zhou and the UCCL community"
+completed: "2026-11"
 description: ""
 type: overview
 ---

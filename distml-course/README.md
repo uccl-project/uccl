@@ -120,6 +120,9 @@ order: 1
   Each position within a part must be unique; gaps are allowed.
 - `author` sets the byline beneath the title. Edit the field in each chapter's
   frontmatter or in `00-overview.md` to credit that page's authors.
+- `completed` optionally records the finish month as `"YYYY-MM"` for a chapter
+  or overview, for example `completed: "2026-11"`. It displays `Nov 2026` after
+  the author byline. Omit this field until the page is finished.
 
 The layout supplies the chapter title as its H1. Start the body with `##`
 headings; these automatically populate the chapter's “On this page” links.
@@ -243,7 +246,11 @@ repository-root `.github/workflows/distml-course.yml` checks types, builds all
 pages, and uploads the static course artifact. Automatic builds run on pull
 requests and pushes to `main` when `distml-course/**` or
 `.github/workflows/distml-course.yml` changes. Other UCCL changes do not trigger
-a course build. You can also run the workflow manually. It only requests
+a course build. Course-only changes also skip the UCCL code CI workflow and
+both code-formatting jobs. A lightweight formatting-scope job still runs so
+the required formatting checks can report a skipped result without blocking
+merges. PRs that also change UCCL code or its CI configuration still run the
+normal checks. You can also run the course workflow manually. It only requests
 deployment after a successful build on `main`; PRs cannot use the deployment
 token.
 

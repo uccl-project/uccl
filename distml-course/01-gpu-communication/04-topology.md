@@ -2,6 +2,7 @@
 slug: gpu-communication/topology
 title: "Hardware Topology"
 author: "Yang Zhou and the UCCL community"
+completed: "2026-11"
 description: ""
 part: 1
 order: 4

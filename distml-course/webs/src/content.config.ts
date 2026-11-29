@@ -16,6 +16,7 @@ const distml = defineCollection({
       slug: z.string(),
       title: z.string(),
       author: z.string().default(COURSE_AUTHOR),
+      completed: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
       description: z.string(),
       part: z.number().int().min(1).max(COURSE_PARTS.length),
       order: z.number().int().positive(),
@@ -26,6 +27,7 @@ const distml = defineCollection({
       title: z.string(),
       description: z.string(),
       author: z.string().default(COURSE_AUTHOR),
+      completed: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
     }),
   ]),
 });

@@ -2,6 +2,7 @@
 import type { MarkdownHeading } from "astro";
 import type { CollectionEntry } from "astro:content";
 import CourseHead from "@components/CourseHead.astro";
+import CourseByline from "@components/CourseByline.astro";
 import CourseContents from "@components/CourseContents.astro";
 import CoursePageContents from "@components/CoursePageContents.astro";
 import {
@@ -76,7 +77,7 @@ const part = COURSE_PARTS.find((entry) => entry.number === chapter?.data.part);
                     {" · "}Chapter {chapter.number}
                   </p>
                   <h1>{chapter.data.title}</h1>
-                  <p class="course-byline">By {chapter.data.author}</p>
+                  <CourseByline author={chapter.data.author} completed={chapter.data.completed} />
                   <p class="course-lead">{chapter.data.description}</p>
                 </header>
               )

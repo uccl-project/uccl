@@ -2,6 +2,7 @@
 slug: gpu-communication/rdma
 title: "RDMA Scale-Out"
 author: "Yang Zhou and the UCCL community"
+completed: "2026-11"
 description: ""
 part: 1
 order: 2
