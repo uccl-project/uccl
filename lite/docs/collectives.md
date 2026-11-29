@@ -1,6 +1,6 @@
 # Single-node collectives
 
-The [November 13 full-range follow-up](../benchmarks/data/small_medium_4l4_20261113/README.md)
+The [November 13 full-range follow-up](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/small_medium_4l4_20261113/README.md)
 is the latest four-L4 reference. It includes native AR from 1 KiB–1 GiB,
 AG/RS from 16 B–1 GiB, and separate prepared resident measurements. The native
 benchmark now completes input H2D copies on the collective stream before timing

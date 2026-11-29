@@ -168,7 +168,7 @@ validate the existing packet executor, not adapter graph support. The separate
 rematerialization check compares a complete SGD update with/without checkpointing
 and matches all 1,475,558,400 parameters exactly.
 
-[The data index](data/l4_20261116/README.md) retains the complete prior peer-only
+[The data index](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/integration/l4_e2e/data/l4_20261116/README.md) retains the complete prior peer-only
 ABBA cohort and all rejected pilots: CPU-affinity restrictions, global eight-way
 sharding, smaller/larger models, FP32 communication, and slower packet RS at
 4/16-MiB packet sizes. Historical results are not validation of a subsequent
@@ -219,7 +219,7 @@ E2E_NODES=2 E2E_OUT=build/l4_e2e/packet_final_2x4l4 integration/l4_e2e/run.sh \
 Both hosts need the same paths/binary. The launcher explicitly identifies these
 hosts and IB interfaces. Checkpoints/environments are external; the second
 host's dependencies live on its SSD, not its nearly full root filesystem.
-Copy both nodes' JSON into the matching final dataset directory. Output files
+Copy both nodes' JSON into a fresh run directory such as `build/l4_e2e/final_4l4/`. Output files
 must be fresh. Full snapshots default to an isolated `/dev/shm` directory;
 check only after timing and retain reports before deleting tensors:
 
@@ -230,10 +230,10 @@ python3 integration/l4_e2e/validate_parameters.py --device cuda \
 python3 integration/l4_e2e/check_rematerialization.py \
   --checkpoint "$E2E_CHECKPOINT" --out build/l4_e2e/rematerialization_xl.json
 python3 integration/l4_e2e/summarize.py \
-  --data integration/l4_e2e/data/l4_20261116/final_4l4 \
-  --out integration/l4_e2e/data/l4_20261116/summary_4l4.json
+  --data build/l4_e2e/final_4l4 \
+  --out build/l4_e2e/summary_4l4.json
 python3 integration/l4_e2e/plot.py \
-  --summary integration/l4_e2e/data/l4_20261116/summary_4l4.json --out docs/assets
+  --summary build/l4_e2e/summary_4l4.json --out build/l4_e2e/figures
 # Repeat summary/plot for final_2x4l4 / summary_2x4l4.json.
 ```
 

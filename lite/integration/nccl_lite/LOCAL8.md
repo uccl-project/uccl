@@ -126,7 +126,7 @@ python3 -B tests/nccl_mscclpp/audit_local8.py \
 
 ## Qualification
 
-The [recorded eight-L4 qualification](../../benchmarks/data/nccl_local8_strict_20261119/README.md)
+The [recorded eight-L4 qualification](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/nccl_local8_strict_20261119/README.md)
 passes **126/126** size/layout points against freshly rerun original README
 UCCL binaries. The exact library passed all nccl-tests, ABI, queue, unsupported
 call, loader-alias and runtime-affinity audits. Native NCCL is faster at 25/126
@@ -139,7 +139,7 @@ Four-/eight-GPU core eager/graph, policy and dispatcher checks pass. The shared
 network frontend and FP32 ABI client compiled; a two-host rerun remains
 unverified because authentication to the second host was denied.
 
-Run the qualified replacement through the loader alias on this exact host:
+To rerun the recorded qualification on this host, use `lite/` in the [original checkout with the qualification runner and its inputs](https://github.com/zhongjiechen/uccl-zhongjie-dev/tree/cea1faf6473fc76b5bd192db025f5291169d3b58/lite). To redraw the existing figures without GPUs, use the [figure archive](../../benchmarks/README.md#regenerate-the-benchmark-figures).
 
 ```bash
 python3 -B benchmarks/data/nccl_local8_strict_20261119/reproduce.py

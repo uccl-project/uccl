@@ -146,13 +146,18 @@ $(BUILD)/uccl_lite_compact_collectives: benchmarks/cpu_router/compact_collective
 # Optional NCCL ABI adapter: MSCCL++ algorithm runtime + retained UCCL kernels.
 include integration/nccl_lite/policy.mk
 
-.PHONY: nccl-dropin-figures
-nccl-dropin-figures:
-	MPLCONFIGDIR=$(abspath $(BUILD)/mplconfig) python3 -B scripts/plot_nccl_dropin.py --preview
-
-.PHONY: nccl-local8-figures
-nccl-local8-figures:
-	MPLCONFIGDIR=$(abspath $(BUILD)/mplconfig) python3 -B scripts/plot_nccl_local8.py --preview
+# Historical figures are rendered from a verified bundle into a fresh build directory.
+BENCHMARK_SNAPSHOT ?= $(BUILD)/uccl-lite-benchmarks-v1
+.PHONY: benchmark-figures nccl-dropin-figures nccl-local8-figures
+benchmark-figures: FIGURE_SUITE := all
+nccl-dropin-figures: FIGURE_SUITE := nccl-dropin
+nccl-local8-figures: FIGURE_SUITE := nccl-local8
+benchmark-figures nccl-dropin-figures nccl-local8-figures:
+	@test -f "$(BENCHMARK_SNAPSHOT)/reproduce.sh" || { echo "Extract the benchmark bundle first; see benchmarks/README.md." >&2; exit 1; }
+	@mkdir -p "$(BUILD)"
+	@cd "$(BUILD)" && BENCHMARK_SNAPSHOT="$(abspath $(BENCHMARK_SNAPSHOT))" \
+	  PYTHON="$(if $(findstring /,$(PYTHON)),$(abspath $(PYTHON)),$(PYTHON))" \
+	  bash "$(abspath $(BENCHMARK_SNAPSHOT))/reproduce.sh" "$(FIGURE_SUITE)"
 
 # Track named policy changes even when an existing BUILD directory is reused.
 # Experimental EXTRA_NVCC_FLAGS changes still require a fresh BUILD directory.
