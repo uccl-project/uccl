@@ -2,7 +2,7 @@
 
 ## Current NCCL drop-in results
 
-The [main README](../README.md#multi-node-collectives) compares the qualified
+The [benchmark report](../benchmarks/results.md#multi-node-collectives) compares the qualified
 drop-in UCCL Lite against the recorded NCCL controls. Its UCCL curves use
 out-of-place `candidate_us` from the [aligned per-call measurements](../benchmarks/data/uccl_reference_gap_20261118/reference_protocol/qualified_release/paired_comparison.csv),
 not nccl-tests batch timing: FP32, eight ranks with one L4 each, median of three

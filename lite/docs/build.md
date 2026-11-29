@@ -83,8 +83,8 @@ remain required. Historical timing does not qualify rebuilt artifacts.
 
 For current limitations and execution commands, see
 [the migration record](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/docs/topology-runtime-refactor.md),
-[prepared local selection](prepared-local-runtime.md), and
-[owned graphs](prepared-graphs.md). The standalone benchmark targets below retain
+[prepared local selection](prepared-runtime.md#local-selection), and
+[owned graphs](prepared-runtime.md#graphs-and-ordering). The standalone benchmark targets below retain
 their recorded workload/topology names.
 
 ```bash
@@ -213,125 +213,9 @@ comparison used `ibp55s0f0`. The same executable and MSCCL++ library must be
 present on both hosts. See [multi-node design](multinode.md) for tuning,
 matched NCCL commands and constraints.
 
-## November 10 refresh commands
+## Reproduce a recorded run
 
-The paired four-L4 AllReduce script runs the native UCCL Lite executable and
-the four-rank NCCL control in alternating order. Both use host
-enqueue+completion time, FP32 in-place buffers, and check every warmup and
-timed call. The peer AG/RS harness contains both FP32 paths and reports
-paired per-call CUDA-event samples.
-
-```bash
-OUTPUT_DIR=build/single-node-refresh bash scripts/run_single_node_refresh.sh
-./build/uccl_lite_peer_ag_rs -b 1024 -e 1073741824 -w 5 -n 10 -r 3
-```
-
-For two nodes, first build and copy the same `multinode_allreduce` and
-`nccl_2x4l4_baseline` executables to both hosts.
-The checked AR/AG/RS control uses one NCCL rank per GPU and the same host
-timing scope as UCCL Lite. `CHECK_EACH=1` verifies each UCCL call; the custom
-NCCL control verifies each of its calls.
-
-```bash
-export HOSTS=node0:4,node1:4 SOCKET_IFNAME=ibp55s0f0
-export HCA_DEVICES=mlx5_0,mlx5_1
-export NCCL_LIB=/path/to/nccl/build/lib
-export NCCL_BASELINE_BIN=/same/path/on/both/hosts/uccl_lite_nccl_2x4l4_baseline
-TIMING_MODE=host CHECK_EACH=1 OPERATIONS='allreduce allgather reducescatter' \
-  OUTPUT_DIR=build/multinode-refresh bash scripts/run_multinode_peer_compare.sh
-```
-
-For the measured follow-up schedule, add `AUTO_VARIANTS=1` to that paired
-two-node command. The four-L4 peer AG/RS executable selects destination-side
-peer reads through 32 KiB and source-side peer writes above that extent;
-its input fill and full-output verification are outside timing for both it
-and NCCL. Keep the same warmup, paired-repeat, and checking settings.
-
-The fusion refresh uses the shipped complete-operation controls and retains
-the L4 power-stability method for MoE:
-
-```bash
-OUTPUT_DIR=build/dense-refresh bash scripts/run_dense_refresh.sh
-OUTPUT_LOG=build/moe-refresh.log bash scripts/run_moe_refresh.sh
-```
-
-Keep output from each run and the exact binary/library hashes with the
-summary CSVs. The [refresh record](../benchmarks/data/refresh_20261110/README.md)
-contains the commands, raw logs, and timing boundaries used for the README.
-
-## November 13 four-L4 candidates
-
-```bash
-make peer_ag_rs peer-ring-check peer-hybrid-allreduce peer-hybrid-check
-./build/uccl_lite_peer_ring_check
-./build/uccl_lite_peer_hybrid_check
-./build/uccl_lite_peer_ag_rs --rs-only --rs-ring -b 1024 -e 1073741824 -w 10 -n 10 -r 3
-./build/uccl_lite_peer_hybrid_allreduce -b 16777216 -e 1073741824 -w 10 -n 10 -r 3
-./build/uccl_lite_peer_ag_rs --graph -b 1024 -e 1048576 -w 10 -n 10 -r 3
-```
-
-The ring RS and hybrid AR are opt-in standalone experiments. Hybrid AR is
-FP32 in-place, one process, GPU peer RS followed by mapped-host packet AG;
-it requires the optional CPU-router library. It does not support graph capture.
-`--rs-ring-chunk-bytes` sets RS piece size. `--packet-bytes` and `--packet-blocks`
-expose packet AG geometry without changing the router's default policy.
-The `--graph` peer harness supports SM pull/push-serial and NCCL through 1 MiB;
-CE peer copies and host-generation LL/fence candidates are excluded. Its timing
-is graph-versus-graph, separate from the eager README curves.
-Native AR `-a 8` selects only the existing ring for diagnostics; omitting `-a`
-retains the original candidate sweep. See the [additional optimization results](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/benchmarks/data/optimization_4l4_20261113/README.md#reducescatter-granularity).
-
-## Full-size and small/medium follow-up
-
-```bash
-make allreduce peer_ag_rs peer-ag-rs-packet peer-small-medium-check resident-collectives resident-check
-./build/uccl_lite_peer_small_medium_check
-./build/uccl_lite_resident_check
-./build/uccl_lite_allreduce --sm-variants --fast-sweep -b 1024 -e 1073741824 -w 5 -n 10
-./build/uccl_lite_peer_ag_rs_packet --packet-router-ag --packet-router-per-source \
-  --mini-host-max-bytes 16777216 --push-grid-blocks 16 -b 16 -e 1073741824 -w 20 -n 10 -r 3
-./build/uccl_lite_peer_ag_rs --rs-only --rs-ring --rs-hier-ll-max-bytes 32768 \
-  -b 16 -e 1073741824 -w 20 -n 10 -r 3
-./build/uccl_lite_resident_collectives -b 16 -e 1048576 -w 20 -n 20 -r 3
-```
-
-Native AR now waits for its input copy on the collective stream before timing;
-its reference changes generation every call and rejects nonfinite outputs.
-`--sm-variants` adds explicit 1-/8-CTA variants; `--fast-sweep` retains all
-eligible candidates through 4 MiB and only the established ring above it.
-`--sm-blocks` and `--allocation-bytes` are diagnostic overrides.
-
-Mini-host AG remains eager-only. Its prepared capacity must be a multiple of
-16 bytes and its block count a multiple of four. The phased LL RS candidate
-requires integral float2 shards and all-rank completion before scratch reuse.
-No automatic production routing policy was added.
-
-Resident mode is a separate input-ready, host-blocking experiment. It reserves
-one CTA per GPU; stop the workers before device-wide synchronization or cleanup.
-`--packets 0` is an ablation. `--nccl-graph 1` measures a global NCCL graph
-control; `--nccl-graph 2` uses per-device graphs. These options change only the
-reference control, not the resident execution contract. See the
-[full study and complete tables](../benchmarks/data/small_medium_4l4_20261113/README.md).
-
-The native-enabled ABI also supports opt-in [automatic initialization](automatic-nccl-init.md).
-`make nccl-auto-init-check` builds its CUDA initialization/dispatch checkers and
-runs the CPU workload-manifest checks. GPU/MPI checks must be run separately;
-this build target alone does not claim GPU validation.
-
-`make direct-exchange direct-exchange-check` builds the [general experimental direct-exchange executor](direct-exchange.md)
-and its MPI correctness client. `make network-candidates-check` builds the
-[distributed qualification suite](network-candidate-selection.md) and runs its
-CPU choice-policy checks.
-
-`make strict-distributed-check` builds the [native-free distributed selection](strict-distributed-selection.md)
-correctness client. The common strict catalog now includes dynamic multi-host
-FP32/BF16 providers; legacy providers retain their own byte/layout constraints.
-
-For strict processes with different CUDA views, use [V4 per-rank profiles](strict-rank-profiles.md):
-probe/launch with `--rank` and `--device`, and construct with `--rank-records`.
-
-`make planner-check` now also builds the [direct schedule/traffic model check](direct-exchange-model.md).
-Run `build/uccl_lite_direct_plan_check` for its analytical CPU fixtures.
-
-`make direct-calibration-check` builds the [direct primitive/model calibration checker](direct-model-calibration.md).
-It retains private-buffer correctness checks and independent model/whole-call observations.
+Use the [benchmark guide](../benchmarks/README.md) for today's retained inputs
+and renderers. The [dated sweep instructions](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/docs/build.md#november-10-refresh-commands)
+use the archived checkout, toolchain and raw measurements. For the current
+runtime, use the [validation guide](validation.md).

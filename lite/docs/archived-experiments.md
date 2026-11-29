@@ -1,7 +1,7 @@
 # Archived experiments and measurement provenance
 
 The working tree keeps current runtime documentation, buildable benchmark
-harnesses, README figures and their required measurement inputs. Raw run logs,
+harnesses, [benchmark figures](../benchmarks/results.md) and their required measurement inputs. Raw run logs,
 trace dumps, old figure variants, frozen source copies, packaged wheels and
 superseded progress reports were removed from the source distribution.
 
@@ -28,6 +28,20 @@ See [benchmark inputs and reproduction](../benchmarks/README.md),
 [current runtime capabilities](topology-runtime-status.md), and
 [validation](validation.md). New run outputs and binary artifacts belong in
 `build/`, outside source directories.
+
+## Earlier runtime design notes
+
+The [local preparation guide](prepared-runtime.md) and
+[distributed preparation guide](prepared-network-runtime.md) describe the
+current contracts. For the original measurements, negative results, checker
+arguments and development logs, use the notes at the revision before consolidation:
+
+- Local [selection](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/87080ba56a0c0f671e7774a098185b1b502a9a47/lite/docs/prepared-local-runtime.md),
+  [dtypes](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/87080ba56a0c0f671e7774a098185b1b502a9a47/lite/docs/scalar-runtime.md) and
+  [graph qualification](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/87080ba56a0c0f671e7774a098185b1b502a9a47/lite/docs/prepared-graphs.md).
+- Distributed [candidate selection](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/87080ba56a0c0f671e7774a098185b1b502a9a47/lite/docs/network-candidate-selection.md),
+  [resource calibration](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/87080ba56a0c0f671e7774a098185b1b502a9a47/lite/docs/automatic-network-calibration.md) and
+  [cache checks](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/87080ba56a0c0f671e7774a098185b1b502a9a47/lite/docs/network-plan-cache.md).
 
 ## Local-only records
 

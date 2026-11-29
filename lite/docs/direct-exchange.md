@@ -9,7 +9,7 @@ interface. Its standalone catalog contains those two typed experimental
 candidates; the strict native-free catalog remains separate.
 
 This removes a fixed host/GPU partition from the execution algorithm. It now
-participates in [distributed candidate selection](network-candidate-selection.md)
+participates in [distributed candidate selection](prepared-network-runtime.md#qualification)
 through the common prepared runtime and native-enabled ABI. Exact-workload
 qualification remains mandatory. The strict native-free profile catalog is
 separate and has not been broadened by this integration.

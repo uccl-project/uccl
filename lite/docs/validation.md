@@ -4,6 +4,31 @@ The current runtime and its limits are described in
 [topology-runtime-status.md](topology-runtime-status.md). Build and launch
 commands are in [build.md](build.md).
 
+## Run the checks
+
+From `lite/`, run the [three CPU planner checks](../README.md#quick-start)
+and the Python evidence tests:
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_*.py'
+```
+
+On an idle four-GPU host with the CUDA/MSCCL++/MPI toolchain and native NCCL
+configured as in the [build guide](build.md), build and launch the prepared
+runtime checker. Set `NATIVE_NCCL` to the absolute path of the real native
+library on every host (not the Lite interposer).
+
+```sh
+make prepared-runtime prepared-runtime-check
+mpirun --bind-to none -np 4 build/uccl_lite_prepared_runtime_check "$NATIVE_NCCL" automatic fp32
+```
+
+For distributed changes, also run with four GPUs on each of two hosts and
+the [documented network setup](build.md#two-node-build). A build alone does
+not exercise transport or verify device buffers.
+
+## Recorded hardware coverage
+
 The final topology-runtime implementation passed 14 runtime cases and 13 CPU
 planner checkers on the recorded Xeon Silver 4410Y/L4 machines. Runtime coverage
 includes four GPUs on one host, two-host 1+1/3+1/4+4 layouts, isolated CUDA

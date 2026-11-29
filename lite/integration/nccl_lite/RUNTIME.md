@@ -6,7 +6,7 @@ profiles are interpreted at runtime rather than compiled into separate ABI
 entry points. The implementation remains experimental and retains strict
 profile admission. BF16 single-host workloads can now use collective automatic
 peer/host qualification during preparation; broader planner integration remains
-in progress. See [prepared local selection](../../docs/prepared-local-runtime.md)
+in progress. See [prepared local selection](../../docs/prepared-runtime.md#local-selection)
 for the exact layout contract, calibration scope and remaining limitations.
 
 ```bash
@@ -88,7 +88,7 @@ layout against the library's catalog and rejects unsupported or ambiguous
 matches. BF16 defaults to `prepared-local`; single-host FP32 defaults to
 `prepared-local-fp32`. These compare their eligible candidates during
 communicator preparation. FP32 no longer needs a fixed four-rank entry point;
-see [dtype-aware selection](../../docs/scalar-runtime.md). Use
+see [dtype-aware selection](../../docs/prepared-runtime.md#local-selection). Use
 `--provider peer-staged`, `--provider peer-staged-fp32`, or
 `--provider host-packet` for an explicit experiment.
 Automatic requests use V2 with per-rank layouts; omitted layouts mean

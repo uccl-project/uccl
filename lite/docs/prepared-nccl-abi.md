@@ -146,7 +146,7 @@ Source/client/library identities are recorded in
 Xeon Silver 4410Y/L4 setup; native NCCL is 2.28.7. The delayed library is a
 test-only implementation with a separate artifact identity.
 
-The ABI now also dispatches qualified [general direct exchange](network-candidate-selection.md).
+The ABI now also dispatches qualified [general direct exchange](prepared-network-runtime.md#qualification).
 When multiple executor keys survive initial ABI qualification, their actual
 simultaneous pool receives another full ABBA qualification. A shrinking pool is
 rechecked; no native baseline block retains alternative resources. Reports keep

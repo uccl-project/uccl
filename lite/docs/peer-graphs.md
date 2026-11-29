@@ -3,7 +3,7 @@
 `PeerStagedCollectives` can prepare and replay an owned CUDA graph containing a
 fixed sequence of BF16 or FP32 collectives. This is a low-level execution API.
 It does not itself qualify graph performance. The separate
-[prepared graph selector](prepared-graphs.md) consumes this API for independent
+[prepared graph selector](prepared-runtime.md#graphs-and-ordering) consumes this API for independent
 graph admission; capture/group calls remain unsupported in the strict adapter.
 
 The executor still requires a complete same-host CUDA peer-access graph. Rank
@@ -73,6 +73,6 @@ iterations per lifetime and checks device memory errors; known MSCCL++ CUDA
 capability-query API errors are suppressed with `--report-api-errors no`.
 These are correctness checks, with no measured baseline or performance claim.
 
-The [prepared graph selector](prepared-graphs.md) now compares peer and native
+The [prepared graph selector](prepared-runtime.md#graphs-and-ordering) now compares peer and native
 NCCL graph execution. Transparent external capture and broader network graph
 execution remain separate work.

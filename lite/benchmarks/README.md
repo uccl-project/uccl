@@ -1,7 +1,7 @@
 # Benchmarks and retained figure inputs
 
 This directory contains buildable benchmark/probe sources and the compact
-measurement inputs used by the current README or regression checks. Raw-run
+measurement inputs used by the [benchmark report](results.md) or regression checks. Raw-run
 archives, duplicate source trees, obsolete benchmark copies and superseded
 figures are in the [immutable experiment archive](../docs/archived-experiments.md).
 
@@ -29,7 +29,7 @@ commands. The host-memory triad source is now `probes/host_memory_triad.cc`;
 Only inputs consumed by current figure renderers, required test fixtures, and
 compact associated provenance/method notes are retained. Checksums in original
 metadata can name archived files; the complete records are at the pinned
-revision. The manifest below records the retained files themselves.
+revision. The [checksum manifest](retained-inputs.json) records the retained files themselves.
 
 | Dataset | Retained files |
 | --- | ---: |
@@ -64,7 +64,7 @@ The six model-fusion sample CSVs remain because their checked per-run medians
 are the direct inputs to the published bars. Large raw JSON/log/trace archives
 and packaged binaries are excluded.
 
-## Regenerate the current README figures
+## Regenerate the benchmark figures
 
 Run from `lite/`, with Matplotlib and NumPy installed. These are CPU-only
 renderers using historical inputs; they do not run new GPU benchmarks.
