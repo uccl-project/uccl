@@ -6,9 +6,9 @@ The experimental adapter explicitly selects either UCCL Lite's existing prepared
 peer executor or default NCCL; no collective kernel or automatic routing policy
 is changed.
 
-![Whole HTTP batch latency](../../docs/assets/serving-large-message-e2e-pro6000.svg)
+![Whole HTTP batch latency](https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/serving-large-message-e2e-pro6000.svg)
 
-![Full training-step latency](../../docs/assets/training-large-message-e2e-pro6000.svg)
+![Full training-step latency](https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/training-large-message-e2e-pro6000.svg)
 
 The final paired comparison gives **28.7–31.3% lower whole HTTP-batch latency**
 (**1.40–1.46× throughput**) and **13.4–21.3% lower full fine-tuning-step latency**
@@ -31,7 +31,7 @@ Independent job medians for the largest serving case are **484.725/484.740 ms**
 **88.756/86.655 ms** and **68.989/69.081 ms**, respectively. The serving peer
 jobs vary by about 3.3%, substantially less than the measured benefit; both
 independent peer jobs beat both NCCL controls. These ranges are not confidence
-intervals. [summary.json](data/pro6000_20261115/summary.json) retains every case
+intervals. [summary.json](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/integration/peer_e2e/data/pro6000_20261115/summary.json) retains every case
 and both job medians, with no per-case best-run selection.
 
 
@@ -243,7 +243,7 @@ flock -n "$HOME/dev/uccl-eat-pro6000/eval.lock" \
 ```
 
 Use `--backend peer` and a fresh output filename for the peer diagnostic.
-Rebuild the summary and figures without CUDA or Torch:
+To redraw the published figures, use the [figure archive](../../benchmarks/README.md#regenerate-the-benchmark-figures). To recompute their summary from the raw trials, run the following from `lite/` in the [original experiment checkout](https://github.com/zhongjiechen/uccl-zhongjie-dev/tree/cea1faf6473fc76b5bd192db025f5291169d3b58/lite):
 
 ```bash
 uccl_data=integration/peer_e2e/data/pro6000_20261115

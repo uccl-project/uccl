@@ -1,7 +1,6 @@
 # Benchmarks and retained figure inputs
 
-This directory contains buildable benchmark/probe sources and the compact
-measurement inputs used by the [benchmark report](results.md) or regression checks. Raw-run
+This directory contains benchmark and probe sources plus the fixtures used by offline checks. The [benchmark report](results.md) shows the archived measurements. Raw-run
 archives, duplicate source trees, obsolete benchmark copies and superseded
 figures are in the [immutable experiment archive](../docs/archived-experiments.md).
 
@@ -26,7 +25,7 @@ commands. The host-memory triad source is now `probes/host_memory_triad.cc`;
 
 ## Run a fresh PRO 6000 experiment
 
-Figure regeneration below needs only the retained data. To take **new** measurements
+The figure archive below can be rendered without GPUs. To take **new** measurements
 on an eight-GPU PRO 6000 testbed, supply the existing dependency environment
 and an unused output directory under `build/`. Run from `lite/`, for example:
 
@@ -42,7 +41,7 @@ is the AllReduce experiment root containing the original dependency layout
 `run_pro6000_allreduce.py` or `profile_pro6000_allreduce.py` directly. AG/RS
 needs its benchmark and reference binaries built first (`make pro6000-ag-rs
 pro6000-ag-rs-reference` with the matching toolchain). See the
-[measurement protocol](data/pro6000_ag_rs_cpp_20261116/README.md) for what
+[measurement protocol](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/pro6000_ag_rs_cpp_20261116/README.md) for what
 the checks cover.
 
 The runners take a nonblocking file lock before measuring. They default to
@@ -53,64 +52,31 @@ accept `--lock`. To replay the old binaries and exact source hashes, use the
 
 ## Retained datasets
 
-Only inputs consumed by current figure renderers, required test fixtures, and
-compact associated provenance/method notes are retained. Checksums in original
-metadata can name archived files; the complete records are at the pinned
-revision. The [checksum manifest](retained-inputs.json) records the retained files themselves.
-
-| Dataset | Retained files |
-| --- | ---: |
-| [benchmarks/data](../benchmarks/data) | 1 |
-| [benchmarks/data/ag_combined_latest_2x4l4_20261117](../benchmarks/data/ag_combined_latest_2x4l4_20261117/README.md) | 4 |
-| [benchmarks/data/ag_latency_2x4l4_20261116](../benchmarks/data/ag_latency_2x4l4_20261116) | 1 |
-| [benchmarks/data/ar_small_fix_2x4l4_20261115](../benchmarks/data/ar_small_fix_2x4l4_20261115/README.md) | 2 |
-| [benchmarks/data/fusion_8l4_models_20261111](../benchmarks/data/fusion_8l4_models_20261111/README.md) | 3 |
-| [benchmarks/data/fusion_8l4_models_ag_rs_20261111](../benchmarks/data/fusion_8l4_models_ag_rs_20261111/README.md) | 3 |
-| [benchmarks/data/fusion_rs_8l4_optimized_20261111](../benchmarks/data/fusion_rs_8l4_optimized_20261111/README.md) | 3 |
-| [benchmarks/data/nccl_ascending_pro6000_20261115](../benchmarks/data/nccl_ascending_pro6000_20261115/README.md) | 3 |
-| [benchmarks/data/nccl_local8_strict_20261119](../benchmarks/data/nccl_local8_strict_20261119/README.md) | 6 |
-| [benchmarks/data/nccl_local_strict_4l4_20261119](../benchmarks/data/nccl_local_strict_4l4_20261119) | 2 |
-| [benchmarks/data/nccl_tuned_2x4l4_20261116](../benchmarks/data/nccl_tuned_2x4l4_20261116/README.md) | 3 |
-| [benchmarks/data/nccl_tuned_4l4_20261115](../benchmarks/data/nccl_tuned_4l4_20261115/README.md) | 2 |
-| [benchmarks/data/nccl_tuned_pro6000_20261115](../benchmarks/data/nccl_tuned_pro6000_20261115/README.md) | 3 |
-| [benchmarks/data/nccl_tuned_testbeds12_20261115](../benchmarks/data/nccl_tuned_testbeds12_20261115/README.md) | 3 |
-| [benchmarks/data/overview_8l4_20261114](../benchmarks/data/overview_8l4_20261114/README.md) | 5 |
-| [benchmarks/data/pro6000_ag_rs_cpp_20261116](../benchmarks/data/pro6000_ag_rs_cpp_20261116/README.md) | 3 |
-| [benchmarks/data/pro6000_allreduce_ce_ring_cpp_20261116](../benchmarks/data/pro6000_allreduce_ce_ring_cpp_20261116/README.md) | 3 |
-| [benchmarks/data/pro6000_b0ac7b4a_validation](../benchmarks/data/pro6000_b0ac7b4a_validation/README.md) | 4 |
-| [benchmarks/data/pro6000_nccl_baselines_cpp_20261116](../benchmarks/data/pro6000_nccl_baselines_cpp_20261116/README.md) | 8 |
-| [benchmarks/data/refresh_20261110](../benchmarks/data/refresh_20261110/README.md) | 3 |
-| [benchmarks/data/rs_direct_medium_2x4l4_20261115](../benchmarks/data/rs_direct_medium_2x4l4_20261115/README.md) | 2 |
-| [benchmarks/data/small_medium_4l4_20261113](../benchmarks/data/small_medium_4l4_20261113/README.md) | 5 |
-| [benchmarks/data/uccl_reference_gap_20261118](../benchmarks/data/uccl_reference_gap_20261118/README.md) | 7 |
-| [integration/l4_e2e/data/l4_20261116](../integration/l4_e2e/data/l4_20261116/README.md) | 5 |
-| [integration/nccl_lite/data/e2e_large_messages_8l4_20261115](../integration/nccl_lite/data/e2e_large_messages_8l4_20261115) | 3 |
-| [integration/peer_e2e/data/pro6000_20261115](../integration/peer_e2e/data/pro6000_20261115) | 3 |
-
-The six model-fusion sample CSVs remain because their checked per-run medians
-are the direct inputs to the published bars. Large raw JSON/log/trace archives
-and packaged binaries are excluded.
+Seven inputs stay in Git so tests work without downloading benchmark history:
+the CPU-router CSV, two frozen PRO 6000 policies, a four-L4 source identity and
+three two-node reference curves. The [manifest](retained-inputs.json) identifies
+each consumer and records both the fixture hashes and the archive SHA-256.
 
 ## Regenerate the benchmark figures
 
-Run from `lite/`, with Matplotlib and NumPy installed. These are CPU-only
-renderers using historical inputs; they do not run new GPU benchmarks.
+Download the [v1 evidence bundle](https://github.com/zhongjiechen/uccl-zhongjie-dev/releases/tag/lite-benchmarks-v1) to reproduce the historical
+results. It includes all 90 original measurement/provenance files, the 34
+published SVGs, the renderer sources, pinned Python dependencies and per-file
+checksums. From `lite/` on Linux, using Python 3.11:
 
-```bash
-python3 -B scripts/plot_4l4_collectives.py
-python3 -B scripts/plot_nccl_dropin.py
-python3 -B scripts/plot_nccl_local8.py
-python3 -B benchmarks/data/pro6000_b0ac7b4a_validation/plot.py
-python3 -B scripts/plot_pro6000_nccl_baselines.py --summary benchmarks/data/pro6000_nccl_baselines_cpp_20261116
-python3 -B scripts/plot_refresh_fusion.py
-python3 -B scripts/plot_router_fusion_8l4_models.py
-python3 -B scripts/plot_router_fusion_8l4_models_ag_rs.py --op ag-gemm
-python3 -B scripts/plot_router_fusion_8l4_models_ag_rs.py --op gemm-rs --data-dir benchmarks/data/fusion_rs_8l4_optimized_20261111 --tag optimized
-python3 -B integration/l4_e2e/plot.py --summary integration/l4_e2e/data/l4_20261116/summary_4l4.json --out docs/assets
-python3 -B integration/l4_e2e/plot.py --summary integration/l4_e2e/data/l4_20261116/summary_2x4l4.json --out docs/assets
-python3 -B integration/peer_e2e/plot.py --summary integration/peer_e2e/data/pro6000_20261115/summary.json
-python3 -B integration/nccl_lite/plot_e2e_comparison.py --summary integration/nccl_lite/data/e2e_large_messages_8l4_20261115/summary.json
+```sh
+mkdir -p build
+(cd build && curl -fsSLO https://github.com/zhongjiechen/uccl-zhongjie-dev/releases/download/lite-benchmarks-v1/uccl-lite-benchmarks-v1.tar.gz &&
+  echo "643aa5a2bc933099bdae90df8f464b3455d0c28fb977dc8734d0045af45e081f  uccl-lite-benchmarks-v1.tar.gz" | sha256sum --check - &&
+  tar -xzf uccl-lite-benchmarks-v1.tar.gz)
+python3 -m venv build/figure-env
+build/figure-env/bin/python -m pip install -r build/uccl-lite-benchmarks-v1/requirements.txt
+make benchmark-figures PYTHON="$PWD/build/figure-env/bin/python"
 ```
 
-The logo is a static asset. Other historical renderers require their inputs
-from the archive and are not part of this figure set.
+The Make target verifies the extracted files and runs the 13 original plotting
+commands in a new directory under `build/`. Its final line gives the SVG output
+path. Use `make nccl-dropin-figures` or `make nccl-local8-figures` with the same
+`PYTHON` for just the NCCL plots and previews. Set `BENCHMARK_SNAPSHOT` to use
+a bundle extracted elsewhere. The archive's `reproduce.sh` also works without a
+source checkout. No GPU measurements are rerun.

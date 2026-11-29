@@ -2,7 +2,7 @@
 
 ## November 13 full-range follow-up
 
-The [new full-size study](../benchmarks/data/small_medium_4l4_20261113/README.md)
+The [new full-size study](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/small_medium_4l4_20261113/README.md)
 adds eager fused host AllGather (`mini-host`) for the medium range and a phased
 LL ReduceScatter hierarchy for 16–32 KiB. At 1 / 4 MiB AG takes 66.43 / 188.79 µs;
 at 32 KiB RS takes 19.47 µs. Complete curves now include 16 B–1 GiB, with every

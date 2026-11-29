@@ -11,10 +11,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from figure_style import ROOT, clean_axis, configure, figure_metric_direction, save
+from figure_style import clean_axis, configure, figure_metric_direction, save
 
 
-DATA = ROOT / "benchmarks/data/fusion_8l4_models_ag_rs_20261111"
 MODELS = (
     ("Qwen3.5-9B", 4096, 1536),
     ("Qwen3.5-27B", 5120, 2176),
@@ -121,7 +120,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--op", choices=tuple(PHASES))
     parser.add_argument("--preview", action="store_true")
-    parser.add_argument("--data-dir", type=Path, default=DATA)
+    parser.add_argument("--data-dir", type=Path, required=True, help="Directory containing the two measured sample CSVs")
     parser.add_argument("--tag", default="")
     args = parser.parse_args()
     configure(black_axes=True)

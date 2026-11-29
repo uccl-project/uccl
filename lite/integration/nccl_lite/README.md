@@ -27,7 +27,7 @@ For the **strict two-host NCCL `.so` replacement**, use [MSCCLPP.md](MSCCLPP.md)
 It reuses MSCCL++ runtime components with UCCL Lite collectives, forbids native
 NCCL fallback, and has passed the recorded FP32 AG/AR/RS 1-KiB–1-GiB qualification
 on two four-L4 hosts. `make nccl-mscclpp-strict` selects the qualified policy.
-See the [full evidence and scope](../../benchmarks/data/uccl_reference_gap_20261118/reference_protocol/qualified_release/README.md).
+See the [full evidence and scope](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/uccl_reference_gap_20261118/reference_protocol/qualified_release/README.md).
 
 The separate historical [stock-FSDP drop-in](DROPIN.md) loads
 `build/libuccl_lite_nccl.so` and retains NCCL for unvalidated cases. It is not
@@ -44,8 +44,8 @@ library. It is not a complete NCCL ABI implementation.
 <table>
   <tr><th>Serving</th><th>Training</th></tr>
   <tr>
-    <td width="50%" valign="top"><img src="../../docs/assets/sglang-large-prefill-e2e-8l4.svg" alt="GLM-4.5-Air-FP8 serving latency and latency reduction versus NCCL on eight L4 GPUs" width="100%"></td>
-    <td width="50%" valign="top"><img src="../../docs/assets/training-large-message-e2e-8l4.svg" alt="DDP and experimental adapted FSDP training-step latency and latency reduction versus NCCL on eight L4 GPUs" width="100%"></td>
+    <td width="50%" valign="top"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/sglang-large-prefill-e2e-8l4.svg" alt="GLM-4.5-Air-FP8 serving latency and latency reduction versus NCCL on eight L4 GPUs" width="100%"></td>
+    <td width="50%" valign="top"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/training-large-message-e2e-8l4.svg" alt="DDP and experimental adapted FSDP training-step latency and latency reduction versus NCCL on eight L4 GPUs" width="100%"></td>
   </tr>
 </table>
 

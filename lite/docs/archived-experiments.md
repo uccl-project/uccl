@@ -1,7 +1,7 @@
 # Archived experiments and measurement provenance
 
-The working tree keeps current runtime documentation, buildable benchmark
-harnesses, [benchmark figures](../benchmarks/results.md) and their required measurement inputs. Raw run logs,
+The working tree keeps the benchmark harnesses and seven offline test fixtures.
+The [v1 evidence bundle](https://github.com/zhongjiechen/uccl-zhongjie-dev/releases/tag/lite-benchmarks-v1) supplies the [published figures](../benchmarks/results.md), their inputs and the renderers as one download. Raw run logs,
 trace dumps, old figure variants, frozen source copies, packaged wheels and
 superseded progress reports were removed from the source distribution.
 

@@ -28,7 +28,7 @@ the harness's recorded UCCL Lite dispatch path; RS and AR use the ready-ring
 fusion path. The baselines are respectively NCCL AllGather + cuBLAS,
 cuBLAS + NCCL ReduceScatter, and cuBLAS + NCCL AllReduce.
 
-![Fresh complete-operation latency bars for every dense shape](assets/dense-fusion-4l4-refresh.svg)
+![Fresh complete-operation latency bars for every dense shape](https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/dense-fusion-4l4-refresh.svg)
 
 At the large reference shape, AG+GEMM is 15.631 versus 22.850 ms, GEMM+RS
 18.423 versus 22.746 ms, and GEMM+AR 19.964 versus 24.515 ms (UCCL Lite
@@ -37,7 +37,7 @@ versus baseline). Small shapes are retained: at Llama 8B M=128, GEMM+RS is
 selected path is faster at 19 of 24 measured dense operation/shape pairs;
 the five losses remain in the full sweep. These counts are descriptive, not
 significance tests. The
-[per-shape summary](../benchmarks/data/refresh_20261110/fusion_dense_summary.csv),
+[per-shape summary](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/refresh_20261110/fusion_dense_summary.csv),
 [all variant samples](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/benchmarks/data/refresh_20261110/fusion_dense_samples.csv),
 and [24 complete run logs](https://github.com/zhongjiechen/uccl-zhongjie-dev/tree/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/benchmarks/data/refresh_20261110/fusion_dense_l40)
 record the other paths and negative results.
@@ -54,10 +54,10 @@ rank, fusion takes 2.459 versus 1.370 ms; at 32,768 it takes 84.861 versus
 Fusion wins at five of thirteen token counts, beginning at 2,048 tokens per
 rank; all smaller measured batches lose to the complete-layer baseline.
 
-![Fresh complete-layer latency bars for every measured MoE token count](assets/moe-fusion-4l4-refresh.svg)
+![Fresh complete-layer latency bars for every measured MoE token count](https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/moe-fusion-4l4-refresh.svg)
 
 The [round samples](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/benchmarks/data/refresh_20261110/fusion_moe_samples.csv),
-[full summary](../benchmarks/data/refresh_20261110/fusion_moe_summary.csv), and
+[full summary](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/refresh_20261110/fusion_moe_summary.csv), and
 [complete log](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/benchmarks/data/refresh_20261110/fusion_moe_l40.log) retain
 all small-batch regressions and the unfused UCCL Lite control. The older
 tables below remain historical measurements and are not substituted for this

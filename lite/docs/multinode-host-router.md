@@ -19,7 +19,7 @@ and use 2D copies into rank-ordered output. H2D volume is 7N/8; shared-reader AC
 protect reuse. `--download packed-dma --local-input self --local-exchange shared
 --early-consume 1 --progress ready -k 262144` selects that path explicitly.
 
-[Fresh latest-branch validation and README figure provenance](../benchmarks/data/ag_combined_latest_2x4l4_20261117/README.md)
+[Fresh latest-branch validation and README figure provenance](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/ag_combined_latest_2x4l4_20261117/README.md)
 record the port onto `f9665eae`, matching two-host tests, baseline controls,
 transition/fallback checks and exact source hashes. This is an explicit eager
 experiment, not automatic production backend admission or a performance claim

@@ -4,7 +4,7 @@
 
 The [benchmark report](../benchmarks/results.md#multi-node-collectives) compares the qualified
 drop-in UCCL Lite against the recorded NCCL controls. Its UCCL curves use
-out-of-place `candidate_us` from the [aligned per-call measurements](../benchmarks/data/uccl_reference_gap_20261118/reference_protocol/qualified_release/paired_comparison.csv),
+out-of-place `candidate_us` from the [aligned per-call measurements](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/uccl_reference_gap_20261118/reference_protocol/qualified_release/paired_comparison.csv),
 not nccl-tests batch timing: FP32, eight ranks with one L4 each, median of three
 maximum-rank per-call means, full GPU completion and send retirement.
 AG uses 20 warmups/30 calls, AR 20/10, and RS 10/10. One fixed library supplies
@@ -34,7 +34,7 @@ D2H aggregation, shared host packets, ready-driven progress, and host RDMA over
 
 ## Fresh NCCL SM/CE references
 
-The [November 16 NCCL-only study](../benchmarks/data/nccl_tuned_2x4l4_20261116/README.md)
+The [November 16 NCCL-only study](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/nccl_tuned_2x4l4_20261116/README.md)
 adds independently validated **NCCL SM (tuned)** and **NCCL CE (tuned)** to
 AR/AG/RS. Four SM and three CE candidates per collective are searched; one fixed
 configuration per curve is frozen before three fresh
@@ -70,7 +70,7 @@ Historical full-range figures below remain tied to their original sources.
 
 [Archived figure: Current two-node FP32 AllReduce: 1 KiB–1 MiB latency and 1 MiB–1 GiB bus throughput](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/docs/assets/collectives-2x4l4-allreduce-nccl-tuned.svg)
 
-The UCCL Lite curve in both panels uses the [small-message fix measurements](../benchmarks/data/ar_small_fix_2x4l4_20261115/README.md).
+The UCCL Lite curve in both panels uses the [small-message fix measurements](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/ar_small_fix_2x4l4_20261115/README.md).
 The explicit path uses single-CTA GPU AllReduce through 256 KiB and GPU
 ReduceScatter + host-packet AllGather above it, avoiding the host handoff for
 small messages. Eight L4 GPUs across two nodes, FP32, eight MPI ranks,
@@ -96,14 +96,14 @@ means, not a best-variant-per-size selection.
 
 The **1 MiB–1 GiB throughput panel** retains the [November 15 host-router sweep](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/benchmarks/data/ag_host_router_2x4l4_20261115/README.md)
 and previously recorded tuned NCCL curves. These historical values do not
-validate the refreshed source. Regenerate the combined figure with
+validate the refreshed source. In the [original checkout](https://github.com/zhongjiechen/uccl-zhongjie-dev/tree/cea1faf6473fc76b5bd192db025f5291169d3b58/lite), regenerate the historical combined figure with
 `python3 benchmarks/data/ag_latency_2x4l4_20261116/plot.py`.
 
 ## Historical ReduceScatter: direct medium-message ring
 
 [Archived figure: Current two-node FP32 ReduceScatter latency and bus throughput](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/docs/assets/collectives-2x4l4-reducescatter-nccl-tuned.svg)
 
-The [full-range paired measurements](../benchmarks/data/rs_direct_medium_2x4l4_20261115/README.md)
+The [full-range paired measurements](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/rs_direct_medium_2x4l4_20261115/README.md)
 compare the candidate against the actual 96-CTA/512-thread/8-MiB-target tuned
 control. Standalone `--rs-auto 1` skips input packing at 8–16 MiB and uses one
 direct-ring piece. Other sizes and hybrid AllReduce's RS selection are preserved.
@@ -184,7 +184,7 @@ The November 10 `multinode_peer_20261110` archive used UCCL Lite
 from host timing. Its side-by-side latency and bandwidth values are retained
 as historical diagnostics, but their ratios are **not a matched timing
 comparison**. The refreshed comparison under
-[refresh_20261110](../benchmarks/data/refresh_20261110/README.md) uses
+[refresh_20261110](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/refresh_20261110/README.md) uses
 host enqueue+completion timing for both backends and checks every call.
 
 ## November 10 matched two-node refresh
@@ -221,7 +221,7 @@ highly variable delay; the targeted recheck and raw samples are retained.
 No stable 1-MiB gain is claimed from that point.
 
 [AR/AG/RS full summary](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/benchmarks/data/refresh_20261110/multinode_paired_summary.csv) ·
-[raw logs, per-call samples and topology](../benchmarks/data/refresh_20261110/README.md).
+[raw logs, per-call samples and topology](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/refresh_20261110/README.md).
 
 All network benchmarks use two nodes with four L4 GPUs each. Local ranks 0/1
 map to `mlx5_0` and ranks 2/3 to `mlx5_1`. Reported latency is the slowest of
