@@ -29,6 +29,16 @@ See [benchmark inputs and reproduction](../benchmarks/README.md),
 [validation](validation.md). New run outputs and binary artifacts belong in
 `build/`, outside source directories.
 
+## Historical benchmark scripts
+
+The old eight-L4 GPU/SHM plots, compact-transfer, packet AllGather, duplex,
+full-refresh and ReduceScatter recovery runs, and earlier four-L4 and multi-node
+comparison plots used inputs removed from the current source distribution.
+Their runners, summarizers and renderers are in the [archived scripts directory](https://github.com/zhongjiechen/uccl-zhongjie-dev/tree/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/scripts),
+next to the [matching datasets](https://github.com/zhongjiechen/uccl-zhongjie-dev/tree/cea1faf6473fc76b5bd192db025f5291169d3b58/lite/benchmarks/data).
+Use that checkout for commands quoted in the dated records. To regenerate the
+figures published here, use the [current renderer commands](../benchmarks/README.md#regenerate-the-benchmark-figures).
+
 ## Earlier runtime design notes
 
 The [local preparation guide](prepared-runtime.md) and

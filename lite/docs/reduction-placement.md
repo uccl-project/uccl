@@ -72,11 +72,8 @@ version-1 development summaries. The full development logs/raw samples remain
 in the local run directories listed in provenance. The source and binary hashes
 identify each stage; current figures never mix points from those earlier stages.
 
-```bash
-python3 scripts/plot_reduction_ablation.py --preview
-```
-
-This separate figure does not change or restore the removed README gallery.
+To redraw this historical figure, use the [archived renderer and its inputs](https://github.com/zhongjiechen/uccl-zhongjie-dev/tree/cea1faf6473fc76b5bd192db025f5291169d3b58/lite).
+The current [benchmark report](../benchmarks/results.md) uses different measurements.
 
 ## Three controlled configurations
 
@@ -141,7 +138,6 @@ Use the pinned NCCL build from the local comparison document, then:
 make -j2 cpu-router adaptive-collectives router-checks \
   BUILD=build/reduction-striped NCCL_HOME="$PWD/build/nccl-2.30.7/build"
 
-python3 scripts/plot_reduction_ablation.py --preview
 ```
 
 The archived data come from separate paired NCCL/candidate sweeps, not a

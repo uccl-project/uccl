@@ -17,7 +17,6 @@ import time
 
 SIZES = [1 << p for p in range(10, 31)]
 ROOT = Path(__file__).resolve().parents[1]
-EXPERIMENT = Path("/home/wxzheng/eat-pcieccl-vllm-pro6000-20261115-074910")
 CE = {
     "NCCL_P2P_USE_CUDA_MEMCPY": "1",
     "NCCL_P2P_LEVEL": "SYS",
@@ -300,7 +299,8 @@ def placement_audit(log, width):
 
 
 class Runner:
-    def __init__(self, output, placement):
+    def __init__(self, output, placement, experiment):
+        self.experiment = experiment
         self.out = output
         output.mkdir(parents=True, exist_ok=True)
         (output / "debug").mkdir(exist_ok=True)
@@ -309,7 +309,7 @@ class Runner:
             for k, v in os.environ.items()
             if not k.startswith(("NCCL_", "VLLM_", "UCCL_"))
         }
-        cuda = EXPERIMENT / "deps/cuda133-packages/nvidia/cu13"
+        cuda = self.experiment / "deps/cuda133-packages/nvidia/cu13"
         self.env.update(
             CUDA_VISIBLE_DEVICES="0,1,2,3,4,5,6,7",
             LD_LIBRARY_PATH=f"{cuda}/lib:{cuda}/lib64",
@@ -345,9 +345,9 @@ class Runner:
             "cpu_topology": subprocess.check_output(
                 ["lscpu", "-p=CPU,SOCKET,NODE"], text=True
             ),
-            "mscclpp_sha256": sha(EXPERIMENT / "deps/mscclpp/lib/libmscclpp.so"),
+            "mscclpp_sha256": sha(self.experiment / "deps/mscclpp/lib/libmscclpp.so"),
             "nccl_sha256": sha(
-                EXPERIMENT
+                self.experiment
                 / "env/.venv/lib/python3.12/site-packages/nvidia/nccl/lib/libnccl.so.2"
             ),
             "dtype": "FP32",
@@ -507,7 +507,7 @@ class Runner:
         (self.out / "measured_source" / "run_pro6000_allreduce.py").write_bytes(
             Path(__file__).read_bytes()
         )
-        headers = EXPERIMENT / "deps/mscclpp/include/mscclpp"
+        headers = self.experiment / "deps/mscclpp/include/mscclpp"
         dump(
             self.out / "dependency-headers.json",
             {str(p): sha(p) for p in headers.rglob("*.hpp")},
@@ -516,8 +516,8 @@ class Runner:
             (headers / "version.hpp").read_bytes()
         )
         libs = [
-            EXPERIMENT / "deps/mscclpp/lib/libmscclpp.so",
-            EXPERIMENT
+            self.experiment / "deps/mscclpp/lib/libmscclpp.so",
+            self.experiment
             / "env/.venv/lib/python3.12/site-packages/nvidia/nccl/lib/libnccl.so.2",
         ]
         dump(
@@ -531,7 +531,6 @@ class Runner:
 
 
 def main():
-    global EXPERIMENT
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
         "stage", choices=["probe", "calibrate", "freeze", "validate", "profile"]
@@ -546,12 +545,16 @@ def main():
     p.add_argument("--end", type=int)
     p.add_argument("--repeat", type=int, default=3)
     p.add_argument("--calibration", type=Path)
-    p.add_argument("--experiment", type=Path, default=EXPERIMENT)
+    p.add_argument("--experiment", type=Path, required=True, help="Root of the prepared PRO 6000 dependency environment")
+    p.add_argument(
+        "--lock", type=Path,
+        default=os.environ.get("UCCL_LITE_EVAL_LOCK", Path.home() / "uccl-eval.lock"),
+        help="Shared GPU benchmark lock (default: UCCL_LITE_EVAL_LOCK or ~/uccl-eval.lock)",
+    )
     a = p.parse_args()
-    EXPERIMENT = a.experiment.resolve()
-    with open("/home/wxzheng/uccl-eval.lock", "a") as lock:
+    with a.lock.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        r = Runner(a.output.resolve(), a.placement)
+        r = Runner(a.output.resolve(), a.placement, a.experiment.resolve())
         if a.stage in ("probe", "profile", "calibrate"):
             candidates = [
                 (b, n)

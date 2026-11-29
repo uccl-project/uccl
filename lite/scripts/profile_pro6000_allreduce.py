@@ -2,6 +2,7 @@
 """Capture diagnostic CUDA timelines; never use instrumented times for selection."""
 import argparse
 import fcntl
+import os
 from pathlib import Path
 import subprocess
 
@@ -11,15 +12,21 @@ from run_pro6000_allreduce import Runner, dump, sha
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--output", type=Path, required=True)
-    p.add_argument("--nsys", default="/usr/local/cuda-12.9/bin/nsys")
+    p.add_argument("--experiment", type=Path, required=True, help="Root of the prepared PRO 6000 dependency environment")
+    p.add_argument(
+        "--lock", type=Path,
+        default=os.environ.get("UCCL_LITE_EVAL_LOCK", Path.home() / "uccl-eval.lock"),
+        help="Shared GPU benchmark lock (default: UCCL_LITE_EVAL_LOCK or ~/uccl-eval.lock)",
+    )
+    p.add_argument("--nsys", default="nsys")
     p.add_argument("--backend", choices=("ours", "nccl"), default="ours")
     p.add_argument("--config", default="staged-ce-128")
     p.add_argument("--size", type=int, default=1 << 30)
     a = p.parse_args()
-    a.output.mkdir(parents=True, exist_ok=False)
-    with open("/home/wxzheng/uccl-eval.lock", "a") as lock:
+    with a.lock.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        r = Runner(a.output.resolve(), "local-four")
+        a.output.mkdir(parents=True, exist_ok=False)
+        r = Runner(a.output.resolve(), "local-four", a.experiment.resolve())
         temporary = a.output.resolve() / "tmp"
         temporary.mkdir()
         r.env["TMPDIR"] = str(temporary)

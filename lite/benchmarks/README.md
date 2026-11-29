@@ -24,6 +24,33 @@ See [build instructions](../docs/build.md) for dependencies and correctness
 commands. The host-memory triad source is now `probes/host_memory_triad.cc`;
 `make host-memory-bw-triad` retains its existing executable target.
 
+## Run a fresh PRO 6000 experiment
+
+Figure regeneration below needs only the retained data. To take **new** measurements
+on an eight-GPU PRO 6000 testbed, supply the existing dependency environment
+and an unused output directory under `build/`. Run from `lite/`, for example:
+
+```sh
+export UCCL_LITE_RUNTIME_ENV=/path/to/experiment/runtime_env.sh
+bash scripts/run_pro6000_large_experiment.sh build/pro6000-ar-new
+bash scripts/run_pro6000_ag_rs_experiment.sh build/pro6000-ag-rs-new
+```
+
+The wrappers also accept the environment file as the second argument. Its parent
+is the AllReduce experiment root containing the original dependency layout
+(`deps/` and `env/`); pass that directory as `--experiment` when calling
+`run_pro6000_allreduce.py` or `profile_pro6000_allreduce.py` directly. AG/RS
+needs its benchmark and reference binaries built first (`make pro6000-ag-rs
+pro6000-ag-rs-reference` with the matching toolchain). See the
+[measurement protocol](data/pro6000_ag_rs_cpp_20261116/README.md) for what
+the checks cover.
+
+The runners take a nonblocking file lock before measuring. They default to
+`~/uccl-eval.lock`; on a shared testbed, point **every** launcher at the same
+writable lock path via `UCCL_LITE_EVAL_LOCK`. Direct Python invocations also
+accept `--lock`. To replay the old binaries and exact source hashes, use the
+[archived checkout](../docs/archived-experiments.md).
+
 ## Retained datasets
 
 Only inputs consumed by current figure renderers, required test fixtures, and

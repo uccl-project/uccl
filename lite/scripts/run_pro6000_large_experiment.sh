@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
+uccl_lite_env=${2:-${UCCL_LITE_RUNTIME_ENV:?supply runtime_env.sh or set UCCL_LITE_RUNTIME_ENV}}
+uccl_lite_env=$(realpath -- "$uccl_lite_env")
 # Fresh calibration and five independent validation rounds. Probe/profile times
 # never select the final per-size policy. The Python runner owns the GPU lock.
 cd "$(dirname "$0")/.."
 uccl_lite_output=${1:-build/pro6000-large-run}
-uccl_lite_env=${2:-/home/wxzheng/eat-pcieccl-vllm-pro6000-20261115-074910/runtime_env.sh}
 if [[ -e "$uccl_lite_output" ]]; then
   echo "Refusing to overwrite $uccl_lite_output" >&2
   exit 2
