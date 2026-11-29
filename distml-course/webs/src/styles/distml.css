@@ -321,6 +321,9 @@
   color: var(--course-ink);
   overflow-wrap: break-word;
 }
+.course-prose :is(strong, b) {
+  font-weight: 700;
+}
 .course-prose :is(h2, h3, h4) {
   letter-spacing: -0.02em;
 }

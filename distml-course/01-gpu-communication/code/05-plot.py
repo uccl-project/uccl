@@ -5,7 +5,7 @@ Run: python 05-plot.py
 Requires PyMuPDF and network access. Outputs go to the part's images/ directory.
 
 Source: https://openai.com/index/mrc-supercomputer-networking/
-The original artwork is preserved; only the file format and resolution change.
+The diagrams are preserved; their headings move to the chapter captions.
 """
 
 from pathlib import Path
@@ -36,7 +36,11 @@ def main():
         with fitz.open(stream=svg, filetype="svg") as document:
             page = document[0]
             scale = WIDTH / page.rect.width
-            pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+            # Move the heading into the chapter caption; keep the diagram intact.
+            diagram = fitz.Rect(0, 50, page.rect.width, page.rect.height)
+            pixmap = page.get_pixmap(
+                matrix=fitz.Matrix(scale, scale), clip=diagram, alpha=False
+            )
             pixmap.save(output / filename)
             print(f"{filename}: {pixmap.width} x {pixmap.height}")
 

@@ -273,20 +273,29 @@ def nvl72():
 
 
 def fat_tree():
-    fig, ax = canvas(5.8)
-    spine = [3.1, 8.0, 12.9]
+    """A 1:1 fabric: two 400 Gb/s downlinks and uplinks per leaf."""
+    fig, ax = canvas(6.4)
+    spine = [4.2, 11.8]
     leaf = [1.8, 5.9, 10.1, 14.2]
-    for x in leaf:
-        for s in spine:
-            line(ax, [(x, 3.0), (s, 4.65)], LINK, width=1.5)
-    for i, x in enumerate(spine):
-        box(ax, x, 5.05, 2.4, 0.8, f"Spine {i}", size=18)
     for i, x in enumerate(leaf):
-        box(ax, x, 2.6, 2.7, 0.8, f"Leaf {i}", size=18)
+        for j, s in enumerate(spine):
+            line(
+                ax,
+                [(x + (j - 0.5) * 0.7, 3.15), (s + (i - 1.5) * 0.35, 4.75)],
+                LINK,
+                width=1.5,
+            )
+    # Four 400 Gb/s links cross this cut, separating four NICs on each side.
+    line(ax, [(8, 0.65), (8, 5.6)], INK, width=1.2, style="--", zorder=2)
+    for i, x in enumerate(spine):
+        box(ax, x, 5.15, 2.4, 0.8, f"Spine {i}", size=18)
+    for i, x in enumerate(leaf):
+        box(ax, x, 2.75, 2.7, 0.8, f"Leaf {i}", size=18)
         for dx in [-0.65, 0.65]:
-            line(ax, [(x + dx, 2.2), (x + dx, 1.25)], LINK)
-            box(ax, x + dx, 0.95, 1.05, 0.6, "NIC", ORANGE, size=16)
-    text(ax, 8, 0.25, "GPU servers below the leaves", size=18)
+            line(ax, [(x + dx, 2.35), (x + dx, 1.4)], LINK)
+            box(ax, x + dx, 1.1, 1.05, 0.6, "NIC", ORANGE, size=16)
+    text(ax, 8, 6.05, "All links: 400 Gb/s per direction", size=17)
+    text(ax, 8, 0.25, "Bisection: 1.6 Tb/s per direction", size=17)
     save(fig, "fat-tree")
 
 
@@ -348,7 +357,11 @@ def fetch_originals():
     with fitz.open(stream=svg, filetype="svg") as document:
         page = document[0]
         scale = 3840 / page.rect.width
-        page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False).save(
+        # Move the heading into the chapter caption; keep the diagram intact.
+        diagram = fitz.Rect(0, 50, page.rect.width, page.rect.height)
+        page.get_pixmap(
+            matrix=fitz.Matrix(scale, scale), clip=diagram, alpha=False
+        ).save(
             OUT / "04-mrc-multiplane.png"
         )
 
