@@ -9,7 +9,43 @@ on:
       - main
 
 jobs:
+  changes:
+    name: Determine formatting scope
+    runs-on: ubuntu-24.04
+    outputs:
+      run-formatters: ${{ steps.scope.outputs.run-formatters }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check for changes outside the course
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # Unknown comparisons keep the existing formatting checks enabled.
+          base="$BASE_SHA"
+          if [ "$EVENT" = pull_request ]; then
+            base=$(git merge-base "$BASE_SHA" "$HEAD_SHA") || base=""
+          fi
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "run-formatters=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet "$base" "$HEAD_SHA" -- . \
+            ':(exclude)distml-course/**' \
+            ':(exclude).github/workflows/distml-course.yml'; then
+            echo "run-formatters=false" >> "$GITHUB_OUTPUT"
+            echo "Course-only changes: UCCL code formatting checks are skipped." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "run-formatters=true" >> "$GITHUB_OUTPUT"
+          fi
+
   clang-format-check:
+    needs: changes
+    # Keep these required check names, even when course-only jobs are skipped.
+    if: always() && (needs.changes.result != 'success' || needs.changes.outputs.run-formatters == 'true')
     runs-on: ubuntu-24.04
     steps:
     - name: Checkout code
@@ -24,6 +60,9 @@ jobs:
       run: pre-commit run clang-format --all-files --show-diff-on-failure
 
   python-format-check:
+    needs: changes
+    # Keep these required check names, even when course-only jobs are skipped.
+    if: always() && (needs.changes.result != 'success' || needs.changes.outputs.run-formatters == 'true')
     runs-on: ubuntu-24.04
     steps:
     - name: Checkout code

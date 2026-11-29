@@ -1,0 +1,138 @@
+---
+import type { MarkdownHeading } from "astro";
+import type { CollectionEntry } from "astro:content";
+import CourseHead from "@components/CourseHead.astro";
+import CourseByline from "@components/CourseByline.astro";
+import CourseContents from "@components/CourseContents.astro";
+import CoursePageContents from "@components/CoursePageContents.astro";
+import {
+  COURSE_DESCRIPTION,
+  COURSE_PARTS,
+  COURSE_TITLE,
+} from "../data/distml";
+import { getCourseChapters, type CourseChapter } from "@utils/distml";
+import "../styles/distml.css";
+
+interface Props {
+  chapter?: CourseChapter;
+  overview?: Extract<CollectionEntry<"distml">["data"], { type: "overview" }>;
+  sections?: Pick<MarkdownHeading, "slug" | "text">[];
+}
+
+const { chapter, overview, sections = [] } = Astro.props;
+const chapters = await getCourseChapters();
+const index = chapters.findIndex((entry) => entry.id === chapter?.id);
+const previous = index > 0 ? chapters[index - 1] : undefined;
+const next = chapter ? chapters[index + 1] : undefined;
+const part = COURSE_PARTS.find((entry) => entry.number === chapter?.data.part);
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <CourseHead
+      title={chapter
+        ? `${chapter.data.title} | ${COURSE_TITLE}`
+        : `${overview?.title ?? COURSE_TITLE} | UCCL`}
+      description={chapter?.data.description ?? overview?.description ?? COURSE_DESCRIPTION}
+      image="/distml/logos/uccl_logo_full.png"
+    />
+  </head>
+  <body class="distml-course">
+    <a class="course-skip-link" href="#course-main">Skip to content</a>
+    <header class="course-header" data-pagefind-ignore>
+      <div class="course-brand">
+        <a href="https://github.com/uccl-project/uccl" aria-label="UCCL GitHub repository">
+          <img src="/distml/logos/uccl_logo_side.png" width="1666" height="1270" alt="UCCL" class="course-brand-logo" />
+        </a>
+        <a href="/distml/">DistML Course</a>
+      </div>
+      <nav aria-label="Site navigation">
+        <a href="https://github.com/uccl-project/uccl" title="Star UCCL on GitHub"><span aria-hidden="true">☆</span> Course Repository</a>
+        <a href="/distml/search/">Search</a>
+      </nav>
+    </header>
+
+    <div class:list={["course-shell", { "has-page-contents": sections.length > 0 }]}>
+      <aside class="course-sidebar" data-pagefind-ignore>
+        <p class="course-sidebar-label">Table of Contents</p>
+        <CourseContents chapters={chapters} currentSlug={chapter?.id} />
+      </aside>
+
+      <div class="course-reading-pane">
+        <details class="course-mobile-contents" data-pagefind-ignore>
+          <summary>Course contents</summary>
+          <CourseContents chapters={chapters} currentSlug={chapter?.id} />
+        </details>
+
+        {sections.length > 0 && <CoursePageContents sections={sections} compact />}
+
+        <main id="course-main" tabindex="-1">
+          <article>
+            {
+              chapter && part && (
+                <header class="course-chapter-header">
+                  <p class="course-chapter-meta">
+                    <a href={`/distml/#${part.id}`}>Part {part.number} · {part.title}</a>
+                    {" · "}Chapter {chapter.number}
+                  </p>
+                  <h1>{chapter.data.title}</h1>
+                  <CourseByline author={chapter.data.author} completed={chapter.data.completed} />
+                  <p class="course-lead">{chapter.data.description}</p>
+                </header>
+              )
+            }
+            <div class:list={[chapter && "course-prose prose"]}>
+              <slot />
+            </div>
+          </article>
+
+          {
+            chapter && (
+              <nav
+                class="course-pagination"
+                aria-label="Chapter navigation"
+                data-pagefind-ignore
+              >
+                <a
+                  href={previous?.href ?? "/distml/"}
+                  rel={previous ? "prev" : undefined}
+                >
+                  <span>← Previous</span>
+                  <strong>{previous?.data.title ?? "Course overview"}</strong>
+                </a>
+                {next ? (
+                  <a href={next.href} rel="next" class="course-next">
+                    <span>Next →</span>
+                    <strong>{next.data.title}</strong>
+                  </a>
+                ) : (
+                  <a href="/distml/" class="course-next">
+                    <span>Back to contents →</span>
+                    <strong>{COURSE_TITLE}</strong>
+                  </a>
+                )}
+              </nav>
+            )
+          }
+        </main>
+      </div>
+      {sections.length > 0 && <CoursePageContents sections={sections} />}
+    </div>
+    <script>
+      // Keep the current chapter visible even near the end of a long directory.
+      const sidebar = document.querySelector<HTMLElement>(".course-sidebar .course-nav");
+      const current = sidebar?.querySelector<HTMLElement>(
+        '[aria-current="page"]',
+      );
+      if (sidebar && current && sidebar.clientHeight > 0) {
+        const sidebarBounds = sidebar.getBoundingClientRect();
+        const currentBounds = current.getBoundingClientRect();
+        if (currentBounds.bottom > sidebarBounds.bottom) {
+          sidebar.scrollTop +=
+            currentBounds.top - sidebarBounds.top - sidebar.clientHeight / 2;
+        }
+      }
+    </script>
+  </body>
+</html>
