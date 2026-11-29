@@ -247,6 +247,17 @@ a course build. You can also run the workflow manually. It only requests
 deployment after a successful build on `main`; PRs cannot use the deployment
 token.
 
+On pull requests, a second check named **Website integration** downloads that
+PR's course build and combines it with `uccl-project.github.io/main`, using the
+same assembly script as deployment. It builds the website, mounts the course
+at `/distml/`, combines sitemaps, and rebuilds global search. The check reports
+success or failure on the PR and saves the combined output as a
+`distml-website-preview` artifact for seven days; it does not publish a preview
+URL or change the live site. It uses only read access and needs no deployment
+secret, including for fork PRs. The website integration in
+[website PR #23](https://github.com/uccl-project/uccl-project.github.io/pull/23)
+must be merged into the website's `main` branch before this check can pass.
+
 The `notify-website` job sends `repository_dispatch` with event type
 `distml-updated` to `uccl-project/uccl-project.github.io`. That repository's
 deployment workflow always checks out the latest `main` from both repositories,

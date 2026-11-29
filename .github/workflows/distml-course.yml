@@ -46,9 +46,72 @@ jobs:
           path: distml-course/dist
           retention-days: 7
 
+  website-build:
+    name: Website integration
+    needs: build
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - name: Checkout website main
+        uses: actions/checkout@v4
+        with:
+          repository: uccl-project/uccl-project.github.io
+          ref: main
+          path: website
+          persist-credentials: false
+      - name: Check website integration is available
+        run: |
+          if [ ! -f scripts/assemble-distml.mjs ]; then
+            echo "::error::Website main is missing the DistML integration. Merge https://github.com/uccl-project/uccl-project.github.io/pull/23 first."
+            exit 1
+          fi
+      - name: Download this PR's course build
+        uses: actions/download-artifact@v4
+        with:
+          name: distml-course
+          path: distml-course/dist
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.11.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: website/pnpm-lock.yaml
+      - name: Build website
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Assemble course, search, and sitemaps
+        run: node scripts/assemble-distml.mjs ../distml-course/dist
+      - name: Save combined website preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: distml-website-preview
+          path: website/dist
+          if-no-files-found: error
+          retention-days: 7
+      - name: Summarize website check
+        env:
+          COURSE_SHA: ${{ github.sha }}
+        run: |
+          printf '%s\n' \
+            "Combined website build succeeded." \
+            "Course source (PR merge commit): $COURSE_SHA" \
+            "Website source (main): $(git rev-parse HEAD)" \
+            'The distml-website-preview artifact includes the website and /distml/ course, search indexes, and sitemaps.' \
+            'This check does not publish to GitHub Pages.' >> "$GITHUB_STEP_SUMMARY"
+
   notify-website:
     needs: build
-    if: github.repository == 'uccl-project/uccl' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: >-
+      github.repository == 'uccl-project/uccl' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
