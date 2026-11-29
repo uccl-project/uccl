@@ -11,6 +11,9 @@ order: 5
 
 Manging RDMA network fabric at scale is challenging, especially when handling network congestion and network device failure (both fail-stop and grey failure). 
 
+Single-path congestion control does not work now. 
+
+PFC is like a ghost and can unexpectedly tempor with your random job performance. 
 
 ## Traffic patterns and contention
 
