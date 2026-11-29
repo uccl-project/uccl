@@ -1,0 +1,19 @@
+---
+interface Props {
+  author: string;
+  completed?: string;
+}
+
+const { author, completed } = Astro.props;
+const formattedDate = completed
+  ? new Intl.DateTimeFormat("en-US", {
+      month: "short",
+      year: "numeric",
+      timeZone: "UTC",
+    }).format(new Date(`${completed}-01T00:00:00Z`))
+  : undefined;
+---
+
+<p class="course-byline">
+  By {author}{completed && <> · <time datetime={completed}>{formattedDate}</time></>}
+</p>

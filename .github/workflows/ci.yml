@@ -3,7 +3,13 @@ name: UCCL CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'distml-course/**'
+      - '.github/workflows/distml-course.yml'
   pull_request:
+    paths-ignore:
+      - 'distml-course/**'
+      - '.github/workflows/distml-course.yml'
   workflow_dispatch:
     inputs:
       targets:

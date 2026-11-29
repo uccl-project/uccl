@@ -1,0 +1,13 @@
+# Course sources override UCCL's benchmark-output ignores.
+!*.png
+!*.csv
+!*.json
+
+node_modules/
+.astro/
+# Production output is generated at the course root.
+dist/
+.DS_Store
+__pycache__/
+.env
+.env.*

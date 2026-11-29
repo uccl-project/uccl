@@ -1,0 +1,4 @@
+bytes_per_write,iterations,median_half_rtt_us,p99_half_rtt_us
+8,10000,2.48,3.06
+64,10000,2.51,3.12
+4096,10000,2.80,3.23
