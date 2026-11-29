@@ -361,9 +361,7 @@ def fetch_originals():
         diagram = fitz.Rect(0, 50, page.rect.width, page.rect.height)
         page.get_pixmap(
             matrix=fitz.Matrix(scale, scale), clip=diagram, alpha=False
-        ).save(
-            OUT / "04-mrc-multiplane.png"
-        )
+        ).save(OUT / "04-mrc-multiplane.png")
 
 
 def main():

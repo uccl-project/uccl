@@ -345,6 +345,11 @@ html {
 .course-prose .course-diagram {
   width: 100%;
 }
+@media (max-width: 600px) {
+  .course-prose .figure-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .course-prose figure {
   margin: 2em 0;
 }

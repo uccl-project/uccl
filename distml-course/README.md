@@ -83,6 +83,7 @@ control its heading, description, and byline. Its frontmatter is
 slug: overview
 title: "Distributed ML Systems"
 author: "Yang Zhou and the UCCL community"
+completed: "2026-11"
 description: ""
 type: overview
 ---
@@ -104,7 +105,7 @@ Use this frontmatter:
 ---
 title: "Data Parallelism"
 author: "Yang Zhou and the UCCL community"
-description: "Replicate training work and shard model state across GPUs."
+description: ""
 slug: ml-parallelism/data-parallelism
 part: 3
 order: 1
@@ -119,7 +120,9 @@ order: 1
 - `order`: a positive integer giving the chapter's position within its part.
   Each position within a part must be unique; gaps are allowed.
 - `author` sets the byline beneath the title. Edit the field in each chapter's
-  frontmatter or in `00-overview.md` to credit that page's authors.
+  frontmatter or in `00-overview/00-overview.md` to credit that page's authors.
+- `description` supplies the lead text below the byline. Keep it `""` for
+  unfinished chapters; describe their planned coverage in the chapter body.
 - `completed` optionally records the finish month as `"YYYY-MM"` for a chapter
   or overview, for example `completed: "2026-11"`. It displays `Nov 2026` after
   the author byline. Omit this field until the page is finished.
@@ -188,10 +191,28 @@ Images are served at their original resolution. Existing links to assets from
 the old layout remain available through `webs/src/data/legacy-assets.json`;
 new links should use the paths above. Only supported image, source, and data
 file types inside `images/` and `code/` are published. Chapter Markdown renders
-as pages. Run a chapter's `NN-plot.py` with Matplotlib installed to regenerate
-its measured plots from the adjacent CSVs. Write PNGs to `../images/` with the
-chapter's numeric prefix, as
-`01-gpu-communication/code/03-plot.py` does.
+as pages. Plot scripts write PNGs to the part's `images/` folder with the
+chapter's numeric prefix.
+
+The current figure scripts live in `01-gpu-communication/code/`:
+
+| Script | Outputs and dependencies |
+| --- | --- |
+| `01-plot.py` | NVLink bandwidth plot from `01-bandwidth.csv`; requires Matplotlib. |
+| `02-plot.py` | RDMA bandwidth plot from `02-bandwidth.csv`; requires Matplotlib. |
+| `03-plot.py` | Proxy diagram and three performance plots from `03-fifo.csv`, `03-network.csv`, and the host baseline in `02-bandwidth.csv`; requires Matplotlib. |
+| `04-plot.py` | Seven topology diagrams; requires Matplotlib. Add `--fetch-originals` to also regenerate the OpenAI multiplane PNG; this requires PyMuPDF and network access. |
+| `05-plot.py` | Two OpenAI congestion PNGs; requires PyMuPDF and network access. |
+
+The remaining CSVs supply chapter tables. Benchmark helpers such as
+`03-queues.cuh`, `03-prepare-network.py`, and `03-run-experiments.py` are needed
+to reproduce the measurements even though they are not linked directly from
+the chapter. Keep these dependencies alongside the benchmarks. Hardware setup
+and execution instructions live in the benchmark sources and runners.
+
+Put captions below images using `<figure>` and `<figcaption>`; the course CSS
+makes captions smaller and italic. Keep caption text unbolded. Prefer
+high-resolution PNGs with a white background, and cite reused figures.
 
 Link between chapters with their full site paths, such as
 `[NCCL](/distml/collective-communication/nccl/)`. Link a project, GPU model,
@@ -238,6 +259,29 @@ the generated Pagefind index, so validate it after a production build.
 The commands run the web package from `webs/`, use the root `pnpm-lock.yaml`,
 and write the production site to `dist/`. Chapter edits reload during development.
 Restart the dev server after adding or renaming asset files so its routes refresh.
+Also restart after changing `webs/src/content.config.ts` or adding a frontmatter
+field to its schema, so the content store reloads the new metadata. Stop the dev
+server before running the production preview, since both use port 4322.
+
+### Check code formatting
+
+With clang-format 14.0.6 and Black 26.5.1 installed, run the same checks from
+the UCCL repository root. On Apple Silicon, use Homebrew's `llvm@14` formatter
+(`$(brew --prefix llvm@14)/bin/clang-format`). These commands check tracked
+course sources without running UCCL's build or tests:
+
+```sh
+git ls-files -z -- 'distml-course/**/*.c' 'distml-course/**/*.cc' \
+  'distml-course/**/*.cpp' 'distml-course/**/*.cxx' \
+  'distml-course/**/*.h' 'distml-course/**/*.hpp' \
+  'distml-course/**/*.cu' 'distml-course/**/*.cuh' \
+  | xargs -0 clang-format --dry-run --Werror --style=file
+git ls-files -z -- 'distml-course/**/*.py' 'distml-course/**/*.pyi' \
+  | xargs -0 black --check --diff --target-version py312
+```
+
+To apply formatting, replace clang-format's `--dry-run --Werror` with `-i`,
+and omit Black's `--check --diff`. Add new source files to Git before checking.
 
 ## Publish
 
@@ -246,13 +290,17 @@ repository-root `.github/workflows/distml-course.yml` checks types, builds all
 pages, and uploads the static course artifact. Automatic builds run on pull
 requests and pushes to `main` when `distml-course/**` or
 `.github/workflows/distml-course.yml` changes. Other UCCL changes do not trigger
-a course build. Course-only changes also skip the UCCL code CI workflow and
-both code-formatting jobs. A lightweight formatting-scope job still runs so
+a course build. The same course workflow checks tracked C/C++/CUDA files with
+clang-format 14.0.6 and Python files with Black 26.5.1 (Python 3.12 target).
+These checks cover only `distml-course/`; the C/C++/CUDA check uses the root
+`.clang-format` style. All three checks must pass before deployment is requested.
+Course-only changes still skip the unrelated UCCL code CI workflow and its two
+code-formatting jobs. A lightweight formatting-scope job still runs so
 the required formatting checks can report a skipped result without blocking
 merges. PRs that also change UCCL code or its CI configuration still run the
 normal checks. You can also run the course workflow manually. It only requests
-deployment after a successful build on `main`; PRs cannot use the deployment
-token.
+deployment after the build and formatting checks pass on `main`; PRs cannot
+use the deployment token.
 
 On pull requests, a second check named **Website integration** downloads that
 PR's course build and combines it with `uccl-project.github.io/main`, using the
@@ -286,8 +334,10 @@ Use a fine-grained personal access token with:
 - Repository permissions: **Contents: Read and write** and required **Metadata: Read-only**.
 
 The token authorizes triggering the website workflow; reading the public course
-repository needs no cross-repository credential. The website retains its own
-existing `GH_PAT` publishing secret. Never put either token in source files.
+repository needs no cross-repository credential. The website deploys with
+GitHub's built-in Pages token and OpenID Connect identity; its Pages source must
+be set to **GitHub Actions**. No `GH_PAT` publishing secret is needed. Never put
+the dispatch token in source files.
 
 The initial `distml-course-website-dispatch` token expires on **November 28, 2027**
 (the organization's maximum 366-day lifetime). Before it expires, generate a
@@ -297,10 +347,8 @@ fails, fix the secret and rerun the failed job, or manually run the website's
 
 ### Initial rollout
 
-Either repository's change can land first. If the website integration lands
-first, it publishes the normal website while `distml-course/` is absent from
-`uccl/main`. When this course directory and its workflow reach `uccl/main`, a
-successful course build requests the first combined deployment. If the course
-lands first, its dispatches have no listener until the website workflow reaches
-`main`; merging that change then publishes the course. Local commits and draft
-PRs do not publish.
+Merge the website integration first, then rerun the course PR's **Website
+integration** check and merge the course after it passes. The website can publish
+normally while `distml-course/` is absent from `uccl/main`. Once the course and
+its workflow reach `uccl/main`, a successful course build requests the first
+combined deployment. Local commits and draft PRs do not publish.

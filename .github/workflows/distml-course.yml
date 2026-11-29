@@ -20,6 +20,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  course-clang-format:
+    name: Course C++/CUDA formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # Keep formatter versions aligned with the repository's pyproject.toml.
+      - run: python -m pip install clang-format==14.0.6
+      - name: Check course C, C++, and CUDA sources
+        run: |
+          git ls-files -z -- 'distml-course/**/*.c' 'distml-course/**/*.cc' \
+            'distml-course/**/*.cpp' 'distml-course/**/*.cxx' \
+            'distml-course/**/*.h' 'distml-course/**/*.hpp' \
+            'distml-course/**/*.cu' 'distml-course/**/*.cuh' \
+            | xargs -0 -r clang-format --dry-run --Werror --style=file
+
+  course-python-format:
+    name: Course Python formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install black==26.5.1
+      - name: Check course Python sources
+        run: |
+          git ls-files -z -- 'distml-course/**/*.py' 'distml-course/**/*.pyi' \
+            | xargs -0 -r black --check --diff --target-version py312
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -107,7 +145,7 @@ jobs:
             'This check does not publish to GitHub Pages.' >> "$GITHUB_STEP_SUMMARY"
 
   notify-website:
-    needs: build
+    needs: [build, course-clang-format, course-python-format]
     if: >-
       github.repository == 'uccl-project/uccl' &&
       github.ref == 'refs/heads/main' &&

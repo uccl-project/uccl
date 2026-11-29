@@ -11,18 +11,16 @@ type: overview
 
 Distributed ML workloads are popular nowadays, not only for large-scale LLM training but also for smaller-scale LLM serving.
 In these workloads, multiple GPUs or accelerators interconnected via communication links usually hold the LLM model and related state to synchronously finish the task.
-Examples include training GPT-6 Astra [^1] on ~100K NVIDIA NVL72 GB300 GPUs and serving Kimi K3 [^2] on 16 NVIDIA DGX Spark systems.
+Examples include training GPT-6 Astra \[1\] on ~100K NVIDIA NVL72 GB300 GPUs and serving Kimi K3 \[2\] on 16 NVIDIA DGX Spark systems.
 
-<p align="center">
-  <a href="https://x.com/JensenHuang/status/2096700264569090384"><img src="/distml/00-overview/images/00-pretraining-gpus.png" alt="Jensen Huang reports that GPT-6 Astra trained on roughly 100,000 NVIDIA Grace Blackwell GPUs." width="50%"/></a>
-</p>
-<p align="center">
-  <a href="https://x.com/ciprianveg/status/2090432579451097096"><img src="/distml/00-overview/images/00-serving-gpus.png" alt="llmwish.open reports serving Kimi K3 on 16 NVIDIA GB10 systems and shows the DGX Spark setup." width="50%"/></a>
-</p>
+<div class="figure-pair">
+  <img src="/distml/00-overview/images/00-pretraining-gpus.png" alt="Jensen Huang reports that GPT-6 Astra trained on roughly 100,000 NVIDIA Grace Blackwell GPUs." width="400"/>
+  <img src="/distml/00-overview/images/00-serving-gpus.png" alt="llmwish.open reports serving Kimi K3 on 16 NVIDIA GB10 systems and shows the DGX Spark setup." width="400"/>
+</div>
 
 Distributed ML is apparently becoming one of the most critical pieces of efficient LLM infrastructure.
 However, there is a huge gap between what you learnt from a decade-old classroom computer networking course and what you will need for real-world LLM infra engineering; this course aims to close that gap. 
-This course is unique in that 1) it distills lessons from the [UCCL](https://github.com/uccl-project/uccl) GPU communication system developers' several years of experience, 2) it presents practical techniques that are effectively used in industry yet exist only in experts' minds, and 3) it comes with code and speaks in code most of the time.
+This course is unique in that 1) it distills lessons from the UCCL GPU communication system developers' several years of experience, 2) it presents practical techniques that are effectively used in industry yet exist only in experts' minds, and 3) it comes with code and speaks in code most of the time.
 This course will likely be useful to you if you are applying for industry positions in frontier labs or starting LLM infra research or you just want your agent to read it for its memory context.
 We structure the course into five parts based on the challenges we are facing in distributed ML workloads, in a principled way. They include:
 
@@ -47,11 +45,11 @@ We want to stress that because these accelerators are designed from scratch, the
 
 ## Acknowledgment
 
-We thank [Mibura](https://www.mibura.com/) for sponsoring the servers used for all performance measurements in this course.
+We thank Mibura for sponsoring the servers used for all performance measurements in this course.
 
 <img class="block mx-auto" src="/distml/00-overview/images/00-mibura-logo.png" alt="Mibura" width="180" />
 
 ## References
 
-[^1]: Jensen Huang (@JensenHuang). Post on the GPU cluster used to train GPT-6 Astra. X, 2026. <https://x.com/JensenHuang/status/2096700264569090384>
-[^2]: @ciprianveg. Post on serving Kimi K3 on 16 DGX Spark systems. X, 2026. <https://x.com/ciprianveg/status/2090432579451097096>
+1. Jensen Huang (@JensenHuang). Post on the GPU cluster used to train GPT-6 Astra. X, 2026. <https://x.com/JensenHuang/status/2096700264569090384>
+2. @ciprianveg. Post on serving Kimi K3 on 16 DGX Spark systems. X, 2026. <https://x.com/ciprianveg/status/2090432579451097096>
