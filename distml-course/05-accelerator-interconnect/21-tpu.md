@@ -2,23 +2,20 @@
 slug: accelerator-interconnect/tpu
 title: "TPU"
 author: "Yang Zhou and the UCCL community"
-description: "TPU accelerator interconnect."
+description: ""
 part: 5
 order: 1
 ---
 
-## Interconnect architecture
+## Introduction
 
-<!-- TODO: Write this section. -->
+This chapter will explore how TPU accelerators communicate, from the hardware links to the software interfaces. We will connect those design choices to topology, scaling, and measured performance.
 
-## Topology and scaling
+We will cover:
 
-<!-- TODO: Write this section. -->
+* **Interconnect architecture:** The communication links and paths between TPU accelerators.
+* **Topology and scaling:** How accelerators are connected and how that organization scales.
+* **Communication interfaces:** How software expresses communication on the interconnect.
+* **Performance measurement:** Measuring latency, bandwidth, and collective performance.
 
-## Communication interfaces
-
-<!-- TODO: Write this section. -->
-
-## Performance measurement
-
-<!-- TODO: Write this section. -->
+Stay tuned for the full chapter!

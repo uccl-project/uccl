@@ -2,27 +2,21 @@
 slug: collective-communication/primitives
 title: "Collective Primitives"
 author: "Yang Zhou and the UCCL community"
-description: "Broadcast, reduction, allreduce, allgather, reduce-scatter, and all-to-all."
+description: ""
 part: 2
 order: 1
 ---
 
-## Broadcast and reduction
+## Introduction
 
-<!-- TODO: Write this section. -->
+Collective primitives describe how a group of GPUs exchanges and combines data. This chapter will explain what each operation does, what every rank contributes, and where the result ends up.
 
-## Allreduce
+We will cover:
 
-<!-- TODO: Write this section. -->
+* **Broadcast and reduction:** Sending data from one rank to the group and combining data at a destination rank.
+* **Allreduce:** Combining inputs and making the result available to every rank.
+* **Allgather and reduce-scatter:** Gathering distributed pieces and distributing reduced results.
+* **All-to-all:** Exchanging different pieces of data between ranks.
+* **Semantics and ordering:** Participation, buffer layout, and the order in which ranks issue collectives.
 
-## Allgather and reduce-scatter
-
-<!-- TODO: Write this section. -->
-
-## All-to-all
-
-<!-- TODO: Write this section. -->
-
-## Collective semantics and ordering
-
-<!-- TODO: Write this section. -->
+Stay tuned for the full chapter!

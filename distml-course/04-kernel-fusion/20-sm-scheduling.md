@@ -2,19 +2,19 @@
 slug: kernel-fusion/sm-scheduling
 title: "SM Scheduling"
 author: "Yang Zhou and the UCCL community"
-description: "Divide compute and communication work across SMs or across warps within a thread block."
+description: ""
 part: 4
 order: 5
 ---
 
-## SM specialization vs. warp specialization
+## Introduction
 
-With SM specialization, some SMs run communication work while others run compute. With warp specialization, warps in the same thread block can take on different roles, such as moving the next tile and computing on the current one.
+Overlapping communication with computation also requires deciding which GPU resources do each job. This chapter will compare SM and warp specialization, then bring scheduling, signaling, and buffer management together in an end-to-end implementation.
 
-## Balancing compute and communication
+We will cover:
 
-<!-- TODO: Write this section. -->
+* **SM specialization vs. warp specialization:** Assigning communication and compute to separate SMs or to different warps within a thread block.
+* **Balancing compute and communication:** Tuning resource allocation so the overlapping work can make progress.
+* **e2e example: impl & optimization:** Implementing and profiling a baseline, tuning overlap and resource allocation, and measuring end-to-end performance.
 
-## e2e example: impl & optimization
-
-<!-- TODO: Profile the baseline, tune overlap and resource allocation, and measure end-to-end performance. -->
+Stay tuned for the full chapter!

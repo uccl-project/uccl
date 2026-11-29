@@ -2,23 +2,20 @@
 slug: accelerator-interconnect/mtia-maia
 title: "MTIA & MAIA"
 author: "Yang Zhou and the UCCL community"
-description: "Accelerator interconnects in Meta MTIA and Microsoft MAIA."
+description: ""
 part: 5
 order: 3
 ---
 
-## Interconnect architecture
+## Introduction
 
-<!-- TODO: Write this section. -->
+This chapter will compare how Meta's MTIA and Microsoft's MAIA connect accelerators and expose communication to software. We will focus on how their interconnect choices affect topology, scaling, and performance.
 
-## Topology and scaling
+We will cover:
 
-<!-- TODO: Write this section. -->
+* **Interconnect architecture:** The communication paths and design choices of each accelerator.
+* **Topology and scaling:** How devices are organized and connected in larger systems.
+* **Communication interfaces:** How software expresses and coordinates data movement.
+* **Performance measurement:** Comparing available results and the configurations behind them.
 
-## Communication interfaces
-
-<!-- TODO: Write this section. -->
-
-## Performance measurement
-
-<!-- TODO: Write this section. -->
+Stay tuned for the full chapter!

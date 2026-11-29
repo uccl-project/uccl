@@ -2,15 +2,18 @@
 slug: kernel-fusion/buffer-management
 title: "Buffer Management"
 author: "Yang Zhou and the UCCL community"
-description: "Register communication buffers and reuse them safely across overlapping transfers."
+description: ""
 part: 4
 order: 4
 ---
 
-## Registered communication buffers
+## Introduction
 
-<!-- TODO: Cover buffer registration, lifetime, and reuse across transfers. -->
+Communication buffers need clear lifetimes when transfers and computation overlap. This chapter will cover how to register and reuse those buffers, including the coordination needed before a producer overwrites data that a consumer is still reading.
 
-## Double buffering
+We will cover:
 
-With two buffers, communication can fill one buffer while compute consumes the other. Before the producer reuses a buffer, it needs a signal that the consumer has finished reading it.
+* **Registered communication buffers:** Buffer registration, lifetime, and reuse across transfers.
+* **Double buffering:** Letting communication fill one buffer while computation consumes the other, with signals to make reuse safe.
+
+Stay tuned for the full chapter!

@@ -2,23 +2,20 @@
 slug: collective-communication/deepep
 title: "DeepEP"
 author: "Yang Zhou and the UCCL community"
-description: "Study DeepEP as a case study in communication for expert parallelism."
+description: ""
 part: 2
 order: 4
 ---
 
-## The dispatch and combine interface
+## Introduction
 
-<!-- TODO: Write this section. -->
+Expert parallelism needs to move tokens to their assigned experts and return the results. This chapter will use DeepEP to connect that dispatch-and-combine pattern to its communication implementation and performance tradeoffs.
 
-## Communication architecture
+We will cover:
 
-<!-- TODO: Write this section. -->
+* **Dispatch and combine:** Following tokens and results through the interface.
+* **Communication architecture:** Understanding how DeepEP organizes communication within and across nodes.
+* **Throughput, latency, and overlap:** Comparing the goals of different workloads and the opportunities to overlap work.
+* **Worked example and experiments:** Walking through the implementation and measuring its behavior.
 
-## Throughput, latency, and overlap
-
-<!-- TODO: Write this section. -->
-
-## Worked example and experiments
-
-<!-- TODO: Write this section. -->
+Stay tuned for the full chapter!

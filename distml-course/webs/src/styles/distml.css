@@ -1,3 +1,8 @@
+html {
+  /* Keep short previews aligned with chapters that need a scrollbar. */
+  scrollbar-gutter: stable;
+}
+
 .distml-course {
   --course-ink: #1f2937;
   --course-muted: #4b5563;

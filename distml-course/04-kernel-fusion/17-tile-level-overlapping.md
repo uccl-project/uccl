@@ -2,27 +2,21 @@
 slug: kernel-fusion/tile-level-overlapping
 title: "Tile-Level Overlapping"
 author: "Yang Zhou and the UCCL community"
-description: "Tile-level pipelining of computation and communication."
+description: ""
 part: 4
 order: 2
 ---
 
-## Tensor tiling and data readiness
+## Introduction
 
-<!-- TODO: Write this section. -->
+Tile-level overlapping starts the next step as smaller pieces of data become ready. This chapter will move from whole-batch scheduling to a producer–consumer pipeline and examine the synchronization and scheduling choices it requires.
 
-## Tile-level producer–consumer pipelines
+We will cover:
 
-<!-- TODO: Write this section. -->
+* **Tensor tiling and data readiness:** Dividing tensors into tiles and tracking when each tile is available.
+* **Producer–consumer pipelines:** Connecting computation and communication at tile granularity.
+* **Fine-grained synchronization:** Coordinating the handoff between producers and consumers.
+* **Tile size and scheduling:** Balancing synchronization overhead, resource use, and overlap opportunities.
+* **Performance measurement:** Measuring whether finer-grained overlap reduces total execution time.
 
-## Fine-grained synchronization
-
-<!-- TODO: Write this section. -->
-
-## Tile size and scheduling tradeoffs
-
-<!-- TODO: Write this section. -->
-
-## Performance measurement
-
-<!-- TODO: Write this section. -->
+Stay tuned for the full chapter!

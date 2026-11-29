@@ -2,23 +2,20 @@
 slug: ml-parallelism/data-parallelism
 title: "Data Parallelism"
 author: "Yang Zhou and the UCCL community"
-description: "Replicate training work and shard model state across GPUs."
+description: ""
 part: 3
 order: 1
 ---
 
-## The training step
+## Introduction
 
-<!-- TODO: Write this section. -->
+Data parallelism distributes training work across GPUs while keeping their model updates coordinated. This chapter will trace a training step, explain the communication it requires, and examine how sharding changes memory use and data movement.
 
-## Data-parallel execution
+We will cover:
 
-<!-- TODO: Write this section. -->
+* **The training step:** Following the forward pass, backward pass, and optimizer update.
+* **Data-parallel execution:** Dividing input data across ranks and synchronizing gradients.
+* **Sharding model state:** Partitioning parameters, gradients, and optimizer state.
+* **Worked example and experiments:** Implementing a training step and measuring memory and communication costs.
 
-## Sharding model state
-
-<!-- TODO: Write this section. -->
-
-## Worked example and experiments
-
-<!-- TODO: Write this section. -->
+Stay tuned for the full chapter!

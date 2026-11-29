@@ -2,23 +2,20 @@
 slug: ml-parallelism/tensor-parallelism
 title: "Tensor Parallelism"
 author: "Yang Zhou and the UCCL community"
-description: "Split individual operators and tensors across a group of GPUs."
+description: ""
 part: 3
 order: 2
 ---
 
-## Partitioning matrix operations
+## Introduction
 
-<!-- TODO: Write this section. -->
+Tensor parallelism splits individual operators across GPUs. This chapter will start with matrix operations, build up to a transformer, and examine how partitioning choices determine the communication between ranks.
 
-## A tensor-parallel transformer
+We will cover:
 
-<!-- TODO: Write this section. -->
+* **Matrix partitioning:** Splitting matrix operations and combining their outputs.
+* **A tensor-parallel transformer:** Connecting partitioned operators throughout the model.
+* **Parallelism degree:** Choosing how many GPUs participate in each operator.
+* **Worked example and experiments:** Implementing the partitioning and measuring its performance.
 
-## Choosing a parallelism degree
-
-<!-- TODO: Write this section. -->
-
-## Worked example and experiments
-
-<!-- TODO: Write this section. -->
+Stay tuned for the full chapter!

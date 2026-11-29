@@ -2,18 +2,21 @@
 slug: kernel-fusion/signaling
 title: "Signaling"
 author: "Yang Zhou and the UCCL community"
-description: "Signal when a tile is ready and use NVLink SHARP (NVLS) to notify multiple GPUs."
+description: ""
 part: 4
 order: 3
 ---
 
-## Signaling that a tile is ready
+## Introduction
 
-<!-- TODO: Write this section. -->
+Overlapping computation and communication requires knowing when data is ready. This chapter will explain how GPU kernels signal progress and how communication hardware can help notify multiple GPUs.
 
-## NVLS offloading for signaling
+We will cover:
 
-With NVLink SHARP (NVLS) [^1], a GPU can signal its arrival at a barrier with one multicast increment. NVSwitch distributes the increment to the participating GPUs, and each GPU can poll its local arrival counter.
+* **Tile readiness:** Signaling that a tile is ready for the next computation or transfer.
+* **NVLS offloading for signaling:** Using NVLink SHARP (NVLS) [^1] multicast increments and local arrival counters to coordinate GPU barriers.
+
+Stay tuned for the full chapter!
 
 ## References
 

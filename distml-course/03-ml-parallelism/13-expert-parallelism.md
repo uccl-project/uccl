@@ -2,23 +2,20 @@
 slug: ml-parallelism/expert-hybrid-parallelism
 title: "Expert Parallelism"
 author: "Yang Zhou and the UCCL community"
-description: "Distribute experts and route tokens across GPUs."
+description: ""
 part: 3
 order: 3
 ---
 
-## Mixture-of-experts execution
+## Introduction
 
-<!-- TODO: Write this section. -->
+Expert parallelism distributes experts across GPUs and routes tokens to them. This chapter will follow mixture-of-experts execution, examine placement and load balance, and connect expert parallelism to the other ways of partitioning a model.
 
-## Expert placement and balance
+We will cover:
 
-<!-- TODO: Write this section. -->
+* **Mixture-of-experts execution:** Following routing, dispatch, expert computation, and combine.
+* **Expert placement and balance:** Assigning experts to GPUs and handling uneven token loads.
+* **Composing parallel dimensions:** Combining expert parallelism with other forms of parallelism.
+* **Worked example and experiments:** Implementing the execution flow and measuring communication and balance.
 
-## Composing parallel dimensions
-
-<!-- TODO: Write this section. -->
-
-## Worked example and experiments
-
-<!-- TODO: Write this section. -->
+Stay tuned for the full chapter!
