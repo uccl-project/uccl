@@ -104,7 +104,7 @@ jobs:
       - name: Check website integration is available
         run: |
           if [ ! -f scripts/assemble-distml.mjs ]; then
-            echo "::error::Website main is missing the DistML integration. Merge https://github.com/uccl-project/uccl-project.github.io/pull/23 first."
+            echo "::error::Website main is missing scripts/assemble-distml.mjs, which is required for the combined website build."
             exit 1
           fi
       - name: Download this PR's course build
