@@ -27,8 +27,8 @@ __global__ void skew() {
   }
 }
 template <class Bits>
-void run(int rank, int ranks, int iterations, std::vector<int> const& parents) {
-  constexpr size_t count = 257;
+void run(int rank, int ranks, int iterations, std::vector<int> const& parents,
+         size_t count, bool routed, bool ring) {
   size_t offset = 17 + rank, extent = count * ranks + 128;
   Bits *a, *b, *c, *d;
   check(cudaMalloc(&a, extent * sizeof(Bits)));
@@ -42,10 +42,45 @@ void run(int rank, int ranks, int iterations, std::vector<int> const& parents) {
     NetworkId id;
     if (!rank) id = PeerStagedCollectives::createUniqueId();
     MPI_Bcast(id.data(), id.size(), MPI_BYTE, 0, MPI_COMM_WORLD);
-    PeerStagedCollectives peer(
-        id, rank, rank, ranks, count * ranks * sizeof(Bits),
-        sizeof(Bits) == 4 ? ScalarType::Float32 : ScalarType::BFloat16,
-        parents);
+    auto makePeer = [&] {
+      auto dtype =
+          sizeof(Bits) == 4 ? ScalarType::Float32 : ScalarType::BFloat16;
+      if (routed || ring) {
+        // Deliberately permute staging independently of public rank order.
+        // This is a correctness fixture, not a topology-selection heuristic.
+        auto identity = identityPeerGatherPlan(ranks);
+        auto plan = identity;
+        std::vector<int> permutation;
+        int half = (ranks + 1) / 2;
+        for (int i = 0; i < half; ++i) {
+          permutation.push_back(i);
+          if (i + half < ranks) permutation.push_back(i + half);
+        }
+        plan.rankOrder = permutation;
+        if (ring) {
+          plan.algorithm = PeerGatherAlgorithm::Ring;
+          plan.sources.assign(1, std::vector<int>(ranks));
+          for (int slot = 0; slot < ranks; ++slot)
+            plan.sources[0][permutation[slot]] =
+                permutation[(slot + ranks - 1) % ranks];
+        } else
+          for (size_t level = 0; level < plan.sources.size(); ++level)
+            for (int destination = 0; destination < ranks; ++destination) {
+              int source = identity.sources[level][destination];
+              plan.sources[level][permutation[destination]] =
+                  source < 0 ? -1 : permutation[source];
+            }
+        validatePeerGatherPlan(plan, ranks);
+        if (!rank && !lifetime)
+          std::cout << "CONFIG " << plan.identity() << '\n';
+        return std::make_unique<PeerStagedCollectives>(
+            id, rank, rank, ranks, count * ranks * sizeof(Bits), dtype, plan);
+      }
+      return std::make_unique<PeerStagedCollectives>(
+          id, rank, rank, ranks, count * ranks * sizeof(Bits), dtype, parents);
+    };
+    auto owner = makePeer();
+    auto& peer = *owner;
     peer.prepare();
     auto chain = peer.prepareGraph(
         {{NetworkOperation::AllGather, b + offset + rank * count, b + offset,
@@ -170,32 +205,43 @@ int main(int argc, char** argv) {
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   MPI_Comm_size(MPI_COMM_WORLD, &ranks);
   try {
-    if (argc != 3 && argc != 4)
-      throw std::invalid_argument("bf16|fp32 ITERATIONS [path|star]");
+    if (argc < 3 || argc > 5)
+      throw std::invalid_argument(
+          "bf16|fp32 ITERATIONS [direct|routed|ring|path|star] [COUNT]");
     std::vector<int> parents;
-    if (argc == 4) {
+    if (argc >= 4) {
       std::string mode = argv[3];
-      if (mode != "path" && mode != "star")
+      if (mode != "direct" && mode != "routed" && mode != "ring" &&
+          mode != "path" && mode != "star")
         throw std::invalid_argument("invalid tree mode");
-      parents.resize(ranks, 0);
-      parents[0] = -1;
-      if (mode == "path")
-        for (int r = 1; r < ranks; ++r) parents[r] = r - 1;
+      if (mode == "path" || mode == "star") {
+        parents.resize(ranks, 0);
+        parents[0] = -1;
+        if (mode == "path")
+          for (int r = 1; r < ranks; ++r) parents[r] = r - 1;
+      }
     }
+    size_t count = argc == 5 ? std::stoull(argv[4]) : 257;
+    if (!count || count > (1UL << 30) / (sizeof(uint32_t) * ranks))
+      throw std::invalid_argument("count exceeds test capacity");
     int iterations = std::stoi(argv[2]);
     if (iterations < 4)
       throw std::invalid_argument("at least four iterations required");
     check(cudaSetDevice(rank));
     if (std::string(argv[1]) == "fp32")
-      run<uint32_t>(rank, ranks, iterations, parents);
+      run<uint32_t>(rank, ranks, iterations, parents, count,
+                    argc >= 4 && std::string(argv[3]) == "routed",
+                    argc >= 4 && std::string(argv[3]) == "ring");
     else if (std::string(argv[1]) == "bf16")
-      run<uint16_t>(rank, ranks, iterations, parents);
+      run<uint16_t>(rank, ranks, iterations, parents, count,
+                    argc >= 4 && std::string(argv[3]) == "routed",
+                    argc >= 4 && std::string(argv[3]) == "ring");
     else
       throw std::invalid_argument("unsupported dtype");
     if (!rank)
       std::cout << "PASS: owned peer graphs " << argv[1] << " ranks=" << ranks
-                << " iterations=" << iterations
-                << " route=" << (argc == 4 ? argv[3] : "direct")
+                << " iterations=" << iterations << " count=" << count
+                << " route=" << (argc >= 4 ? argv[3] : "direct")
                 << " x two lifetimes; graph/eager ordering, aliases, metadata "
                    "rejection and full guards\n";
   } catch (std::exception const& error) {

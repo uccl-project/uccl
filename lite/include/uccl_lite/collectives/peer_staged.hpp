@@ -1,6 +1,7 @@
 #pragma once
 #include "uccl_lite/collective_types.hpp"
 #include "uccl_lite/collectives.h"
+#include "uccl_lite/peer_gather_plan.hpp"
 #include <vector>
 
 namespace uccl_lite {
@@ -22,6 +23,10 @@ class PeerStagedCollectives {
                         size_t capacity);
   PeerStagedCollectives(NetworkId id, int rank, int device, int ranks,
                         size_t capacity, ScalarType dtype);
+  // Immutable topology-proposed route for bulk AllGather; other operations
+  // retain their existing execution paths.
+  PeerStagedCollectives(NetworkId id, int rank, int device, int ranks,
+                        size_t capacity, ScalarType dtype, PeerGatherPlan plan);
   // Source-ordered tree forwarding over only the supplied bidirectional edges.
   // Parents are in logical rank order, rooted at rank zero. Requires consistent
   // same-host CUDA visibility; every required edge is checked before

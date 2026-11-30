@@ -1,20 +1,30 @@
+#include "peer_ll.cuh"
+#include "peer_ring_ce.cuh"
+#include "peer_ring_sm.cuh"
 #include "uccl_lite/collectives/peer_staged.hpp"
 #include "uccl_lite/peer_tree.hpp"
+#include "uccl_lite/stream_order.hpp"
 #include <mscclpp/core.hpp>
 #include <mscclpp/memory_channel.hpp>
 #include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <set>
 #include <stdexcept>
 #include <vector>
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
+#include <dirent.h>
+#include <sched.h>
 #include <unistd.h>
 
 namespace uccl_lite {
 namespace {
 using Channel = mscclpp::BaseMemoryChannelDeviceHandle;
+// A transport crossover inside the candidate, not admission evidence. Runtime
+// preparation still validates and times every exact operation/size/layout.
+constexpr size_t kBulkBytes = 1UL << 20;
 void check(cudaError_t result) {
   if (result != cudaSuccess)
     throw std::runtime_error(cudaGetErrorString(result));
@@ -45,6 +55,16 @@ __global__ void gather(void const* const* sources, Bits* output, size_t count,
        i < count * ranks; i += size_t(gridDim.x) * blockDim.x)
     output[i] = static_cast<Bits const*>(sources[i / count])[i % count];
 }
+template <class Bits>
+__global__ void restoreGather(Bits const* input, Bits* output,
+                              int const* rankOrder, size_t count) {
+  size_t slot = blockIdx.y;
+  size_t source = slot * count;
+  size_t destination = size_t(rankOrder[slot]) * count;
+  for (size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x; i < count;
+       i += size_t(gridDim.x) * blockDim.x)
+    output[destination + i] = input[source + i];
+}
 template <class T>
 __device__ float decode(T value) {
   return value;
@@ -71,6 +91,21 @@ __global__ void reduce(void const* const* sources, T* output, size_t count,
       sum += decode(static_cast<T const*>(sources[source])[offset + i]);
     output[i] = encode<T>(sum);
   }
+}
+// All operands are local after CE fetches. Preserve logical source order and
+// FP32 accumulation, including a single final rounding for BF16. AllReduce's
+// destination is peer-readable, so each writer publishes at system scope.
+template <class T>
+__global__ void reduceFetched(T const* input, T* output, size_t count,
+                              size_t stride, int ranks) {
+  for (size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x; i < count;
+       i += size_t(gridDim.x) * blockDim.x) {
+    float sum = 0;
+    for (int source = 0; source < ranks; ++source)
+      sum += decode(input[size_t(source) * stride + i]);
+    output[i] = encode<T>(sum);
+  }
+  __threadfence_system();
 }
 template <class Bits>
 __global__ void treeCopy(Bits const* input, Bits* output, size_t count) {
@@ -105,6 +140,14 @@ class PeerStagedCollectives::Impl {
   size_t capacity;
   ScalarType dtype;
   void* staging = nullptr;
+  void* fetched = nullptr;
+  size_t reducedOffset = 0, shardCapacity = 0;
+  size_t stagingBytes = 0;
+  peer_ll::StorageLayout ll;
+  std::vector<void*> sources;
+  PeerGatherPlan gatherPlan;
+  std::vector<int> gatherSlots;
+  int* deviceGatherOrder = nullptr;
   float* accumulator = nullptr;
   size_t relayOffset = 0;
   std::vector<int> parents, neighbors;
@@ -113,7 +156,7 @@ class PeerStagedCollectives::Impl {
   Channel* deviceChannels = nullptr;
   uint64_t* sent = nullptr;
   cudaEvent_t done = nullptr;
-  cudaStream_t lastStream = nullptr;
+  StreamOrder streamOrder;
   bool ready = false, recorded = false, failed = false;
   std::vector<cudaGraphExec_t> graphs;
   std::shared_ptr<mscclpp::TcpBootstrap> bootstrap;
@@ -121,15 +164,34 @@ class PeerStagedCollectives::Impl {
   std::vector<mscclpp::RegisteredMemory> memories;
   std::vector<mscclpp::Connection> connections;
   std::vector<mscclpp::BaseMemoryChannel> channels;
+  peer_ring_ce::Layout ringCe;
+  void* ringCeBuf = nullptr;
+  mscclpp::DeviceSyncer* ringCeSyncers = nullptr;
+  peer_ring_ce::LaneChannels* ringCeDeviceChannels = nullptr;
+  uint64_t* ringCeAckSent = nullptr;
+  std::shared_ptr<mscclpp::ProxyService> ringCeProxy;
+  std::vector<std::unique_ptr<mscclpp::Communicator>> ringCeCopyComms;
+  std::vector<mscclpp::Connection> ringCeCopyConnsNext, ringCeCopyConnsPrev;
+  mscclpp::RegisteredMemory ringCeLocalMem, ringCeRemoteNextMem;
+  std::vector<std::unique_ptr<mscclpp::PortChannel>> ringCePorts;
+  std::vector<mscclpp::BaseMemoryChannel> ringCeAckChannels;
+  peer_ring_sm::Layout smRing;
+  void* smRingBuf = nullptr;
+  uint64_t* smRingFwdSeqs = nullptr;
+  uint64_t* smRingAckSeqs = nullptr;
+  mscclpp::RegisteredMemory smRingLocalMem, smRingCwNextMem, smRingCcwNextMem;
+  char* smRingCwNextPtr = nullptr;
+  char* smRingCcwNextPtr = nullptr;
 
   Impl(NetworkId id, int rank, int device, int ranks, size_t capacity,
-       ScalarType dtype, std::vector<int> tree = {})
+       ScalarType dtype, std::vector<int> tree = {}, PeerGatherPlan plan = {})
       : id(id),
         rank(rank),
         device(device),
         ranks(ranks),
         capacity(capacity),
         dtype(dtype),
+        gatherPlan(std::move(plan)),
         parents(std::move(tree)) {
     if (ranks < 2 || ranks > 32 || rank < 0 || rank >= ranks || !capacity ||
         capacity > (1UL << 30) ||
@@ -141,6 +203,35 @@ class PeerStagedCollectives::Impl {
       for (int source = 0; source < ranks; ++source)
         routes.push_back(peerTreeRoute(parents, source));
       relayOffset = (capacity + 255) & ~size_t(255);
+    }
+    if (parents.empty()) {
+      if (gatherPlan.rankOrder.empty() && gatherPlan.sources.empty() &&
+          gatherPlan.algorithm == PeerGatherAlgorithm::Recursive)
+        gatherPlan = identityPeerGatherPlan(ranks);
+      validatePeerGatherPlan(gatherPlan, ranks);
+      gatherSlots.resize(ranks);
+      for (int slot = 0; slot < ranks; ++slot)
+        gatherSlots[gatherPlan.rankOrder[slot]] = slot;
+    }
+    if (parents.empty() && capacity >= kBulkBytes) {
+      reducedOffset = (capacity + 255) & ~size_t(255);
+      size_t elements = capacity / scalarBytes(dtype);
+      shardCapacity = (elements + ranks - 1) / ranks;
+    }
+    stagingBytes = reducedOffset
+                       ? reducedOffset + shardCapacity * scalarBytes(dtype)
+                       : capacity + relayOffset;
+    if (parents.empty() && capacity >= peer_ring_ce::kMinCompleteBytes) {
+      ringCe = peer_ring_ce::computeLayout(capacity, ranks);
+    }
+    if (parents.empty() && capacity >= peer_ring_sm::kMinCompleteBytes) {
+      smRing = peer_ring_sm::computeLayout(capacity, ranks);
+    }
+    if (parents.empty() && dtype == ScalarType::Float32) {
+      ll = peer_ll::storageLayout(capacity, ranks);
+      // LL packets follow every bulk scratch region, not only client input.
+      ll.offset = (stagingBytes + 255) & ~size_t(255);
+      if (ll.bytes) stagingBytes = ll.offset + ll.bytes;
     }
     for (int peer = 0; peer < ranks; ++peer)
       if (peer != rank &&
@@ -154,17 +245,38 @@ class PeerStagedCollectives::Impl {
     if (recorded) cudaEventSynchronize(done);
     for (auto graph : graphs)
       if (graph) cudaGraphExecDestroy(graph);
-    // Completion includes the reader-retirement barrier, so no peer can
-    // still reference this rank's staging data on a successful teardown.
+    // Bulk completion retires peer readers. LL completion consumes all local
+    // incoming packets, and LL never reads another rank's staging allocation.
+    if (ringCeProxy) ringCeProxy->stopProxy();
+    if (ringCeDeviceChannels) cudaFree(ringCeDeviceChannels);
+    if (ringCeSyncers) cudaFree(ringCeSyncers);
+    if (ringCeAckSent) cudaFree(ringCeAckSent);
+    ringCePorts.clear();
+    ringCeAckChannels.clear();
+    ringCeProxy.reset();
+    ringCeCopyConnsNext.clear();
+    ringCeCopyConnsPrev.clear();
+    ringCeCopyComms.clear();
+    ringCeRemoteNextMem = mscclpp::RegisteredMemory{};
+    ringCeLocalMem = mscclpp::RegisteredMemory{};
+    if (smRingFwdSeqs) cudaFree(smRingFwdSeqs);
+    if (smRingAckSeqs) cudaFree(smRingAckSeqs);
+    smRingCwNextMem = mscclpp::RegisteredMemory{};
+    smRingCcwNextMem = mscclpp::RegisteredMemory{};
+    smRingLocalMem = mscclpp::RegisteredMemory{};
     if (deviceChannels) cudaFree(deviceChannels);
     if (sent) cudaFree(sent);
     if (deviceSources) cudaFree(deviceSources);
+    if (deviceGatherOrder) cudaFree(deviceGatherOrder);
     channels.clear();
     connections.clear();
     memories.clear();
     comm.reset();
     bootstrap.reset();
+    if (ringCeBuf) cudaFree(ringCeBuf);
+    if (smRingBuf) cudaFree(smRingBuf);
     if (staging) cudaFree(staging);
+    if (fetched) cudaFree(fetched);
     if (accumulator) cudaFree(accumulator);
     if (done) cudaEventDestroy(done);
     if (previous >= 0 && previous != device) cudaSetDevice(previous);
@@ -181,6 +293,12 @@ PeerStagedCollectives::PeerStagedCollectives(NetworkId id, int rank, int device,
                                              int ranks, size_t capacity,
                                              ScalarType dtype)
     : impl_(std::make_unique<Impl>(id, rank, device, ranks, capacity, dtype)) {}
+PeerStagedCollectives::PeerStagedCollectives(NetworkId id, int rank, int device,
+                                             int ranks, size_t capacity,
+                                             ScalarType dtype,
+                                             PeerGatherPlan plan)
+    : impl_(std::make_unique<Impl>(id, rank, device, ranks, capacity, dtype,
+                                   std::vector<int>{}, std::move(plan))) {}
 PeerStagedCollectives::~PeerStagedCollectives() = default;
 PeerStagedCollectives::PeerStagedCollectives(NetworkId id, int rank, int device,
                                              int ranks, size_t capacity,
@@ -199,15 +317,26 @@ void PeerStagedCollectives::prepare() {
   struct Metadata {
     size_t capacity = 0;
     int dtype = 0, tree = 0, device = -1, ready = 1;
-    std::array<int, 32> parents;
+    int gatherAlgorithm = int(PeerGatherAlgorithm::Recursive);
+    std::array<int, 32> parents, gatherOrder;
+    std::array<int, 160> gatherSources;
     char host[256]{}, uuid[16]{};
   } local;
   local.capacity = s.capacity;
   local.dtype = int(s.dtype);
+  local.gatherAlgorithm = int(s.gatherPlan.algorithm);
   local.tree = !s.parents.empty();
   local.device = s.device;
   local.parents.fill(-1);
   std::copy(s.parents.begin(), s.parents.end(), local.parents.begin());
+  local.gatherOrder.fill(-1);
+  local.gatherSources.fill(-1);
+  std::copy(s.gatherPlan.rankOrder.begin(), s.gatherPlan.rankOrder.end(),
+            local.gatherOrder.begin());
+  for (size_t level = 0; level < s.gatherPlan.sources.size(); ++level)
+    std::copy(s.gatherPlan.sources[level].begin(),
+              s.gatherPlan.sources[level].end(),
+              local.gatherSources.begin() + 32 * level);
   try {
     check(cudaSetDevice(s.device));
     cudaDeviceProp property{};
@@ -224,6 +353,9 @@ void PeerStagedCollectives::prepare() {
   for (auto const& m : metadata)
     if (!m.ready || m.capacity != local.capacity || m.dtype != local.dtype ||
         m.tree != local.tree || m.parents != local.parents ||
+        m.gatherAlgorithm != local.gatherAlgorithm ||
+        m.gatherOrder != local.gatherOrder ||
+        m.gatherSources != local.gatherSources ||
         std::strcmp(m.host, local.host))
       throw std::invalid_argument(
           "peer configuration/route/host consensus failed");
@@ -253,10 +385,50 @@ void PeerStagedCollectives::prepare() {
   agreed(ready, "peer tree edge capability consensus failed");
   try {
     check(cudaEventCreateWithFlags(&s.done, cudaEventDisableTiming));
-    check(cudaMalloc(&s.staging, s.capacity + s.relayOffset));
+    check(cudaMalloc(&s.staging, s.stagingBytes));
+    if (s.ll.bytes) {
+      peer_ll::initializeStorage<<<32, peer_ll::kThreads>>>(s.staging, s.ll, 0);
+      check(cudaGetLastError());
+    }
+    if (!s.gatherPlan.rankOrder.empty()) {
+      check(cudaMalloc(&s.deviceGatherOrder, s.ranks * sizeof(int)));
+      check(cudaMemcpy(s.deviceGatherOrder, s.gatherPlan.rankOrder.data(),
+                       s.ranks * sizeof(int), cudaMemcpyHostToDevice));
+    }
+    if (s.reducedOffset)
+      check(cudaMalloc(&s.fetched,
+                       s.shardCapacity * s.ranks * scalarBytes(s.dtype)));
     if (!s.parents.empty())
       check(cudaMalloc(&s.accumulator,
                        s.capacity / scalarBytes(s.dtype) * sizeof(float)));
+    if (s.ringCe.totalBytes) {
+      check(cudaMalloc(&s.ringCeBuf, s.ringCe.totalBytes));
+      check(cudaMalloc(&s.ringCeSyncers,
+                       size_t(s.ringCe.lanes) * sizeof(mscclpp::DeviceSyncer)));
+      check(cudaMemset(s.ringCeSyncers, 0,
+                       size_t(s.ringCe.lanes) * sizeof(mscclpp::DeviceSyncer)));
+      check(cudaMalloc(&s.ringCeAckSent,
+                       size_t(s.ringCe.lanes) * sizeof(uint64_t)));
+      check(cudaMemset(s.ringCeAckSent, 0,
+                       size_t(s.ringCe.lanes) * sizeof(uint64_t)));
+      check(cudaMalloc(
+          &s.ringCeDeviceChannels,
+          size_t(s.ringCe.lanes) * sizeof(peer_ring_ce::LaneChannels)));
+    }
+    if (s.smRing.totalBytes) {
+      check(cudaMalloc(&s.smRingBuf, s.smRing.totalBytes));
+      check(cudaMemset(static_cast<char*>(s.smRingBuf) + s.smRing.fwdFlagOffset,
+                       0,
+                       2 * size_t(peer_ring_sm::kMaxLanes) * sizeof(uint64_t)));
+      check(cudaMalloc(&s.smRingFwdSeqs,
+                       size_t(peer_ring_sm::kMaxLanes) * sizeof(uint64_t)));
+      check(cudaMemset(s.smRingFwdSeqs, 0,
+                       size_t(peer_ring_sm::kMaxLanes) * sizeof(uint64_t)));
+      check(cudaMalloc(&s.smRingAckSeqs,
+                       size_t(peer_ring_sm::kMaxLanes) * sizeof(uint64_t)));
+      check(cudaMemset(s.smRingAckSeqs, 0,
+                       size_t(peer_ring_sm::kMaxLanes) * sizeof(uint64_t)));
+    }
   } catch (...) {
     ready = 0;
   }
@@ -264,8 +436,8 @@ void PeerStagedCollectives::prepare() {
   s.comm = std::make_unique<mscclpp::Communicator>(s.bootstrap);
   s.memories.resize(s.ranks);
   s.connections.resize(s.ranks);
-  s.memories[s.rank] = s.comm->registerMemory(
-      s.staging, s.capacity + s.relayOffset, mscclpp::Transport::CudaIpc);
+  s.memories[s.rank] = s.comm->registerMemory(s.staging, s.stagingBytes,
+                                              mscclpp::Transport::CudaIpc);
   std::vector<std::shared_future<mscclpp::Connection>> connections(s.ranks);
   std::vector<std::shared_future<mscclpp::RegisteredMemory>> memories(s.ranks);
   for (int peer : s.neighbors) {
@@ -279,7 +451,8 @@ void PeerStagedCollectives::prepare() {
     s.memories[peer] = memories[peer].get();
     semaphores[peer] = s.comm->buildSemaphore(s.connections[peer], peer);
   }
-  std::vector<void*> sources(s.ranks);
+  s.sources.resize(s.ranks);
+  auto& sources = s.sources;
   sources[s.rank] = s.staging;
   std::vector<Channel> handles;
   for (int peer : s.neighbors) {
@@ -295,6 +468,152 @@ void PeerStagedCollectives::prepare() {
                    sources.size() * sizeof(void*), cudaMemcpyHostToDevice));
   check(cudaMemcpy(s.deviceChannels, handles.data(),
                    handles.size() * sizeof(Channel), cudaMemcpyHostToDevice));
+  if (s.smRing.totalBytes) {
+    int ringPos = s.gatherSlots[s.rank];
+    int ringNext = s.gatherPlan.rankOrder[(ringPos + 1) % s.ranks];
+    int ringPrev = s.gatherPlan.rankOrder[(ringPos + s.ranks - 1) % s.ranks];
+    s.smRingLocalMem = s.comm->registerMemory(s.smRingBuf, s.smRing.totalBytes,
+                                              mscclpp::Transport::CudaIpc);
+    s.comm->sendMemory(s.smRingLocalMem, ringPrev, 302);
+    auto cwFut = s.comm->recvMemory(ringNext, 302);
+    s.comm->sendMemory(s.smRingLocalMem, ringNext, 303);
+    auto ccwFut = s.comm->recvMemory(ringPrev, 303);
+    s.smRingCwNextMem = cwFut.get();
+    s.smRingCcwNextMem = ccwFut.get();
+    s.smRingCwNextPtr = static_cast<char*>(s.smRingCwNextMem.data());
+    s.smRingCcwNextPtr = static_cast<char*>(s.smRingCcwNextMem.data());
+  }
+  if (s.ringCe.totalBytes) {
+    int ringPos = s.gatherSlots[s.rank];
+    int ringNext = s.gatherPlan.rankOrder[(ringPos + 1) % s.ranks];
+    int ringPrev = s.gatherPlan.rankOrder[(ringPos + s.ranks - 1) % s.ranks];
+    int localWorkers = peer_ring_ce::selectWorkers(s.device, s.ringCe.lanes);
+    std::vector<int> allWorkers(s.ranks);
+    allWorkers[s.rank] = localWorkers;
+    s.bootstrap->allGather(allWorkers.data(), sizeof(int));
+    s.ringCe.workers = *std::min_element(allWorkers.begin(), allWorkers.end());
+
+    s.ringCeLocalMem = s.comm->registerMemory(s.ringCeBuf, s.ringCe.totalBytes,
+                                              mscclpp::Transport::CudaIpc);
+    s.comm->sendMemory(s.ringCeLocalMem, ringPrev, 301);
+    auto nextMemFut = s.comm->recvMemory(ringNext, 301);
+    s.ringCeRemoteNextMem = nextMemFut.get();
+
+    s.ringCeCopyComms.resize(peer_ring_ce::kCopyContexts);
+    s.ringCeCopyConnsNext.resize(peer_ring_ce::kCopyContexts);
+    s.ringCeCopyConnsPrev.resize(peer_ring_ce::kCopyContexts);
+    for (int c = 0; c < peer_ring_ce::kCopyContexts; ++c) {
+      s.ringCeCopyComms[c] =
+          std::make_unique<mscclpp::Communicator>(s.bootstrap);
+      auto fNext = s.ringCeCopyComms[c]->connect(
+          mscclpp::EndpointConfig(mscclpp::Transport::CudaIpc), ringNext,
+          400 + c);
+      std::shared_future<mscclpp::Connection> fPrev;
+      if (ringPrev != ringNext) {
+        fPrev = s.ringCeCopyComms[c]->connect(
+            mscclpp::EndpointConfig(mscclpp::Transport::CudaIpc), ringPrev,
+            400 + c);
+      }
+      s.ringCeCopyConnsNext[c] = fNext.get();
+      s.ringCeCopyConnsPrev[c] =
+          (ringPrev != ringNext) ? fPrev.get() : s.ringCeCopyConnsNext[c];
+    }
+
+    cpu_set_t savedAffinity;
+    CPU_ZERO(&savedAffinity);
+    bool hasAffinity =
+        (sched_getaffinity(0, sizeof(savedAffinity), &savedAffinity) == 0);
+    std::set<int> existingTids;
+    if (hasAffinity) {
+      if (DIR* d = opendir("/proc/self/task")) {
+        while (dirent* e = readdir(d)) {
+          int tid = std::atoi(e->d_name);
+          if (tid > 0) existingTids.insert(tid);
+        }
+        closedir(d);
+      }
+    }
+    s.ringCeProxy = std::make_shared<mscclpp::ProxyService>();
+    auto localId = s.ringCeProxy->addMemory(s.ringCeLocalMem);
+    auto remoteNextId = s.ringCeProxy->addMemory(s.ringCeRemoteNextMem);
+
+    std::vector<peer_ring_ce::LaneChannels> laneHandles(s.ringCe.lanes);
+    // Phase A: build all Host2Device proxy semaphores (64B bootstrap exchange).
+    for (int lane = 0; lane < s.ringCe.lanes; ++lane) {
+      int c = lane % peer_ring_ce::kCopyContexts;
+      mscclpp::SemaphoreId sidOut = 0, sidIn = 0;
+      if (s.ranks == 2) {
+        sidOut = s.ringCeProxy->buildAndAddSemaphore(*s.ringCeCopyComms[c],
+                                                     s.ringCeCopyConnsNext[c]);
+        sidIn = sidOut;
+      } else {
+        for (int slot = 0; slot < s.ranks; ++slot) {
+          int u = s.gatherPlan.rankOrder[slot];
+          int v = s.gatherPlan.rankOrder[(slot + 1) % s.ranks];
+          if (s.rank == u) {
+            sidOut = s.ringCeProxy->buildAndAddSemaphore(
+                *s.ringCeCopyComms[c], s.ringCeCopyConnsNext[c]);
+          } else if (s.rank == v) {
+            sidIn = s.ringCeProxy->buildAndAddSemaphore(
+                *s.ringCeCopyComms[c], s.ringCeCopyConnsPrev[c]);
+          }
+        }
+      }
+      s.ringCePorts.push_back(std::make_unique<mscclpp::PortChannel>(
+          s.ringCeProxy->portChannel(sidOut, remoteNextId, localId)));
+      laneHandles[lane].out = s.ringCePorts.back()->deviceHandle();
+      s.ringCePorts.push_back(std::make_unique<mscclpp::PortChannel>(
+          s.ringCeProxy->portChannel(sidIn, remoteNextId, localId)));
+      laneHandles[lane].in = s.ringCePorts.back()->deviceHandle();
+      laneHandles[lane].ackSent = s.ringCeAckSent + lane;
+      s.bootstrap->barrier();
+    }
+    // Phase B: build all MemoryDevice2Device ack semaphores (28B exchange),
+    // strictly separated by barrier from Phase A to prevent tag-0 collision.
+    for (int lane = 0; lane < s.ringCe.lanes; ++lane) {
+      if (s.ranks == 2) {
+        auto ackSem =
+            s.comm->buildSemaphore(s.connections[ringNext], ringNext).get();
+        s.ringCeAckChannels.emplace_back(ackSem);
+        laneHandles[lane].ackToPrev = s.ringCeAckChannels.back().deviceHandle();
+        laneHandles[lane].ackFromNext =
+            s.ringCeAckChannels.back().deviceHandle();
+      } else {
+        for (int slot = 0; slot < s.ranks; ++slot) {
+          int u = s.gatherPlan.rankOrder[slot];
+          int v = s.gatherPlan.rankOrder[(slot + 1) % s.ranks];
+          if (s.rank == u) {
+            auto ackSem = s.comm->buildSemaphore(s.connections[v], v).get();
+            s.ringCeAckChannels.emplace_back(ackSem);
+            laneHandles[lane].ackFromNext =
+                s.ringCeAckChannels.back().deviceHandle();
+          } else if (s.rank == v) {
+            auto ackSem = s.comm->buildSemaphore(s.connections[u], u).get();
+            s.ringCeAckChannels.emplace_back(ackSem);
+            laneHandles[lane].ackToPrev =
+                s.ringCeAckChannels.back().deviceHandle();
+          }
+        }
+      }
+      s.bootstrap->barrier();
+    }
+    check(cudaMemcpy(s.ringCeDeviceChannels, laneHandles.data(),
+                     laneHandles.size() * sizeof(peer_ring_ce::LaneChannels),
+                     cudaMemcpyHostToDevice));
+    s.ringCeProxy->startProxy(true);
+    if (hasAffinity) {
+      sched_setaffinity(0, sizeof(savedAffinity), &savedAffinity);
+      if (DIR* d = opendir("/proc/self/task")) {
+        while (dirent* e = readdir(d)) {
+          int tid = std::atoi(e->d_name);
+          if (tid > 0 && !existingTids.count(tid)) {
+            sched_setaffinity(tid, sizeof(savedAffinity), &savedAffinity);
+          }
+        }
+        closedir(d);
+      }
+    }
+  }
   check(cudaDeviceSynchronize());
   s.bootstrap->barrier();
   s.ready = true;
@@ -336,17 +655,49 @@ void PeerStagedCollectives::chain(cudaStream_t stream) {
     throw std::invalid_argument(
         "use collective prepareGraph; external peer-staged capture is "
         "unsupported");
-  if (s.recorded && stream != s.lastStream)
-    check(cudaStreamWaitEvent(stream, s.done, 0));
+  check(s.streamOrder.wait(stream, s.done, s.recorded));
 }
 void PeerStagedCollectives::submit(PeerGraphCall const& call,
                                    cudaStream_t stream) {
   auto [op, input, output, count] = call;
   auto& s = *impl_;
+  if (peer_ll::supports(s.ll, op, count, s.ranks)) {
+    check(peer_ll::launch(s.deviceSources, s.ll, s.deviceGatherOrder, s.rank,
+                          s.gatherSlots[s.rank], s.ranks, op, input, output,
+                          count, stream));
+    return;
+  }
   size_t scalar = scalarBytes(s.dtype);
+  size_t totalCallBytes =
+      count * scalar * (op == NetworkOperation::AllReduce ? 1 : s.ranks);
+  if (s.parents.empty() && peer_ring_sm::supports(s.smRing, totalCallBytes) &&
+      (op == NetworkOperation::AllReduce || totalCallBytes >= (256UL << 10))) {
+    check(peer_ring_sm::launch(
+        static_cast<char*>(s.smRingBuf), s.smRingCwNextPtr, s.smRingCcwNextPtr,
+        s.smRing, s.smRingFwdSeqs, s.smRingAckSeqs, s.deviceGatherOrder, s.rank,
+        s.gatherSlots[s.rank], s.ranks, s.dtype, op, input, output, count,
+        stream));
+    return;
+  }
+  if (s.parents.empty() && s.ringCe.totalBytes &&
+      totalCallBytes >= peer_ring_ce::kMinCompleteBytes) {
+    check(peer_ring_ce::launch(
+        s.ringCeDeviceChannels, static_cast<char*>(s.ringCeBuf), s.ringCe,
+        s.deviceGatherOrder, s.rank, s.gatherSlots[s.rank], s.ranks, s.dtype,
+        op, input, output, count, s.ringCeSyncers, stream));
+    return;
+  }
   size_t inputBytes =
       count * scalar * (op == NetworkOperation::ReduceScatter ? s.ranks : 1);
-  check(cudaMemcpyAsync(s.staging, input, inputBytes, cudaMemcpyDeviceToDevice,
+  // Bulk gather assembles the full result in prepared storage.
+  // Publish each input at its planned staging slot before any peer reads.
+  // Other operations and the small/tree paths retain their snapshot layout.
+  void* snapshot = s.staging;
+  if (s.parents.empty() && op == NetworkOperation::AllGather &&
+      inputBytes * s.ranks >= kBulkBytes)
+    snapshot = static_cast<unsigned char*>(s.staging) +
+               size_t(s.gatherSlots[s.rank]) * inputBytes;
+  check(cudaMemcpyAsync(snapshot, input, inputBytes, cudaMemcpyDeviceToDevice,
                         stream));
   if (!s.parents.empty()) {
     auto* relay = static_cast<unsigned char*>(s.staging) + s.relayOffset;
@@ -425,6 +776,130 @@ void PeerStagedCollectives::submit(PeerGraphCall const& call,
   }
   barrier<<<1, 32, 0, stream>>>(s.deviceChannels, s.sent, s.ranks - 1);
   check(cudaGetLastError());
+  size_t completeBytes =
+      count * scalar * (op == NetworkOperation::AllReduce ? 1 : s.ranks);
+  if (completeBytes >= kBulkBytes && op != NetworkOperation::ReduceScatter) {
+    // Fetch peers in cyclic order, so ranks visit distinct source GPUs at
+    // each step. Only prepared IPC pointers are used; caller storage is never
+    // registered or shared. All accesses run on the caller's stream, which
+    // preserves stream chaining and owned graph capture without auxiliary
+    // streams or per-call host synchronization.
+    auto copy = [&](void const* source, void* destination, size_t bytes) {
+      if (bytes)
+        check(cudaMemcpyAsync(destination, source, bytes,
+                              cudaMemcpyDeviceToDevice, stream));
+    };
+    auto sync = [&] {
+      barrier<<<1, 32, 0, stream>>>(s.deviceChannels, s.sent, s.ranks - 1);
+      check(cudaGetLastError());
+    };
+    auto* out = static_cast<unsigned char*>(output);
+    size_t shard = count, offset = size_t(s.rank) * count;
+    if (op == NetworkOperation::AllGather) {
+      int slot = s.gatherSlots[s.rank];
+      if (s.gatherPlan.algorithm == PeerGatherAlgorithm::Ring) {
+        int source = s.gatherPlan.sources[0][s.rank];
+        auto* address = static_cast<unsigned char const*>(s.sources[source]);
+        auto* assembled = static_cast<unsigned char*>(s.staging);
+        for (int step = 0; step + 1 < s.ranks; ++step) {
+          // The predecessor acquired this shard in the preceding round (its
+          // own input in round zero). Every round writes a new local slot.
+          int owner = (slot + s.ranks - step - 1) % s.ranks;
+          size_t begin = size_t(owner) * count * scalar;
+          copy(address + begin, assembled + begin, count * scalar);
+          // Publish forwarded data and retire the preceding readers before
+          // any rank advances to the next ring round.
+          sync();
+        }
+      } else {
+        // Each recursive member owns its whole staging-slot group. Source
+        // choices were fixed collectively before qualification.
+        for (int level = 0, width = 1; width < s.ranks; width *= 2, ++level) {
+          int first = slot / (2 * width) * (2 * width);
+          int middle = std::min(first + width, s.ranks);
+          int last = std::min(first + 2 * width, s.ranks);
+          int remoteFirst = slot < middle ? middle : first;
+          int remoteLast = slot < middle ? last : middle;
+          int source = s.gatherPlan.sources[level][s.rank];
+          if (source >= 0) {
+            size_t begin = size_t(remoteFirst) * count * scalar;
+            auto* address =
+                static_cast<unsigned char const*>(s.sources[source]);
+            auto* assembled = static_cast<unsigned char*>(s.staging);
+            copy(address + begin, assembled + begin,
+                 size_t(remoteLast - remoteFirst) * count * scalar);
+          }
+          // Source intervals are immutable during the level. This both retires
+          // their CE readers and publishes the new group, including ragged
+          // tails.
+          sync();
+        }
+      }
+      // One local bitwise kernel restores public logical-rank order. A grid
+      // row owns one shard, so no per-element division or host copy loop is
+      // required, and caller buffers remain unregistered.
+      dim3 grid(unsigned(std::min<size_t>((count + 255) / 256, 256)), s.ranks);
+      if (s.dtype == ScalarType::Float32)
+        restoreGather<<<grid, 256, 0, stream>>>(
+            static_cast<uint32_t const*>(s.staging),
+            static_cast<uint32_t*>(output), s.deviceGatherOrder, count);
+      else
+        restoreGather<<<grid, 256, 0, stream>>>(
+            static_cast<unsigned short const*>(s.staging),
+            static_cast<unsigned short*>(output), s.deviceGatherOrder, count);
+      check(cudaGetLastError());
+    } else {
+      // Balanced contiguous shards also cover nondivisible AllReduce counts.
+      // Counts may be smaller than rank count in the general implementation;
+      // empty shards never launch a kernel or issue a zero-byte copy.
+      if (op == NetworkOperation::AllReduce) {
+        offset = count * s.rank / s.ranks;
+        shard = count * (s.rank + 1) / s.ranks - offset;
+      }
+      auto* local = static_cast<unsigned char*>(s.fetched);
+      for (int step = 0; step < s.ranks; ++step) {
+        int source = (s.rank + step) % s.ranks;
+        auto* address = static_cast<unsigned char const*>(s.sources[source]);
+        copy(address + offset * scalar,
+             local + size_t(source) * s.shardCapacity * scalar, shard * scalar);
+      }
+      void* reduced =
+          op == NetworkOperation::AllReduce
+              ? static_cast<unsigned char*>(s.staging) + s.reducedOffset
+              : output;
+      if (shard) {
+        int blocks = int(std::min<size_t>((shard + 255) / 256, 256));
+        if (s.dtype == ScalarType::Float32)
+          reduceFetched<<<blocks, 256, 0, stream>>>(
+              static_cast<float const*>(s.fetched),
+              static_cast<float*>(reduced), shard, s.shardCapacity, s.ranks);
+        else
+          reduceFetched<<<blocks, 256, 0, stream>>>(
+              static_cast<__nv_bfloat16 const*>(s.fetched),
+              static_cast<__nv_bfloat16*>(reduced), shard, s.shardCapacity,
+              s.ranks);
+        check(cudaGetLastError());
+      }
+      if (op == NetworkOperation::AllReduce) {
+        // Publish completed reductions while leaving the immutable input
+        // snapshots intact. The reduced area is distinct from every source
+        // snapshot, so ranks may finish CE fetches at different times.
+        sync();
+        for (int step = 0; step < s.ranks; ++step) {
+          int source = (s.rank + step) % s.ranks;
+          size_t begin = count * source / s.ranks;
+          size_t elements = count * (source + 1) / s.ranks - begin;
+          auto* address = static_cast<unsigned char const*>(s.sources[source]);
+          copy(address + s.reducedOffset, out + begin * scalar,
+               elements * scalar);
+        }
+      }
+    }
+    // Retire all CE readers before snapshots or reduced shards can be reused
+    // by the next enqueue/graph replay, or released at teardown.
+    sync();
+    return;
+  }
   size_t outputCount =
       count * (op == NetworkOperation::AllGather ? s.ranks : 1);
   int blocks = int(std::min<size_t>((outputCount + 255) / 256, 256));
@@ -457,7 +932,7 @@ void PeerStagedCollectives::record(cudaStream_t stream) {
   auto& s = *impl_;
   check(cudaEventRecord(s.done, stream));
   s.recorded = true;
-  s.lastStream = stream;
+  s.streamOrder.commit();
 }
 size_t PeerStagedCollectives::prepareGraph(
     std::vector<PeerGraphCall> const& calls) {

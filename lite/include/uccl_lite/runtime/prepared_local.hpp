@@ -27,6 +27,14 @@ struct LocalSelection {
   // Execution-rank -> caller-rank mapping, empty when packet is ineligible.
   std::vector<int> peerPacketRankOrder;
   double peerResourceEstimateUs = -1;
+  // Complete immutable executor configuration, including per-level sources.
+  // Retain it for every eligible Peer request sharing that executor, even when
+  // the particular operation does not use its bulk AllGather route.
+  PeerGatherPlan peerGatherPlan;
+  // Active only for bulk AllGather, whose private staging order can differ
+  // from logical public output order.
+  std::vector<int> peerGatherRankOrder;
+  std::string peerGatherIdentity;
   std::string topologyIdentity, executorIdentity, reason;
 };
 struct LocalPreparationOptions {

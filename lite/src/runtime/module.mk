@@ -36,7 +36,7 @@ $(BUILD)/runtime/backend_registry_all.o: src/runtime/backend_registry.cc
 	mkdir -p $(@D)
 	$(CXX) -O3 -std=c++17 -fPIC -MMD -MP -DUCCL_LITE_REGISTER_PEER_PACKET -DUCCL_LITE_REGISTER_HOST_PACKET -DUCCL_LITE_REGISTER_PEER_STAGED -DUCCL_LITE_REGISTER_PREPARED_LOCAL -DUCCL_LITE_REGISTER_NETWORK_HIERARCHY -DUCCL_LITE_REGISTER_PREPARED_DISTRIBUTED -Iinclude -I$(CUDA_HOME)/include -c $< -o $@
 
-$(BUILD)/collectives/peer_staged.o: src/collectives/peer_staged.cu
+$(BUILD)/collectives/peer_staged.o: src/collectives/peer_staged.cu src/collectives/peer_ll.cuh src/collectives/peer_ring_sm.cuh src/collectives/peer_ring_ce.cuh
 	mkdir -p $(@D)
 	$(NVCC) $(NVCC_FLAGS) -std=c++17 -Xcompiler=-fPIC -Iinclude -I$(MSCCLPP_HOME)/include -I$(MSCCLPP_IB_BUILD)/include -MMD -MP -c $< -o $@
 

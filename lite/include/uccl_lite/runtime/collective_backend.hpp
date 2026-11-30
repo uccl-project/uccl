@@ -1,6 +1,7 @@
 #pragma once
 #include "uccl_lite/collective_types.hpp"
 #include "uccl_lite/collectives.h"
+#include "uccl_lite/peer_gather_plan.hpp"
 #include <functional>
 #include <map>
 #include <stdexcept>
@@ -109,6 +110,7 @@ std::vector<BackendRegistration> const& availableBackends();
 BackendRegistration peerPacketBackend();
 BackendRegistration peerStagedBackend();
 BackendRegistration peerStagedBackend(ScalarType dtype);
+BackendRegistration peerStagedBackend(ScalarType dtype, PeerGatherPlan plan);
 BackendRegistration peerTreeBackend(ScalarType dtype, std::vector<int> parents);
 BackendRegistration preparedLocalBackend();
 BackendRegistration preparedLocalBackend(ScalarType dtype);

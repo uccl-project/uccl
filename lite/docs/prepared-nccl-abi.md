@@ -41,19 +41,35 @@ covering sequence, operation/count/dtype, actual alias/alignment, current device
 and mode. The full rank-layout vector must match a prepared request. A single
 rank cannot independently fall back while peers enter an accelerator. This
 agreement has a real cost and can cause a core winner to lose at the ABI level.
+For participants discovered on one host, preparation attempts a shared-memory
+envelope exchange and verifies that every rank mapped the same object. The
+object name is then unlinked. Different hosts or inaccessible/different shared
+memory namespaces retain TCP agreement. Both paths perform the same envelope
+checks and participate in whole-ABI qualification; reports identify the path.
 Reports expose both identities, the timing scope, core choice, attempted/correct/
 admitted flags, all samples and call/resource counters.
 
 ## Native ownership and completion
 
-An unadmitted request, unsupported reduction/dtype, grouped collective, capture
-or local P2P use transfers future execution to native NCCL. Ownership is terminal
-for that communicator. P2P and zero-count calls do not require nonparticipating
-ranks to rendezvous; they mark a local native request, propagated by the next
-global call. Zero-count calls add no CUDA dependency.
+A declared request whose exact operation/count/dtype and all-rank buffer layout
+match preparation may use native NCCL without retiring the other prepared
+requests. This includes explicit `fallbackOnly` requests and candidates rejected
+by timing qualification. These ungrouped, noncaptured eager calls wait for the
+last prepared completion and record their own completion after native enqueue.
+Later prepared calls can therefore consume their outputs on another stream.
+Reports include these calls in `native_calls` and `prepared_native_calls`, while
+`native_owned` remains false. The existing qualified executor pool stays alive;
+the fallback call performs no executor initialization or calibration.
 
-Before native work, the caller stream waits for the final accelerated completion
-event. Grouped native calls may remain deferred until `ncclGroupEnd`, so the
+An undeclared request/layout, unsupported reduction/dtype, grouped collective,
+capture or local P2P use transfers future execution to native NCCL. Ownership is
+terminal for that communicator. P2P and zero-count calls do not require
+nonparticipating ranks to rendezvous; they mark a local native request,
+propagated by the next global call. Zero-count calls add no CUDA dependency.
+
+At terminal handoff, the caller stream waits for the final prepared completion
+event, which may represent either UCCL or managed native work. That event is
+then frozen. Grouped native calls may remain deferred until `ncclGroupEnd`, so the
 adapter does not record completion after each deferred call. Captured native
 calls import the frozen event with `cudaEventWaitExternal`. Its lifetime extends
 through native communicator destruction, including after UCCL resources are
@@ -79,8 +95,8 @@ order within groups and uniform capture status among participating ranks.
 This remains a prepared-communicator integration, not automatic
 application-wide replacement. Undeclared workload discovery, nonblocking
 prepared communicators, concurrent calls on an attached communicator,
-device-side/RMA communication integration and resuming acceleration after native
-ownership are not implemented. Directly bypassing the interposer's native
+device-side/RMA communication integration and resuming acceleration after terminal
+native ownership are not implemented. Directly bypassing the interposer's native
 entry points is outside its ordering contract.
 
 Revoke/shrink require prior release of prepared resources. Native abort cannot
@@ -145,6 +161,13 @@ Source/client/library identities are recorded in
 `build/prepared-abi-artifacts.sha256`. Hardware is the documented dual-NUMA
 Xeon Silver 4410Y/L4 setup; native NCCL is 2.28.7. The delayed library is a
 test-only implementation with a separate artifact identity.
+
+The `managed` checker mode adds declared native-only AR/AG/RS requests between
+admitted requests, dependent buffers on alternating nonblocking streams, delayed
+GPU producers, and route/resource counters. It starts with native execution and
+also captures a terminal native graph after managed fallback, releases UCCL
+resources, and replays the graph with changed inputs. This added mode requires
+new execution records; the historical validation above does not validate it.
 
 The ABI now also dispatches qualified [general direct exchange](prepared-network-runtime.md#qualification).
 When multiple executor keys survive initial ABI qualification, their actual

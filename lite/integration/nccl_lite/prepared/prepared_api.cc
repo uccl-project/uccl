@@ -173,6 +173,14 @@ std::string report(PreparedRuntime const& r, PreparedSelection const& s,
     array(out, c.rails);
     out << ",\"peer_tree_parents\":";
     array(out, c.peerTreeParents);
+    out << ",\"peer_gather_rank_order\":";
+    array(out, c.peerGatherPlan.rankOrder);
+    out << ",\"peer_gather_sources\":[";
+    for (size_t level = 0; level < c.peerGatherPlan.sources.size(); ++level) {
+      if (level) out << ',';
+      array(out, c.peerGatherPlan.sources[level]);
+    }
+    out << ']';
     out << ",\"resource_model_identity\":";
     quoted(out, c.resourceModelIdentity);
     out << ",\"resource_model_reason\":";

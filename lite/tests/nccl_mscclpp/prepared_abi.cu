@@ -30,6 +30,114 @@ __global__ void skew() {
   while (clock64() - start < 200000000) {
   }
 }
+// Native-only declarations force both routing directions independently of
+// performance noise. The existing delayed-native fixture admits the other
+// declarations; its 20-ms host delay is shorter than the delayed GPU producer.
+void managedSequence(ncclComm_t comm, int rank, int ranks,
+                     std::array<cudaStream_t, 2> streams, size_t extent,
+                     float* a, float* b, float* c, float* d) {
+  constexpr size_t count = 64, nativeCount = 257, guard = 64;
+  auto initialize = [&](int generation) {
+    std::vector<float> source(extent, -99), empty(extent, -99);
+    for (size_t i = 0; i < nativeCount; ++i)
+      source[guard + i] = rank + 1 + generation;
+    check(cudaMemcpy(a, source.data(), extent * 4, cudaMemcpyHostToDevice));
+    for (auto p : {b, c, d})
+      check(cudaMemcpy(p, empty.data(), extent * 4, cudaMemcpyHostToDevice));
+  };
+  auto verify = [&](float* pointer, size_t elements, float value) {
+    std::vector<float> actual(extent);
+    check(
+        cudaMemcpy(actual.data(), pointer, extent * 4, cudaMemcpyDeviceToHost));
+    for (size_t i = 0; i < extent; ++i)
+      require(actual[i] == (i >= guard && i - guard < elements ? value : -99),
+              "managed native transition full-buffer/guard mismatch");
+  };
+  auto counters = [&](unsigned accelerated, unsigned native, unsigned prepared,
+                      bool owned, bool resources) {
+    auto text = report(comm);
+    for (auto field : {std::make_pair("accelerated_calls", accelerated),
+                       std::make_pair("native_calls", native),
+                       std::make_pair("prepared_native_calls", prepared)})
+      require(text.find(std::string("\"") + field.first +
+                        "\":" + std::to_string(field.second) + ',') !=
+                  std::string::npos,
+              "managed transition route counter mismatch");
+    require(text.find(std::string("\"native_owned\":") +
+                      (owned ? "true" : "false")) != std::string::npos,
+            "managed native call changed terminal ownership");
+    require(text.find(std::string("\"accelerated_resources\":") +
+                      (resources ? "true" : "false")) != std::string::npos,
+            "managed transition resource lifetime mismatch");
+  };
+  for (int generation = 0; generation < 2; ++generation) {
+    initialize(generation);
+    float sum = ranks * (ranks + 1) / 2 + ranks * generation;
+    if (rank == ranks - 1) skew<<<1, 32, 0, streams[0]>>>();
+    check(cudaGetLastError());
+    // Start with a native request, then alternate dependent producers and
+    // consumers across streams without a host synchronization between calls.
+    nccl(ncclAllReduce(a + guard, b + guard, nativeCount, ncclFloat32, ncclSum,
+                       comm, streams[0]));
+    nccl(pncclAllReduce(b + guard, c + guard, count, ncclFloat32, ncclSum, comm,
+                        streams[1]));
+    nccl(ncclAllGather(c + guard, d + guard, count, ncclFloat32, comm,
+                       streams[0]));
+    nccl(ncclAllGather(b + guard, a + guard, nativeCount, ncclFloat32, comm,
+                       streams[1]));
+    nccl(ncclReduceScatter(d + guard, c + guard, count, ncclFloat32, ncclSum,
+                           comm, streams[0]));
+    if (rank == ranks - 1) skew<<<1, 32, 0, streams[1]>>>();
+    check(cudaGetLastError());
+    nccl(ncclReduceScatter(a + guard, b + guard, nativeCount, ncclFloat32,
+                           ncclSum, comm, streams[1]));
+    nccl(ncclAllReduce(b + guard, c + guard, count, ncclFloat32, ncclSum, comm,
+                       streams[0]));
+    check(cudaStreamSynchronize(streams[0]));
+    verify(a, nativeCount * ranks, sum);
+    verify(b, nativeCount, ranks * sum);
+    verify(c, count, ranks * ranks * sum);
+    verify(d, count * ranks, ranks * sum);
+    counters(4 * (generation + 1), 3 * (generation + 1), 3 * (generation + 1),
+             false, true);
+  }
+  initialize(2);
+  float sum = ranks * (ranks + 1) / 2 + 2 * ranks;
+  if (rank == ranks - 1) skew<<<1, 32, 0, streams[0]>>>();
+  check(cudaGetLastError());
+  nccl(ncclAllReduce(a + guard, b + guard, nativeCount, ncclFloat32, ncclSum,
+                     comm, streams[0]));
+  // Capture is still terminal. Its frozen completion lease must include the
+  // preceding managed native call and survive release of all UCCL resources.
+  cudaGraph_t graph;
+  cudaGraphExec_t executable;
+  check(cudaStreamBeginCapture(streams[1], cudaStreamCaptureModeGlobal));
+  nccl(ncclAllReduce(b + guard, c + guard, count, ncclFloat32, ncclSum, comm,
+                     streams[1]));
+  check(cudaStreamEndCapture(streams[1], &graph));
+  check(cudaGraphInstantiate(&executable, graph, 0));
+  counters(8, 8, 7, true, true);
+  nccl(ucclLiteNcclRelease(comm));
+  for (int replay = 0; replay < 3; ++replay) {
+    if (replay) {
+      std::vector<float> input(extent, -99);
+      for (size_t i = 0; i < nativeCount; ++i) input[guard + i] = sum + replay;
+      check(cudaMemcpy(b, input.data(), extent * 4, cudaMemcpyHostToDevice));
+    }
+    check(cudaGraphLaunch(executable, streams[1]));
+    check(cudaStreamSynchronize(streams[1]));
+    verify(a, nativeCount, rank + 3);
+    verify(b, nativeCount, sum + replay);
+    verify(c, count, ranks * (sum + replay));
+  }
+  check(cudaGraphExecDestroy(executable));
+  check(cudaGraphDestroy(graph));
+  nccl(ncclAllReduce(c + guard, d + guard, count, ncclFloat32, ncclSum, comm,
+                     streams[0]));
+  check(cudaStreamSynchronize(streams[0]));
+  verify(d, count, ranks * ranks * (sum + 2));
+  counters(8, 9, 7, true, false);
+}
 int main(int argc, char** argv) {
   MPI_Init(&argc, &argv);
   int rank, ranks, localRank, localRanks;
@@ -45,13 +153,13 @@ int main(int argc, char** argv) {
         argc == 3 || (argc == 4 && std::string(argv[3]) == "auto"),
         "NATIVE_LIBRARY "
         "group|mixed-group|capture|p2p|layout|zero|reduction|simulate|eager|"
-        "ordinary|fallback");
+        "ordinary|fallback|managed");
     std::string mode = argv[2];
     require(mode == "group" || mode == "capture" || mode == "p2p" ||
                 mode == "layout" || mode == "ordinary" || mode == "fallback" ||
                 mode == "mixed-group" || mode == "zero" ||
                 (mode == "eager" || mode == "portfolio") ||
-                mode == "reduction" || mode == "simulate",
+                mode == "reduction" || mode == "simulate" || mode == "managed",
             "bad mode");
     int visible;
     check(cudaGetDeviceCount(&visible));
@@ -61,7 +169,10 @@ int main(int argc, char** argv) {
     for (auto& stream : streams)
       check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
     constexpr size_t count = 64, guard = 64;
-    size_t extent = std::max(count * size_t(ranks), size_t(257)) + 2 * guard;
+    size_t extent =
+        (mode == "managed" ? 257 * size_t(ranks)
+                           : std::max(count * size_t(ranks), size_t(257))) +
+        2 * guard;
     float *a, *b, *c, *d;
     for (auto pointer : {&a, &b, &c, &d})
       check(cudaMalloc(pointer, extent * 4));
@@ -116,7 +227,7 @@ int main(int argc, char** argv) {
         ucclLiteRequest request{ucclLiteAllReduce, count, layouts.data(),
                                 size_t(ranks), 0};
         std::vector<ucclLiteRequest> requests{request};
-        if ((mode == "eager" || mode == "portfolio")) {
+        if (mode == "eager" || mode == "portfolio" || mode == "managed") {
           auto ag = request;
           ag.operation = ucclLiteAllGather;
           requests.push_back(ag);
@@ -128,6 +239,16 @@ int main(int argc, char** argv) {
           auto tail = request;
           tail.count = 257;
           requests.push_back(tail);
+        }
+        if (mode == "managed") {
+          for (auto operation :
+               {ucclLiteAllReduce, ucclLiteAllGather, ucclLiteReduceScatter}) {
+            auto fallback = request;
+            fallback.operation = operation;
+            fallback.count = 257;
+            fallback.fallbackOnly = 1;
+            requests.push_back(fallback);
+          }
         }
         nccl(ucclLiteNcclPrepare(comm, &id, &options, requests.data(),
                                  requests.size()));
@@ -141,6 +262,13 @@ int main(int argc, char** argv) {
       if (mode != "ordinary" && mode != "fallback")
         require(accelerated,
                 "delayed-native fixture did not admit whole ABI path");
+      if (mode == "managed") {
+        managedSequence(comm, rank, ranks, streams, extent, a, b, c, d);
+        nccl(ucclLiteNcclRelease(comm));
+        if (!rank) std::cout << "FINAL " << report(comm) << '\n';
+        nccl(ncclCommDestroy(comm));
+        continue;
+      }
       initialize(0);
       if (rank == ranks - 1) skew<<<1, 32, 0, streams[0]>>>();
       check(cudaGetLastError());

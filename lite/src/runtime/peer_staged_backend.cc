@@ -5,6 +5,7 @@
 namespace uccl_lite::runtime {
 namespace {
 class Adapter : public CollectiveBackend {
+  std::string configuration_;
   PeerStagedCollectives executor_;
 
  public:
@@ -13,6 +14,11 @@ class Adapter : public CollectiveBackend {
   Adapter(BackendContext const& c, ScalarType dtype, std::vector<int> parents)
       : executor_(c.id, c.rank, c.device, c.ranks, c.capacity, dtype,
                   std::move(parents)) {}
+  Adapter(BackendContext const& c, ScalarType dtype, PeerGatherPlan plan)
+      : configuration_(plan.identity()),
+        executor_(c.id, c.rank, c.device, c.ranks, c.capacity, dtype,
+                  std::move(plan)) {}
+  std::string configurationIdentity() const override { return configuration_; }
   void prepare() override { executor_.prepare(); }
   void enqueue(NetworkOperation op, void const* input, void* output,
                size_t count, cudaStream_t stream) override {
@@ -50,6 +56,14 @@ BackendRegistration peerStagedBackend(ScalarType dtype) {
           [dtype](BackendContext const& c) {
             return std::make_unique<Adapter>(c, dtype);
           }};
+}
+BackendRegistration peerStagedBackend(ScalarType dtype, PeerGatherPlan plan) {
+  auto registration = peerStagedBackend(dtype);
+  registration.create = [dtype,
+                         plan = std::move(plan)](BackendContext const& c) {
+    return std::make_unique<Adapter>(c, dtype, plan);
+  };
+  return registration;
 }
 BackendRegistration peerTreeBackend(ScalarType dtype,
                                     std::vector<int> parents) {

@@ -1,6 +1,7 @@
 #include "uccl_lite/runtime/prepared.hpp"
 #include "uccl_lite/runtime/prepared_local.hpp"
 #include "uccl_lite/runtime/prepared_network.hpp"
+#include "uccl_lite/stream_order.hpp"
 #include <mscclpp/core.hpp>
 #include <algorithm>
 #include <array>
@@ -69,7 +70,13 @@ PreparedSelection report(LocalSelection const& s) {
     c.correct = s.candidateCorrect[i];
     c.samples = s.samples[size_t(kLocalAlternatives[i])];
     c.baselineSamples = s.fallbackSamples[i];
-    if (i == 0) c.resourceEstimateUs = s.peerResourceEstimateUs;
+    if (i == 0) {
+      c.resourceEstimateUs = s.peerResourceEstimateUs;
+      c.executionRankOrder = s.peerGatherRankOrder;
+      c.peerGatherPlan = s.peerGatherPlan;
+      if (!c.peerGatherPlan.rankOrder.empty())
+        c.configurationIdentities.push_back(c.peerGatherPlan.identity());
+    }
     if (i == 2) c.executionRankOrder = s.peerPacketRankOrder;
     if (i == 3) {
       c.peerTreeParents = s.peerTreeParents;
@@ -154,7 +161,7 @@ class PreparedRuntime::Impl {
   uint64_t sequence = 0;
   bool valid = false, recorded = false;
   cudaEvent_t done = nullptr;
-  cudaStream_t last = nullptr;
+  StreamOrder streamOrder;
   struct Plan {
     size_t child;
     PreparedSelection selection;
@@ -448,12 +455,12 @@ class PreparedRuntime::Impl {
     check(cudaStreamIsCapturing(stream, &capture));
     if (capture != cudaStreamCaptureStatusNone)
       throw std::invalid_argument("runtime external capture unsupported");
-    if (recorded && stream != last) check(cudaStreamWaitEvent(stream, done, 0));
+    check(streamOrder.wait(stream, done, recorded));
   }
   void record(cudaStream_t stream) {
     check(cudaEventRecord(done, stream));
     recorded = true;
-    last = stream;
+    streamOrder.commit();
   }
 };
 NetworkId PreparedRuntime::createUniqueId() {

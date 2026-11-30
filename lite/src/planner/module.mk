@@ -63,3 +63,9 @@ $(BUILD)/uccl_lite_peer_profile_check: tests/planner/peer_profile_check.cc $(PLA
 planner-check: $(BUILD)/uccl_lite_direct_plan_check
 $(BUILD)/uccl_lite_direct_plan_check: tests/planner/direct_plan_check.cc $(PLANNER_STATIC)
 	$(CXX) -O2 -std=c++17 -Iinclude $< $(PLANNER_STATIC) -o $@
+
+.PHONY: peer-gather-plan-check
+peer-gather-plan-check: $(BUILD)/uccl_lite_peer_gather_plan_check
+planner-check: $(BUILD)/uccl_lite_peer_gather_plan_check
+$(BUILD)/uccl_lite_peer_gather_plan_check: tests/planner/peer_gather_plan_check.cc include/uccl_lite/peer_gather_plan.hpp $(PLANNER_STATIC)
+	$(CXX) -O2 -std=c++17 -Iinclude $< $(PLANNER_STATIC) -o $@

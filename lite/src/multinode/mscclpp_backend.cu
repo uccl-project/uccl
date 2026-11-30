@@ -1044,6 +1044,9 @@ struct Context {
             size_t dependencyCount = 0;
             checked(cudaStreamGetCaptureInfo(graphBuilder, &status, nullptr,
                                              nullptr, &dependencies,
+#if CUDART_VERSION >= 13000
+                                             nullptr,
+#endif
                                              &dependencyCount));
             if (status != cudaStreamCaptureStatusActive || dependencyCount != 1)
               throw std::runtime_error(
@@ -1186,6 +1189,9 @@ struct Context {
               size_t dependencyCount = 0;
               checked(cudaStreamGetCaptureInfo(graphBuilder, &status, nullptr,
                                                nullptr, &dependencies,
+#if CUDART_VERSION >= 13000
+                                               nullptr,
+#endif
                                                &dependencyCount));
               if (status != cudaStreamCaptureStatusActive ||
                   dependencyCount != 1)

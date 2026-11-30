@@ -46,6 +46,7 @@ struct CandidateEvidence {
   std::vector<double> samples, baselineSamples;
   std::vector<int> executionRankOrder, rails;
   std::vector<int> peerTreeParents;
+  PeerGatherPlan peerGatherPlan;
   double resourceEstimateUs = -1;
   double resourceSerialUs = -1, resourceDependencyUs = -1, resourceLoadUs = -1;
   std::shared_ptr<NetworkProfile const> networkCalibration;

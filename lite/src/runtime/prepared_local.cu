@@ -1,8 +1,10 @@
 #include "qualification.cuh"
 #include "uccl_lite/bootstrap/control.hpp"
+#include "uccl_lite/bootstrap/local_agreement.hpp"
 #include "uccl_lite/hardware_calibration.hpp"
 #include "uccl_lite/runtime/build_identity.hpp"
 #include "uccl_lite/runtime/prepared_local.hpp"
+#include "uccl_lite/stream_order.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -48,15 +50,18 @@ class PreparedLocalRuntime::Impl {
   BackendContext context;
   LocalPreparationOptions options;
   std::unique_ptr<bootstrap::HostControl> control;
+  std::unique_ptr<bootstrap::LocalAgreement> localAgreement;
+  bool localAgreementAttempted = false;
   Topology topology;
   std::string topologyIdentity, executorIdentity, fallbackIdentity;
   std::unique_ptr<CollectiveBackend> peer, host, packet, tree;
   std::vector<int> treeParents;
+  PeerGatherPlan gatherPlan;
   std::vector<LocalSelection> plans;
   bool probed = false, recorded = false;
   bool preparationValid = false;
   cudaEvent_t done = nullptr;
-  cudaStream_t lastStream = nullptr;
+  StreamOrder streamOrder;
   static constexpr size_t absent = std::numeric_limits<size_t>::max();
   struct GraphBinding {
     size_t plan, executable = absent;
@@ -104,6 +109,43 @@ class PreparedLocalRuntime::Impl {
     return all;
   }
   void barrier() { (void)gather(1); }
+  void ensureLocalAgreement() {
+    if (localAgreementAttempted || context.ranks < 2) return;
+    localAgreementAttempted = true;
+    std::array<char, 128> name{};
+    try {
+      if (context.rank == 0) {
+        localAgreement =
+            bootstrap::LocalAgreement::create(context.ranks, sizeof(int));
+        std::strncpy(name.data(), localAgreement->name().c_str(),
+                     name.size() - 1);
+      }
+    } catch (std::exception const&) {
+      localAgreement.reset();
+    }
+    control->broadcast(name.data(), name.size());
+    if (!name[0]) return;
+    try {
+      if (context.rank != 0)
+        localAgreement = bootstrap::LocalAgreement::attach(
+            name.data(), context.rank, context.ranks, sizeof(int));
+    } catch (std::exception const&) {
+      localAgreement.reset();
+    }
+    auto ids = gather(localAgreement ? localAgreement->identity()
+                                     : bootstrap::LocalAgreement::Identity{});
+    bool shared = std::all_of(ids.begin(), ids.end(), [&](auto x) {
+      return x.inode && x.inode == ids[0].inode && x.device == ids[0].device;
+    });
+    if (localAgreement) localAgreement->unlink();
+    if (!shared) localAgreement.reset();
+  }
+  void fastBarrier() {
+    if (localAgreement)
+      localAgreement->barrier();
+    else
+      barrier();
+  }
   CollectiveBackend* backend(LocalBackend kind) {
     return kind == LocalBackend::PeerTree     ? tree.get()
            : kind == LocalBackend::Fallback   ? options.fallback.backend.get()
@@ -173,7 +215,7 @@ class PreparedLocalRuntime::Impl {
     // recovery through a cache hit following a failed preparation.
     for (auto const& p : plans) {
       if (p.backend == LocalBackend::Peer && !peer)
-        peer = create(peerStagedBackend(options.dtype));
+        peer = create(peerStagedBackend(options.dtype, gatherPlan));
       if (p.backend == LocalBackend::Host && !host)
         host = create(hostPacketBackend());
       if (p.backend == LocalBackend::PeerPacket && !packet)
@@ -362,6 +404,56 @@ class PreparedLocalRuntime::Impl {
     if (!success) throw std::runtime_error("local resource calibration failed");
     probed = true;
   }
+  void prepareGatherRoute() {
+    if (!gatherPlan.rankOrder.empty()) return;
+    resources();
+    std::array<int, 32> order;
+    std::array<int, 160> sources;
+    order.fill(-1);
+    sources.fill(-1);
+    int ready = 1, algorithm = int(PeerGatherAlgorithm::Recursive);
+    if (context.rank == 0) {
+      try {
+        auto selected = selectPeerGatherPlan(topology, context.capacity);
+        algorithm = int(selected.algorithm);
+        std::copy(selected.rankOrder.begin(), selected.rankOrder.end(),
+                  order.begin());
+        for (size_t level = 0; level < selected.sources.size(); ++level)
+          std::copy(selected.sources[level].begin(),
+                    selected.sources[level].end(),
+                    sources.begin() + 32 * level);
+      } catch (std::exception const&) {
+        ready = 0;
+      }
+    }
+    control->broadcast(&ready, sizeof(ready));
+    if (!ready)
+      throw std::runtime_error("peer gather route preparation failed");
+    control->broadcast(&algorithm, sizeof(algorithm));
+    control->broadcast(order.data(), sizeof(order));
+    control->broadcast(sources.data(), sizeof(sources));
+    PeerGatherPlan selected;
+    selected.algorithm = PeerGatherAlgorithm(algorithm);
+    selected.rankOrder.assign(order.begin(), order.begin() + context.ranks);
+    int levels = selected.algorithm == PeerGatherAlgorithm::Ring
+                     ? 1
+                     : peerGatherLevels(context.ranks);
+    for (int level = 0; level < levels; ++level)
+      selected.sources.emplace_back(
+          sources.begin() + 32 * level,
+          sources.begin() + 32 * level + context.ranks);
+    validatePeerGatherPlan(selected, context.ranks);
+    gatherPlan = std::move(selected);
+  }
+  void reportGatherRoute(LocalSelection& result) const {
+    if (result.peerEligible) result.peerGatherPlan = gatherPlan;
+    if (result.peerEligible &&
+        result.request.operation == NetworkOperation::AllGather &&
+        workload(result.request).bytes >= (1UL << 20)) {
+      result.peerGatherRankOrder = gatherPlan.rankOrder;
+      result.peerGatherIdentity = gatherPlan.identity();
+    }
+  }
   bool hostEligible() {
     bool eligible =
         options.dtype == ScalarType::BFloat16 && options.allowHost &&
@@ -400,10 +492,11 @@ class PreparedLocalRuntime::Impl {
             graph ? makeGraph(backend, request, probe.input(), probe.output())
                   : absent};
     bool correct = true;
+    int timingReps = workload(request).bytes <= (256UL << 10) ? 4 : 1;
     for (int iteration = 0; iteration < 5; ++iteration, ++seed) {
       probe.initialize(seed);
       check(cudaStreamSynchronize(probe.stream));
-      barrier();
+      fastBarrier();
       auto start = std::chrono::steady_clock::now();
       if (graph)
         backend.launchGraph(scope.handle, probe.stream);
@@ -414,9 +507,6 @@ class PreparedLocalRuntime::Impl {
       double us = std::chrono::duration<double, std::micro>(
                       std::chrono::steady_clock::now() - start)
                       .count();
-      auto times = gather(us);
-      if (iteration >= 2)
-        samples.push_back(*std::max_element(times.begin(), times.end()));
       check(cudaMemsetAsync(probe.wrong, 0, sizeof(unsigned), probe.stream));
       probe.verify(seed);
       unsigned wrong;
@@ -426,6 +516,29 @@ class PreparedLocalRuntime::Impl {
       auto errors = gather(wrong);
       correct &= std::all_of(errors.begin(), errors.end(),
                              [](unsigned e) { return !e; });
+      if (iteration >= 2 && timingReps > 1) {
+        // Symmetric mini-batch for tiny requests reduces single-call OS/KVM
+        // scheduling spikes equally on both candidate and native baselines.
+        probe.initialize(seed);
+        check(cudaStreamSynchronize(probe.stream));
+        fastBarrier();
+        auto bstart = std::chrono::steady_clock::now();
+        for (int rep = 0; rep < timingReps; ++rep) {
+          if (graph)
+            backend.launchGraph(scope.handle, probe.stream);
+          else
+            backend.enqueue(request.operation, probe.input(), probe.output(),
+                            request.count, probe.stream);
+        }
+        check(cudaStreamSynchronize(probe.stream));
+        us = std::chrono::duration<double, std::micro>(
+                 std::chrono::steady_clock::now() - bstart)
+                 .count() /
+             double(timingReps);
+      }
+      auto times = gather(us);
+      if (iteration >= 2)
+        samples.push_back(*std::max_element(times.begin(), times.end()));
     }
     if (scope.handle != absent) {
       backend.releaseGraph(scope.handle);
@@ -456,7 +569,7 @@ class PreparedLocalRuntime::Impl {
     return std::find(votes.begin(), votes.end(), 0) == votes.end();
   }
   BackendRegistration alternative(size_t index) {
-    if (index == 0) return peerStagedBackend(options.dtype);
+    if (index == 0) return peerStagedBackend(options.dtype, gatherPlan);
     if (index == 1) return hostPacketBackend();
     if (index == 2) return peerPacketBackend();
     if (index == 3) return peerTreeBackend(options.dtype, treeParents);
@@ -476,8 +589,10 @@ class PreparedLocalRuntime::Impl {
     result.hostEligible = !graph && !fallbackOnly && hostEligible();
     result.peerPacketEligible =
         !graph && !fallbackOnly && packetEligible(request);
+    ensureLocalAgreement();
     bool treeEligible =
-        !fallbackOnly && options.allowPeer && options.allowPeerTree &&
+        !fallbackOnly && !result.peerEligible && options.allowPeer &&
+        options.allowPeerTree &&
         choosePlan(
             topology, workload(request), false,
             {treePeerCandidate(topology, workload(request),
@@ -497,10 +612,13 @@ class PreparedLocalRuntime::Impl {
     }
     if (result.peerEligible || result.peerTreeEligible) {
       resources();
+      if (result.peerEligible) prepareGatherRoute();
+      reportGatherRoute(result);
       if (context.rank == 0) {
         auto w = workload(request);
         auto estimate =
-            choosePlan(topology, w, false, {stagedPeerCandidate(topology, w)})
+            choosePlan(topology, w, false,
+                       {stagedPeerCandidate(topology, w, gatherPlan)})
                 .candidates[0];
         if (estimate.estimated)
           result.peerResourceEstimateUs = estimate.microseconds;
@@ -603,7 +721,7 @@ class PreparedLocalRuntime::Impl {
                          [&](auto const& p) { return p.backend == kind; });
     };
     if (needed(LocalBackend::Peer))
-      peer = create(peerStagedBackend(options.dtype));
+      peer = create(peerStagedBackend(options.dtype, gatherPlan));
     if (needed(LocalBackend::Host)) host = create(hostPacketBackend());
     if (needed(LocalBackend::PeerPacket)) packet = create(peerPacketBackend());
     if (needed(LocalBackend::PeerTree))
@@ -674,8 +792,9 @@ size_t PreparedLocalRuntime::preparePlan(LocalRequest const& request,
   if (!peerEligible)
     throw std::invalid_argument(
         "no supported peer baseline for requested dtype/topology");
+  s.prepareGatherRoute();
   if (!s.peer) {
-    s.peer = s.create(peerStagedBackend(s.options.dtype));
+    s.peer = s.create(peerStagedBackend(s.options.dtype, s.gatherPlan));
     if (!s.done)
       check(cudaEventCreateWithFlags(&s.done, cudaEventDisableTiming));
   }
@@ -684,11 +803,13 @@ size_t PreparedLocalRuntime::preparePlan(LocalRequest const& request,
   selected.request = request;
   selected.graph = graph;
   selected.peerEligible = true;
+  s.reportGatherRoute(selected);
   selected.topologyIdentity = s.topologyIdentity;
   selected.executorIdentity = s.executorIdentity;
   if (s.context.rank == 0) {
     auto estimates =
-        choosePlan(s.topology, w, false, {stagedPeerCandidate(s.topology, w)});
+        choosePlan(s.topology, w, false,
+                   {stagedPeerCandidate(s.topology, w, s.gatherPlan)});
     if (estimates.candidates[0].estimated)
       selected.peerResourceEstimateUs = estimates.candidates[0].microseconds;
   }
@@ -786,14 +907,13 @@ void PreparedLocalRuntime::enqueue(size_t plan, void const* input, void* output,
   check(cudaStreamIsCapturing(stream, &capture));
   if (capture != cudaStreamCaptureStatusNone)
     throw std::invalid_argument("prepared local capture is not qualified");
-  if (s.recorded && stream != s.lastStream)
-    check(cudaStreamWaitEvent(stream, s.done, 0));
+  check(s.streamOrder.wait(stream, s.done, s.recorded));
   auto* backend = s.backend(p.backend);
   if (!backend) throw std::logic_error("prepared backend is absent");
   backend->enqueue(p.request.operation, input, output, p.request.count, stream);
   check(cudaEventRecord(s.done, stream));
   s.recorded = true;
-  s.lastStream = stream;
+  s.streamOrder.commit();
 }
 size_t PreparedLocalRuntime::prepareGraph(LocalRequest const& request,
                                           void const* input, void* output) {
@@ -830,13 +950,12 @@ void PreparedLocalRuntime::launchGraph(size_t graph, cudaStream_t stream) {
   check(cudaStreamIsCapturing(stream, &capture));
   if (capture != cudaStreamCaptureStatusNone)
     throw std::invalid_argument("owned graph launch rejects external capture");
-  if (s.recorded && stream != s.lastStream)
-    check(cudaStreamWaitEvent(stream, s.done, 0));
+  check(s.streamOrder.wait(stream, s.done, s.recorded));
   s.backend(s.plans[binding.plan].backend)
       ->launchGraph(binding.executable, stream);
   check(cudaEventRecord(s.done, stream));
   s.recorded = true;
-  s.lastStream = stream;
+  s.streamOrder.commit();
 }
 void PreparedLocalRuntime::releaseGraph(size_t graph) {
   auto& s = *impl_;

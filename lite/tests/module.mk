@@ -271,3 +271,14 @@ $(BUILD)/uccl_lite_direct_calibration_check: tests/collectives/direct_calibratio
 .PHONY: direct-cache-check
 
 .PHONY: direct-calibration-check
+
+.PHONY: local-agreement-check
+local-agreement-check: $(BUILD)/uccl_lite_local_agreement_check
+	$(BUILD)/uccl_lite_local_agreement_check
+$(BUILD)/uccl_lite_local_agreement_check: tests/nccl_mscclpp/local_agreement.cc include/uccl_lite/bootstrap/local_agreement.hpp | $(BUILD)
+	$(CXX) -O2 -std=c++17 -pthread -Iinclude $< -o $@
+
+.PHONY: stream-lifetime-check
+stream-lifetime-check: $(BUILD)/uccl_lite_stream_lifetime_check
+$(BUILD)/uccl_lite_stream_lifetime_check: tests/collectives/stream_lifetime_check.cu $(BUILD)/runtime/libuccl_lite_prepared.so $(BUILD)/integration/native_fallback.o
+	$(NVCC) $(NVCC_FLAGS) -std=c++17 -Iinclude -Iintegration/nccl_lite/prepared -I$(NCCL_HOME)/include $(MPI_INC) $< $(BUILD)/integration/native_fallback.o -L$(BUILD)/runtime -luccl_lite_prepared -Xlinker=-rpath=$(abspath $(BUILD)/runtime) -L$(NCCL_HOME)/lib -lnccl -Xlinker=-rpath=$(NCCL_HOME)/lib $(MPI_LIB) -lpthread -ldl -o $@

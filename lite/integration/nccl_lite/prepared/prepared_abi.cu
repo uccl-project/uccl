@@ -4,6 +4,7 @@
 #include "prepared_abi.h"
 #include "qualification.cuh"
 #include "uccl_lite/bootstrap/control.hpp"
+#include "uccl_lite/bootstrap/local_agreement.hpp"
 #include "uccl_lite/local_plan.hpp"
 #include "uccl_lite/runtime/build_identity.hpp"
 #include "uccl_lite/runtime/network_identity.hpp"
@@ -149,6 +150,8 @@ struct State {
   ncclDataType_t dtype;
   ScalarType scalar;
   std::shared_ptr<mscclpp::TcpBootstrap> control;
+  std::unique_ptr<bootstrap::LocalAgreement> localAgreement;
+  bool sameHost = false;
   CallerFallback baseline;
   std::vector<Entry> entries;
   std::map<std::string, std::unique_ptr<CollectiveBackend>> executors;
@@ -159,7 +162,13 @@ struct State {
   bool localNative = false, nativeAgreed = false;
   size_t trial = SIZE_MAX;
   uint64_t sequence = 0, acceleratedCalls = 0, nativeCalls = 0, guardCalls = 0;
+  uint64_t preparedNativeCalls = 0;
   std::atomic<bool> aborted{false};
+  enum class Route { Accelerated, PreparedNative, TerminalNative };
+  struct Decision {
+    Route route;
+    size_t entry = SIZE_MAX;
+  };
   struct Vote {
     uint64_t sequence = 0;
     size_t count = 0;
@@ -185,6 +194,41 @@ struct State {
     NetworkId value{};
     if (!context.rank) value = PreparedRuntime::createUniqueId();
     return gather(value).front();
+  }
+  void prepareAgreement() {
+    if (!sameHost) return;
+    std::array<char, 128> name{};
+    try {
+      if (!context.rank) {
+        localAgreement =
+            bootstrap::LocalAgreement::create(context.ranks, sizeof(Vote));
+        std::strncpy(name.data(), localAgreement->name().c_str(),
+                     name.size() - 1);
+      }
+    } catch (std::exception const&) {
+      localAgreement.reset();
+    }
+    control->broadcast(name.data(), name.size(), 0);
+    if (!name[0]) return;
+    try {
+      if (context.rank)
+        localAgreement = bootstrap::LocalAgreement::attach(
+            name.data(), context.rank, context.ranks, sizeof(Vote));
+    } catch (std::exception const&) {
+      localAgreement.reset();
+    }
+    // A common hostname does not imply a common /dev/shm namespace.
+    // Keep TCP if any rank failed to map the identical shared object.
+    auto identities =
+        gather(localAgreement ? localAgreement->identity()
+                              : bootstrap::LocalAgreement::Identity{});
+    bool shared =
+        std::all_of(identities.begin(), identities.end(), [&](auto x) {
+          return x.inode && x.inode == identities[0].inode &&
+                 x.device == identities[0].device;
+        });
+    if (localAgreement) localAgreement->unlink();
+    if (!shared) localAgreement.reset();
   }
   std::string identity() const {
     std::ostringstream out;
@@ -259,10 +303,10 @@ struct State {
   // Every global call uses the same fixed-size envelope until native ownership
   // is agreed. P2P marks a local request; the next global envelope propagates
   // it.
-  size_t decide(int operation, void const* input, void* output, size_t count,
-                ncclDataType_t type, bool sum, cudaStream_t stream) {
+  Decision decide(int operation, void const* input, void* output, size_t count,
+                  ncclDataType_t type, bool sum, cudaStream_t stream) {
     if (aborted) throw std::logic_error("prepared communicator aborted");
-    if (nativeAgreed) return SIZE_MAX;
+    if (nativeAgreed) return {Route::TerminalNative};
     if (preparing && trial == SIZE_MAX)
       throw std::logic_error("prepared ABI is not ready");
     cudaStreamCaptureStatus capture;
@@ -284,7 +328,10 @@ struct State {
     local.grouped = groupDepth != 0;
     local.captured = capture != cudaStreamCaptureStatusNone;
     votes[context.rank] = local;
-    control->allGather(votes.data(), sizeof(Vote));
+    if (localAgreement)
+      localAgreement->allGather(&local, votes.data());
+    else
+      control->allGather(votes.data(), sizeof(Vote));
     if (aborted) throw std::logic_error("prepared communicator aborted");
     for (int r = 0; r < context.ranks; ++r)
       if (votes[r].grouped != local.grouped ||
@@ -305,7 +352,7 @@ struct State {
     if (!native)
       for (size_t i = 0; i < entries.size(); ++i) {
         auto const& e = entries[i];
-        if ((trial == SIZE_MAX ? !e.admitted : i != trial) ||
+        if ((trial != SIZE_MAX && i != trial) ||
             int(e.request.operation) != operation || e.request.count != count)
           continue;
         bool match = true;
@@ -322,29 +369,65 @@ struct State {
         throw std::invalid_argument(
             "ABI trial metadata did not match prepared request");
       localNative = nativeAgreed = true;
+      return {Route::TerminalNative};
     }
-    return chosen;
+    // An exact declared eager request can retain native execution without
+    // retiring the other prepared requests. Missing signatures and unsupported
+    // native modes still take the terminal path above.
+    if (trial == SIZE_MAX && !entries[chosen].admitted)
+      return {Route::PreparedNative, chosen};
+    return {Route::Accelerated, chosen};
   }
   template <class F>
   ncclResult_t dispatch(int op, void const* in, void* out, size_t count,
                         ncclDataType_t type, bool sum, cudaStream_t stream,
                         F fallback) {
-    size_t chosen = decide(op, in, out, count, type, sum, stream);
-    if (chosen == SIZE_MAX) {
+    auto decision = decide(op, in, out, count, type, sum, stream);
+    if (decision.route == Route::TerminalNative) {
       beforeNative(stream);
       ++nativeCalls;
       Internal scope;
       return fallback();
     }
-    auto& executor = executors.at(entries[chosen].executorKey);
     if (appWork) cudaCheck(cudaStreamWaitEvent(stream, completion->event, 0));
+    if (decision.route == Route::PreparedNative) {
+      ++nativeCalls;
+      ++preparedNativeCalls;
+      ncclResult_t status;
+      try {
+        Internal scope;
+        status = fallback();
+      } catch (...) {
+        localNative = true;
+        throw;
+      }
+      if (status != ncclSuccess) {
+        // A failed native operation is not permission to resume acceleration.
+        // The next global envelope propagates this terminal local request.
+        localNative = true;
+        return status;
+      }
+      try {
+        // Only blocking, noncaptured, ungrouped eager calls reach this branch.
+        // Native enqueue has finished, so this event includes its actual work.
+        cudaCheck(cudaEventRecord(completion->event, stream));
+      } catch (...) {
+        localNative = true;
+        throw;
+      }
+      appWork = true;
+      return ncclSuccess;
+    }
+    auto& executor = executors.at(entries[decision.entry].executorKey);
     {
       Internal scope;
       executor->enqueue(NetworkOperation(op), in, out, count, stream);
     }
     cudaCheck(cudaEventRecord(completion->event, stream));
+    // Qualification must include the dependency used by subsequent real calls.
+    // Its completed event is retired before publishing the prepared state.
+    appWork = true;
     if (trial == SIZE_MAX) {
-      appWork = true;
       ++acceleratedCalls;
     }
     return ncclSuccess;
@@ -355,13 +438,32 @@ struct State {
     c.localDevices = devices;
     return c;
   }
+  PeerGatherPlan const& peerPlan(PreparedSelection const& selected) const {
+    for (auto const& candidate : selected.candidates)
+      if (candidate.backend == RuntimeBackend::Peer) {
+        validatePeerGatherPlan(candidate.peerGatherPlan, context.ranks);
+        return candidate.peerGatherPlan;
+      }
+    throw std::invalid_argument("qualified peer executor has no typed route");
+  }
+  std::string executorKey(PreparedSelection const& selected) const {
+    auto key = std::to_string(int(selected.backend));
+    if (selected.backend == RuntimeBackend::Peer)
+      key += ':' + peerPlan(selected).identity();
+    if (selected.backend == RuntimeBackend::PeerTree)
+      for (auto const& candidate : selected.candidates)
+        if (candidate.backend == RuntimeBackend::PeerTree)
+          for (auto parent : candidate.peerTreeParents)
+            key += ':' + std::to_string(parent);
+    return key;
+  }
   std::unique_ptr<CollectiveBackend> create(Entry const& e) {
     auto c = backendContext();
     std::unique_ptr<CollectiveBackend> result;
     Internal scope;
     switch (e.core.backend) {
       case RuntimeBackend::Peer:
-        result = peerStagedBackend(scalar).create(c);
+        result = peerStagedBackend(scalar, peerPlan(e.core)).create(c);
         break;
       case RuntimeBackend::Host:
         result = hostPacketBackend().create(c);
@@ -393,6 +495,9 @@ struct State {
             "caller is not an ABI acceleration candidate");
     }
     result->prepare();
+    if (e.core.backend == RuntimeBackend::Peer)
+      agree(result->configurationIdentity() == peerPlan(e.core).identity(),
+            "ABI peer configuration differs from qualified plan");
     if (e.core.backend == RuntimeBackend::DirectExchange) {
       bool matched = false;
       for (auto const& candidate : e.core.candidates)
@@ -445,6 +550,7 @@ void State::qualify() {
     localNative = nativeAgreed = true;
     return;
   }
+  prepareAgreement();
   int identityReady = 1;
   try {
     preparedIdentity = identity();
@@ -479,10 +585,18 @@ void State::qualify() {
     int seed = 0;
     auto block = [&](bool candidate) {
       bool correct = true;
+      size_t reqBytes =
+          e.request.count * scalarBytes(scalar) *
+          (e.request.operation == NetworkOperation::AllReduce ? 1
+                                                              : context.ranks);
+      int timingReps = reqBytes <= (256UL << 10) ? 4 : 1;
       for (int iteration = 0; iteration < 5; ++iteration, ++seed) {
         probe.initialize(seed);
         cudaCheck(cudaStreamSynchronize(probe.stream));
-        control->barrier();
+        if (localAgreement)
+          localAgreement->barrier();
+        else
+          control->barrier();
         auto start = std::chrono::steady_clock::now();
         if (candidate) {
           api().check(abiCall(*this, e.request, probe.input(), probe.output(),
@@ -496,10 +610,6 @@ void State::qualify() {
         double us = std::chrono::duration<double, std::micro>(
                         std::chrono::steady_clock::now() - start)
                         .count();
-        auto durations = gather(us);
-        if (iteration >= 2)
-          (candidate ? dispatchSamples : nativeSamples)
-              .push_back(*std::max_element(durations.begin(), durations.end()));
         cudaCheck(
             cudaMemsetAsync(probe.wrong, 0, sizeof(unsigned), probe.stream));
         probe.verify(seed);
@@ -510,6 +620,36 @@ void State::qualify() {
         auto errors = gather(wrong);
         correct &= std::all_of(errors.begin(), errors.end(),
                                [](auto n) { return n == 0; });
+        if (iteration >= 2 && timingReps > 1) {
+          probe.initialize(seed);
+          cudaCheck(cudaStreamSynchronize(probe.stream));
+          if (localAgreement)
+            localAgreement->barrier();
+          else
+            control->barrier();
+          auto bstart = std::chrono::steady_clock::now();
+          for (int rep = 0; rep < timingReps; ++rep) {
+            if (candidate)
+              api().check(abiCall(*this, e.request, probe.input(),
+                                  probe.output(), probe.stream));
+            else
+              api().check(native(e.request.operation, probe.input(),
+                                 probe.output(), e.request.count,
+                                 probe.stream));
+          }
+          if (candidate)
+            executors.at(e.executorKey)->synchronize();
+          else
+            cudaCheck(cudaStreamSynchronize(probe.stream));
+          us = std::chrono::duration<double, std::micro>(
+                   std::chrono::steady_clock::now() - bstart)
+                   .count() /
+               double(timingReps);
+        }
+        auto durations = gather(us);
+        if (iteration >= 2)
+          (candidate ? dispatchSamples : nativeSamples)
+              .push_back(*std::max_element(durations.begin(), durations.end()));
       }
       return correct;
     };
@@ -585,6 +725,8 @@ void State::qualify() {
       any = true;
       if (!executors.count(e.executorKey)) executors[e.executorKey] = create(e);
     }
+  if (appWork) cudaCheck(cudaEventSynchronize(completion->event));
+  appWork = false;
   preparing = false;
   localNative = nativeAgreed = !any;
 }
@@ -874,23 +1016,13 @@ ncclResult_t ucclLiteNcclPrepare(ncclComm_t comm, ucclLiteUniqueId const* id,
           Entry e;
           e.request = request;
           e.core = core.selection(plan);
-          e.executorKey = std::to_string(int(e.core.backend));
-          for (auto const& candidate : e.core.candidates)
-            if (e.core.backend == RuntimeBackend::PeerTree &&
-                candidate.backend == RuntimeBackend::PeerTree)
-              for (auto p : candidate.peerTreeParents)
-                e.executorKey += ':' + std::to_string(p);
+          e.executorKey = state->executorKey(e.core);
           state->entries.push_back(std::move(e));
         }
         for (size_t i = 0; i < state->entries.size(); ++i) {
           auto& entry = state->entries[i];
           entry.core = core.selection(corePlans[i]);
-          entry.executorKey = std::to_string(int(entry.core.backend));
-          for (auto const& candidate : entry.core.candidates)
-            if (entry.core.backend == RuntimeBackend::PeerTree &&
-                candidate.backend == RuntimeBackend::PeerTree)
-              for (auto p : candidate.peerTreeParents)
-                entry.executorKey += ':' + std::to_string(p);
+          entry.executorKey = state->executorKey(entry.core);
         }
         // Per-process CUDA ordinals need not match another rank's view.
         int visible;
@@ -912,6 +1044,7 @@ ncclResult_t ucclLiteNcclPrepare(ncclComm_t comm, ucclLiteUniqueId const* id,
           }
         if (core.placement().domain == RuntimeDomain::Distributed)
           std::sort(state->devices.begin(), state->devices.end());
+        state->sameHost = core.placement().domain == RuntimeDomain::Local;
       }
       state->qualify();
       return ncclSuccess;
@@ -952,10 +1085,13 @@ ncclResult_t ucclLiteNcclReport(ncclComm_t comm, char* buffer, size_t* bytes) {
     } else {
       out << std::setprecision(17)
           << "{\"native_owned\":" << (s->nativeAgreed ? "true" : "false")
+          << ",\"agreement\":\""
+          << (s->localAgreement ? "shared-memory" : "tcp") << '"'
           << ",\"accelerated_resources\":"
           << (!s->executors.empty() ? "true" : "false")
           << ",\"accelerated_calls\":" << s->acceleratedCalls
           << ",\"native_calls\":" << s->nativeCalls
+          << ",\"prepared_native_calls\":" << s->preparedNativeCalls
           << ",\"guard_calls\":" << s->guardCalls
           << ",\"automatic_init\":" << (!note.empty() ? "true" : "false")
           << ",\"init_status\":";
@@ -976,6 +1112,56 @@ ncclResult_t ucclLiteNcclReport(ncclComm_t comm, char* buffer, size_t* bytes) {
             << (!e.nativeSamples.empty() ? "true" : "false")
             << ",\"correct\":" << (e.correct ? "true" : "false")
             << ",\"admitted\":" << (e.admitted ? "true" : "false");
+        out << ",\"executor_key\":";
+        jsonString(out, e.executorKey);
+        out << ",\"qualified_executor_configuration\":";
+        jsonString(out, e.core.backend == RuntimeBackend::Peer
+                            ? s->peerPlan(e.core).identity()
+                            : std::string{});
+        out << ",\"executor_configuration\":";
+        auto executor = s->executors.find(e.executorKey);
+        jsonString(out, executor == s->executors.end()
+                            ? std::string{}
+                            : executor->second->configurationIdentity());
+        out << ",\"core_reason\":";
+        jsonString(out, e.core.reason);
+        out << ",\"core_candidates\":[";
+        for (size_t j = 0; j < e.core.candidates.size(); ++j) {
+          if (j) out << ',';
+          auto const& candidate = e.core.candidates[j];
+          out << "{\"backend\":" << int(candidate.backend)
+              << ",\"eligible\":" << (candidate.eligible ? "true" : "false")
+              << ",\"correct\":" << (candidate.correct ? "true" : "false");
+          auto integers = [&](std::vector<int> const& values) {
+            out << '[';
+            for (size_t k = 0; k < values.size(); ++k) {
+              if (k) out << ',';
+              out << values[k];
+            }
+            out << ']';
+          };
+          out << ",\"peer_gather_rank_order\":";
+          integers(candidate.peerGatherPlan.rankOrder);
+          out << ",\"peer_gather_sources\":[";
+          for (size_t level = 0;
+               level < candidate.peerGatherPlan.sources.size(); ++level) {
+            if (level) out << ',';
+            integers(candidate.peerGatherPlan.sources[level]);
+          }
+          out << ']';
+          for (auto p :
+               {std::make_pair("native_us", &candidate.baselineSamples),
+                std::make_pair("candidate_us", &candidate.samples)}) {
+            out << ",\"" << p.first << "\":[";
+            for (size_t k = 0; k < p.second->size(); ++k) {
+              if (k) out << ',';
+              out << (*p.second)[k];
+            }
+            out << ']';
+          }
+          out << '}';
+        }
+        out << ']';
         out << ",\"pool_correct\":" << (e.poolCorrect ? "true" : "false");
         for (auto p : {std::make_pair("native_us", &e.nativeSamples),
                        {"dispatch_us", &e.dispatchSamples},

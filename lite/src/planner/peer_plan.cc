@@ -1,9 +1,11 @@
 #include "uccl_lite/peer_plan.hpp"
 #include "uccl_lite/local_plan.hpp"
+#include "uccl_lite/peer_gather_plan.hpp"
 #include "uccl_lite/peer_tree.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <queue>
 #include <set>
@@ -12,6 +14,7 @@
 
 namespace uccl_lite {
 namespace {
+enum class WireProtocol { CalibratedPath, IpcCeFetch, Ll16Packet };
 class Model {
  public:
   Topology const& t;
@@ -25,7 +28,8 @@ class Model {
     stage.demands.push_back({resource, bytes});
   }
   void wire(int source, int destination, size_t bytes,
-            PathKind kind = PathKind::PeerRead) {
+            PathKind kind = PathKind::PeerRead,
+            WireProtocol protocol = WireProtocol::CalibratedPath) {
     if (!bytes || source == destination) return;
     if (t.gpuNodes.size() != t.devices.size()) {
       stage.demands.push_back({"missing:peer-path", bytes});
@@ -36,8 +40,20 @@ class Model {
         t.paths.begin(), t.paths.end(), [&](HardwarePath const& p) {
           return p.source == start && p.destination == end && p.kind == kind;
         });
-    bool measuredPath = path != t.paths.end();
+    // Source-initiated PeerCopy and vector PeerWrite probes do not qualify
+    // destination-initiated IPC CE reads or LL16 packet publication. Keep
+    // those operations unknown while retaining their physical cut traffic.
+    bool unmeasured = protocol != WireProtocol::CalibratedPath;
+    bool measuredPath = !unmeasured && path != t.paths.end();
     if (measuredPath) stage.demands.push_back({path->resource, bytes});
+    if (unmeasured) {
+      std::string prefix = protocol == WireProtocol::IpcCeFetch
+                               ? "unmeasured:ipc-ce-fetch:"
+                               : "unmeasured:ll16-peer-write:";
+      stage.demands.push_back(
+          {prefix + std::to_string(source) + "->" + std::to_string(destination),
+           bytes});
+    }
     std::vector<size_t> prev(t.hardware.size(), t.links.size());
     if (start >= prev.size() || end >= prev.size())
       throw std::invalid_argument("invalid GPU hardware mapping");
@@ -94,7 +110,8 @@ class Model {
     for (auto node = end; node != start;) {
       auto const& link = t.links[prev[node]];
       if (!measuredPath || link.performance.evidence != Evidence::Unknown)
-        stage.demands.push_back({link.resource, bytes, measuredPath});
+        stage.demands.push_back(
+            {link.resource, bytes, measuredPath || unmeasured});
       node = link.source;
     }
   }
@@ -110,6 +127,89 @@ class Model {
   }
 };
 }  // namespace
+
+PeerGatherPlan selectPeerGatherPlan(Topology const& t, size_t basisBytes) {
+  int n = int(t.devices.size());
+  if (n < 2 || n > 32 || !basisBytes || t.peerAccess.size() != size_t(n * n))
+    throw std::invalid_argument("invalid peer gather topology or basis");
+  PeerGatherPlan plan;
+  plan.algorithm = PeerGatherAlgorithm::Ring;
+  plan.rankOrder.resize(n);
+  std::iota(plan.rankOrder.begin(), plan.rankOrder.end(), 0);
+  // A depth-first physical order keeps every discovered PCIe subtree and
+  // NUMA domain contiguous. A ring then has one ingress and one egress across
+  // each such cut, rather than launching all cross-domain pairs together.
+  // No rate is inferred from an OS NUMA distance or a GPU model/count.
+  auto key = [&](int rank) {
+    int numa = t.numaNodes.size() == size_t(n) ? t.numaNodes[rank] : -1;
+    std::vector<std::string> ancestry;
+    if (t.gpuNodes.size() == size_t(n)) {
+      size_t node = t.gpuNodes[rank];
+      std::set<size_t> seen;
+      while (node < t.hardware.size() && seen.insert(node).second) {
+        auto const& current = t.hardware[node];
+        if (current.kind == HardwareKind::Numa) break;
+        if (current.kind == HardwareKind::PciBridge)
+          ancestry.push_back(current.id);
+        auto parent = std::find_if(
+            t.links.begin(), t.links.end(), [&](HardwareLink const& link) {
+              return link.source == node &&
+                     link.destination < t.hardware.size() &&
+                     (t.hardware[link.destination].kind ==
+                          HardwareKind::PciBridge ||
+                      t.hardware[link.destination].kind ==
+                          HardwareKind::Numa) &&
+                     link.resource ==
+                         current.id + "->" + t.hardware[link.destination].id;
+            });
+        if (parent == t.links.end()) break;
+        node = parent->destination;
+      }
+      std::reverse(ancestry.begin(), ancestry.end());
+    }
+    std::string pci = t.gpuPciIds.size() == size_t(n) ? t.gpuPciIds[rank] : "";
+    return std::make_tuple(numa, ancestry, pci, t.devices[rank]);
+  };
+  std::sort(plan.rankOrder.begin(), plan.rankOrder.end(),
+            [&](int a, int b) { return key(a) < key(b); });
+  // Compare the two orientations without breaking physical subtree grouping.
+  // Isolated source-CE paths are only a prior for the IPC pull operation;
+  // missing rates leave orientation unmodeled and exact timing decides use.
+  auto cost = [&](std::vector<int> const& order) -> double {
+    double worst = 0;
+    for (int slot = 0; slot < n; ++slot) {
+      int source = order[(slot + n - 1) % n], destination = order[slot];
+      if (!t.peerAccess[destination * n + source]) return INFINITY;
+      if (t.gpuNodes.size() != size_t(n)) return INFINITY;
+      double edge = INFINITY;
+      for (auto const& path : t.paths) {
+        auto const& p = path.performance;
+        if (path.source == t.gpuNodes[source] &&
+            path.destination == t.gpuNodes[destination] &&
+            path.kind == PathKind::PeerCopy &&
+            p.evidence == Evidence::Measured && std::isfinite(p.bandwidthGBs) &&
+            p.bandwidthGBs > 0 && std::isfinite(p.latencyUs) &&
+            p.latencyUs >= 0)
+          edge = p.latencyUs + double(basisBytes) / n / p.bandwidthGBs / 1000;
+      }
+      worst = std::max(worst, edge);
+    }
+    return worst;
+  };
+  auto reverse = plan.rankOrder;
+  std::reverse(reverse.begin() + 1, reverse.end());
+  if (cost(reverse) < cost(plan.rankOrder)) plan.rankOrder = std::move(reverse);
+  plan.sources.emplace_back(n, -1);
+  for (int slot = 0; slot < n; ++slot) {
+    int rank = plan.rankOrder[slot],
+        source = plan.rankOrder[(slot + n - 1) % n];
+    if (!t.peerAccess[rank * n + source])
+      throw std::invalid_argument("peer gather ring edge unavailable");
+    plan.sources[0][rank] = source;
+  }
+  validatePeerGatherPlan(plan, n);
+  return plan;
+}
 
 std::vector<int> peerTreeParents(Topology const& t, size_t basisBytes) {
   size_t n = t.devices.size();
@@ -325,6 +425,10 @@ std::vector<int> selectPeerTreeParents(Topology const& t, Workload const& w) {
 }
 
 PlanCandidate stagedPeerCandidate(Topology const& t, Workload const& w) {
+  return stagedPeerCandidate(t, w, PeerGatherPlan{});
+}
+PlanCandidate stagedPeerCandidate(Topology const& t, Workload const& w,
+                                  PeerGatherPlan const& gatherPlan) {
   PlanCandidate c;
   c.workload = w;
   c.topologyIdentity = t.identity;
@@ -344,7 +448,204 @@ PlanCandidate stagedPeerCandidate(Topology const& t, Workload const& w) {
   size_t n = t.devices.size();
   c.plan.rankOrder.resize(n);
   std::iota(c.plan.rankOrder.begin(), c.plan.rankOrder.end(), 0);
-  if (!n || n > 32 || !w.bytes || w.bytes > (1UL << 30)) return c;
+  if (n < 2 || n > 32 || !w.bytes || w.bytes > (1UL << 30)) return c;
+  // Match peer_ll::supports for a valid prepared request (capacity >= bytes).
+  // The fixed-capacity row stride and two packet banks are allocation layout,
+  // not per-call traffic. Only the active prefix of each row is exchanged.
+  if (w.dtype == ScalarType::Float32 &&
+      w.bytes <=
+          (64UL << 10) / (w.collective == Collective::AllReduce ? n : 1)) {
+    c.plan.id = "peer-staged-ll16-fp32-v1/kernel-v1";
+    c.plan.protocol = Protocol::Packet;
+    size_t count = w.bytes / sizeof(float) /
+                   (w.collective == Collective::AllReduce ? 1 : n);
+    size_t dataBytes = count * sizeof(float);
+    // LL16 stores two payload words and two flag words. An odd scalar tail
+    // still publishes one full packet, including the padded second word.
+    size_t packetBytes = ((count + 1) / 2) * 16;
+    size_t outputBytes =
+        w.collective == Collective::ReduceScatter ? dataBytes : w.bytes;
+    for (size_t rank = 0; rank < n; ++rank) {
+      Model model{t, {}};
+      // These are logical load/store bytes, not DRAM traffic: the source loop
+      // reads each destination's input, which repeats the same addresses for
+      // AR/AG and visits disjoint shards for RS. Cache/compiler reuse and flag
+      // polling retries are covered only by exact fused-kernel measurements.
+      model.memory(rank, n * dataBytes);
+      for (size_t destination = 0; destination < n; ++destination) {
+        model.memory(destination, packetBytes);  // Includes the self row.
+        model.wire(rank, destination, packetBytes, PathKind::PeerWrite,
+                   WireProtocol::Ll16Packet);
+      }
+      model.memory(rank, n * packetBytes);  // One successful read per packet.
+      model.memory(rank, outputBytes);
+      model.stage.demands.push_back(
+          {"unmeasured:ll16-fused-kernel:" + std::to_string(rank),
+           n * packetBytes});
+      PlanTask task;
+      task.id = "ll16-exchange:" + std::to_string(rank);
+      task.demands = std::move(model.stage.demands);
+      task.overheadUs = 0;
+      // One CTA packs, publishes, polls and consumes within one launch. Do
+      // not invent snapshot or collective barrier kernels/dependencies here.
+      // Packet polling and rare generation-rollover rendezvous/clears are
+      // stateful work not predicted by this traffic-only task description.
+      c.plan.tasks.push_back(std::move(task));
+    }
+    return c;
+  }
+  // Match PeerStagedCollectives' internal transport crossover. This remains
+  // a traffic/dependency description; exact request timing admits execution.
+  if (w.bytes >= (1UL << 20) && w.collective != Collective::ReduceScatter) {
+    c.plan.id = "peer-staged-ce-sharded-v1/dag-v1";
+    c.plan.protocol = Protocol::BulkCopy;
+    size_t scalar = scalarBytes(w.dtype);
+    if (!scalar) return c;
+    size_t elements = w.bytes / scalar;
+    auto shardBytes = [&](size_t rank) {
+      return w.collective == Collective::AllReduce
+                 ? (elements * (rank + 1) / n - elements * rank / n) * scalar
+                 : w.bytes / n;
+    };
+    // A phase creates one task per rank. Ordinary phases only depend on
+    // their own caller stream; publication/retirement barriers join every
+    // rank. In particular, cyclic CE steps are not globally synchronized.
+    std::vector<size_t> previous;
+    auto phase = [&](std::string const& name, auto populate, bool join) {
+      size_t first = c.plan.tasks.size();
+      for (size_t rank = 0; rank < n; ++rank) {
+        Model model{t, {}};
+        populate(rank, model);
+        PlanTask task;
+        task.id = name + ':' + std::to_string(rank);
+        task.demands = std::move(model.stage.demands);
+        // Launch, semaphore, and reduction instruction costs require timing;
+        // zero describes movement-only work, not a measured kernel duration.
+        task.overheadUs = 0;
+        if (!previous.empty()) {
+          if (join)
+            task.dependencies = previous;
+          else
+            task.dependencies.push_back(previous[rank]);
+        }
+        c.plan.tasks.push_back(std::move(task));
+      }
+      previous.resize(n);
+      for (size_t rank = 0; rank < n; ++rank) previous[rank] = first + rank;
+    };
+    auto fetch = [&](Model& model, size_t source, size_t destination,
+                     size_t bytes) {
+      model.memory(source, bytes);
+      model.memory(destination, bytes);
+      model.wire(source, destination, bytes, PathKind::PeerCopy,
+                 WireProtocol::IpcCeFetch);
+    };
+    if (w.collective == Collective::AllGather) {
+      auto route = gatherPlan.rankOrder.empty() ? identityPeerGatherPlan(int(n))
+                                                : gatherPlan;
+      validatePeerGatherPlan(route, int(n));
+      bool ring = route.algorithm == PeerGatherAlgorithm::Ring;
+      c.plan.id = std::string(ring ? "peer-staged-ce-ring-ag-v1/dag-v1;"
+                                   : "peer-staged-ce-recursive-ag-v2/dag-v1;") +
+                  route.identity();
+      c.plan.algorithm = ring ? Algorithm::Ring : Algorithm::Hierarchical;
+      c.plan.rankOrder = route.rankOrder;
+      std::vector<size_t> slots(n);
+      for (size_t slot = 0; slot < n; ++slot)
+        slots[route.rankOrder[slot]] = slot;
+      size_t shard = w.bytes / n;
+      phase(
+          "snapshot-routed",
+          [&](size_t rank, Model& model) { model.memory(rank, 2 * shard); },
+          false);
+      phase(
+          "publish-input", [](size_t, Model&) {}, true);
+      if (ring) {
+        for (size_t step = 0; step + 1 < n; ++step) {
+          phase(
+              "fetch-ring-" + std::to_string(step),
+              [&](size_t destination, Model& model) {
+                fetch(model, size_t(route.sources[0][destination]), destination,
+                      shard);
+              },
+              false);
+          phase(
+              "publish-ring-" + std::to_string(step), [](size_t, Model&) {},
+              true);
+        }
+      } else
+        for (size_t level = 0, width = 1; width < n; width *= 2, ++level) {
+          phase(
+              "fetch-group-" + std::to_string(level),
+              [&](size_t destination, Model& model) {
+                size_t slot = slots[destination];
+                size_t first = slot / (2 * width) * (2 * width);
+                size_t middle = std::min(first + width, n);
+                size_t last = std::min(first + 2 * width, n);
+                size_t begin = slot < middle ? middle : first;
+                size_t end = slot < middle ? last : middle;
+                int source = route.sources[level][destination];
+                if (source >= 0)
+                  fetch(model, size_t(source), destination,
+                        (end - begin) * shard);
+              },
+              false);
+          // This is the executor's real all-rank publication/retirement
+          // barrier, unlike the unsynchronized individual copies in the flat AR
+          // fetch.
+          phase(
+              "publish-group-" + std::to_string(level), [](size_t, Model&) {},
+              true);
+        }
+      phase(
+          "restore-logical-order",
+          [&](size_t rank, Model& model) { model.memory(rank, 2 * w.bytes); },
+          false);
+      phase(
+          "retire-readers", [](size_t, Model&) {}, true);
+      return c;
+    }
+    size_t input =
+        w.collective == Collective::AllGather ? w.bytes / n : w.bytes;
+    phase(
+        "snapshot",
+        [&](size_t rank, Model& model) { model.memory(rank, 2 * input); },
+        false);
+    phase(
+        "publish-input", [](size_t, Model&) {}, true);
+    for (size_t step = 0; step < n; ++step)
+      phase(
+          "fetch-" + std::to_string(step),
+          [&](size_t destination, Model& model) {
+            size_t source = (destination + step) % n;
+            fetch(model, source, destination, shardBytes(destination));
+          },
+          false);
+    if (w.collective != Collective::AllGather)
+      phase(
+          "reduce-local",
+          [&](size_t rank, Model& model) {
+            // N local input shards and one output shard. Scratch padding is not
+            // read; FP32 accumulation stays in registers for both scalar types.
+            model.memory(rank, (n + 1) * shardBytes(rank));
+          },
+          false);
+    if (w.collective == Collective::AllReduce) {
+      phase(
+          "publish-reduced", [](size_t, Model&) {}, true);
+      for (size_t step = 0; step < n; ++step)
+        phase(
+            "gather-reduced-" + std::to_string(step),
+            [&](size_t destination, Model& model) {
+              size_t source = (destination + step) % n;
+              fetch(model, source, destination, shardBytes(source));
+            },
+            false);
+    }
+    phase(
+        "retire-readers", [](size_t, Model&) {}, true);
+    return c;
+  }
   Model model{t, {}};
   size_t shard = w.bytes / n;
   size_t input = w.collective == Collective::AllGather ? shard : w.bytes;

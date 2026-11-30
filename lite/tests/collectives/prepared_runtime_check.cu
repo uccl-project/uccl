@@ -215,6 +215,15 @@ void run(int rank, int ranks, int localRank, int localRanks, int hosts,
             throw std::runtime_error(
                 "host/view discovery chose wrong selector");
           auto const& choice = runtime.selection(plan);
+          for (auto const& candidate : choice.candidates)
+            if (candidate.backend == RuntimeBackend::Peer &&
+                candidate.eligible) {
+              validatePeerGatherPlan(candidate.peerGatherPlan, ranks);
+              if (candidate.configurationIdentities !=
+                  std::vector<std::string>{candidate.peerGatherPlan.identity()})
+                throw std::runtime_error(
+                    "typed peer route differs from reported configuration");
+            }
           if (mode == "tree" && choice.backend != RuntimeBackend::PeerTree)
             throw std::runtime_error(
                 "test delay did not qualify the sole tree alternative");

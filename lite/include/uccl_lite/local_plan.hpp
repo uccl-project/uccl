@@ -3,6 +3,7 @@
 #include <array>
 
 namespace uccl_lite {
+struct PeerGatherPlan;
 enum class LocalBackend { Peer, Host, Fallback, PeerPacket, PeerTree };
 inline constexpr std::array<LocalBackend, 4> kLocalAlternatives{
     {LocalBackend::Peer, LocalBackend::Host, LocalBackend::PeerPacket,
@@ -23,6 +24,12 @@ PlanCandidate treePeerCandidate(Topology const& topology,
 // This advisory estimate never admits an alternative without exact timings.
 PlanCandidate stagedPeerCandidate(Topology const& topology,
                                   Workload const& workload);
+// The supplied immutable route must be the executor's prepared route, not a
+// fresh route selected from the request size. The two-argument form models the
+// standalone identity-order route for capability checks and diagnostics.
+PlanCandidate stagedPeerCandidate(Topology const& topology,
+                                  Workload const& workload,
+                                  PeerGatherPlan const& gatherPlan);
 bool peerPacketEligible(Topology const& topology, Workload const& workload);
 // Execution-rank -> caller-rank permutation for two physical NUMA pairs.
 // Empty means the retained algorithm cannot represent this topology.
