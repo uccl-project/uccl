@@ -1,60 +1,71 @@
 # UCCL Lite
 
-<img src="docs/assets/uccl-lite-logo.png" alt="UCCL Lite logo" width="220">
+UCCL Lite is a topology-driven GPU collective runtime and drop-in NCCL ABI
+interposer for PCIe-attached GPU servers (and multi-node RDMA/TCP fabrics).
+It inspects live PCIe/NUMA topology, selects peer-direct, host-staged, or
+network collective executors per exact workload shape, verifies correctness and
+beats native NCCL via paired ABBA timing before admitting acceleration, and
+falls back cleanly to native NCCL otherwise.
 
-UCCL Lite is an experimental CUDA collective communication library for PCIe GPU
-nodes. It implements AllGather, SUM AllReduce and SUM ReduceScatter. During
-preparation it discovers GPU peer access, PCIe/NUMA placement and network
-paths, then checks correctness and times candidates for the exact request.
-A prepared call reuses that decision.
+## Key Components
 
-See [code and build layout](docs/code-layout.md) for module ownership and entry points.
+- **Peer collectives** (`src/collectives/peer_staged.cu` + `peer_{primitives,ll,direct_sm,ring_sm,ring_ce}.cuh`):
+  - **LL16** (`peer_ll.cuh`): low-latency 16-byte flagged packet all-to-all / hypercube for small FP32 collectives.
+  - **Direct SM** (`peer_direct_sm.cuh`): SM-driven P2P all-to-all and power-of-2 hypercube for small/medium collectives on PCIe Gen4/Ada GPUs.
+  - **Bidirectional SM Ring** (`peer_ring_sm.cuh`): dual-direction CW+CCW SM ring for medium messages (`4 KiB–8 MiB`).
+  - **Pipelined CE Ring** (`peer_ring_ce.cuh`): MSCCL++ Copy-Engine ring with double-buffered ping-pong banks for large messages (`>= 8 MiB`).
+  - **Sparse peer tree**: source-ordered forwarding over arbitrary connected P2P spanning trees.
+- **Prepared runtime** (`src/runtime/`, `src/planner/`, `src/topology/`):
+  - Passive PCIe/NUMA/NIC topology discovery and topology-aware ring/hypercube rank ordering (`peer_plan.cc`).
+  - Evidence-based admission: every accelerated workload must pass output/guard verification and beat native NCCL by a clear non-overlapping margin.
+- **Drop-in NCCL ABI interposer** (`integration/nccl_lite/prepared/`):
+  - `libuccl_lite_nccl_prepared_abi.so` interposes standard `nccl*` calls via `LD_PRELOAD` with opt-in `UCCL_LITE_AUTO_INIT=1` and fast shared-memory local agreement (`local_agreement.hpp`).
+  - `libuccl_lite_nccl_prepared.so` provides an explicit C API (`prepared_api.h`) alongside native NCCL communicators.
 
-## Quick start
+## Verified Cross-Machine Summary
 
-From the repository root, build and run the CPU planner checks first. These
-require a C++17 compiler and Make; they do not need a GPU.
+All results verified with full element-wise output and guard checks across
+AllReduce (in-place), AllGather, and ReduceScatter (see [benchmarks/results.md](benchmarks/results.md)
+for full tables, protocols, and reproduction commands):
+
+| Hardware | Topology | Scope | Mode | Geomean vs Native NCCL | Peak Bus BW |
+| --- | --- | --- | --- | ---: | --- |
+| 8x RTX PRO 6000 (`sm_120`, PCIe Gen5) | Full P2P (`PIX/NODE/SYS`) | 1 KiB–1 GiB FP32 (63 pts) | Drop-in `.so` (5-round) | **1.349x** vs frozen tuned / **3.034x** vs default | **52.38 / 52.32 / 52.25 GB/s** |
+| 8x RTX PRO 6000 (`sm_120`, PCIe Gen5) | Full P2P (`PIX/NODE/SYS`) | 1 KiB–1 GiB FP32 (63 pts) | Core (`uccl_lite_bench`) | **3.145x** vs default (`63/63`) | **52.45 / 52.37 / 52.29 GB/s** |
+| 4x NVIDIA L4 (`sm_89`, PCIe Gen4) | Dual-socket `NODE+SYS` P2P | 1 KiB–256 MiB FP32 (57 pts) | Core / Drop-in `.so` | **1.316x** (`57/57`) / **1.171x** (`49/57`) | **19.65 / 19.31 / 18.45 GB/s** |
+| 4x NVIDIA L4 (`sm_89`, PCIe Gen4) | Single-socket `PHB` P2P | 1 KiB–256 MiB FP32 (57 pts) | Drop-in `.so` | **1.169x** (`41/57`; auto SHM fallback `>=1 MiB`) | Matches native SHM (`~4.8 GB/s`) |
+| 8x NVIDIA L4 (`sm_89`, PCIe Gen4) | Dual-socket non-P2P | 1 KiB–256 MiB FP32 & 64K–64M BF16 | Drop-in `.so` | **1.016x** FP32 / **1.018x** BF16 (clean fallback) | Matches native NCCL (`0` errors) |
+
+## Quick Start
 
 ```sh
 cd lite
-make planner-check
-./build/uccl_lite_planner_check
-./build/uccl_lite_peer_plan_check
-./build/uccl_lite_hardware_profile_check
+make -j12 CUDA_HOME=/usr/local/cuda CUDA_ARCH=sm_89 \
+  MSCCLPP_HOME=/path/to/mscclpp NCCL_HOME=/path/to/nccl \
+  cpu-checks all
 ```
 
-For GPU execution, configure CUDA and the matching MSCCL++ headers and build
-as described in the [build guide](docs/build.md#dependencies), then run
-`make prepared-runtime prepared-runtime-check`. Choose an entry point:
+Run the unified MPI benchmark (native NCCL, drop-in `.so`, or direct core):
 
-| If your application uses… | Build | How it behaves |
-| --- | --- | --- |
-| A C++ communicator and a caller-supplied baseline | `make prepared-runtime` | [Prepare an exact request](docs/prepared-runtime.md), then enqueue on its plan. |
-| A native NCCL communicator, via C or FFI | `make nccl-prepared-api` | [Attach and prepare explicitly](docs/nccl-prepared-api.md); the caller retains its communicator. |
-| Ordinary NCCL host calls with native fallback | `make nccl-prepared-abi` | [Prepare collectively](docs/prepared-nccl-abi.md), or [opt in at initialization](docs/automatic-nccl-init.md) with a workload manifest. Unsupported calls hand the communicator back to native NCCL. |
-| A strictly native-free NCCL experiment | `make nccl-runtime` | Use a [qualified workload and provider profile](integration/nccl_lite/docs/RUNTIME.md). Unsupported calls have no native fallback. |
+```sh
+# Native NCCL baseline
+mpirun -np 4 ./build/uccl_lite_bench --mode nccl --dtype fp32 --min-bytes 1024 --max-bytes 268435456
 
-### Single-node collectives
+# Direct PeerStagedCollectives
+mpirun -np 4 ./build/uccl_lite_bench --mode core --dtype fp32 --min-bytes 1024 --max-bytes 268435456
 
-BF16 and FP32 requests can use peer copies, peer trees or staged transfers,
-subject to the candidate's access and placement requirements. The optional
-[CPU router](docs/cpu-router.md) can reduce or multicast packets in NUMA-local
-host memory. FP16 uses the caller baseline in the prepared interface.
-[Recorded single-node results](benchmarks/results.md#single-node-collectives)
-include both wins and losses against native NCCL.
+# Drop-in LD_PRELOAD interposition (generate matching auto-init manifest first)
+./build/uccl_lite_bench --write-manifest /tmp/bench.manifest --ranks 4 --dtype fp32 --min-bytes 1024 --max-bytes 268435456
+mpirun -np 4 env \
+  LD_PRELOAD=$PWD/build/integration/libuccl_lite_nccl_prepared_abi.so \
+  UCCL_LITE_REAL_NCCL=/path/to/libnccl.so.2 \
+  UCCL_LITE_AUTO_INIT=1 UCCL_LITE_AUTO_MANIFEST=/tmp/bench.manifest \
+  ./build/uccl_lite_bench --mode nccl --dtype fp32 --min-bytes 1024 --max-bytes 268435456 --report
+```
 
-### Multi-node collectives
+## Documentation
 
-[Distributed preparation](docs/prepared-network-runtime.md) can qualify direct
-exchange on different host layouts. The specialized hierarchy requires two
-hosts with four GPUs each. Physical runtime validation covers at most two hosts
-and eight L4s; the 32-rank storage bound is not a tested deployment size.
-Distributed graphs use the caller's graph implementation.
-
-See the [capability matrix](docs/topology-runtime-status.md) for admission
-limits and the [validation guide](docs/validation.md) for correctness checks.
-For performance and application experiments, see the
-[benchmark report](benchmarks/results.md), [reproduction commands](benchmarks/README.md)
-and [communication/GEMM and MoE fusion](docs/fusion.md).
-
-[License](../LICENSE) · [Third-party notice](NOTICE.md)
+- [docs/build.md](docs/build.md) — build variables, targets, and test suites.
+- [docs/architecture.md](docs/architecture.md) — directory layout and execution stack.
+- [docs/prepared-nccl-abi.md](docs/prepared-nccl-abi.md) — drop-in NCCL ABI, auto-init manifest format, and fallback semantics.
+- [benchmarks/results.md](benchmarks/results.md) — verified cross-machine benchmark results and reproduction steps.

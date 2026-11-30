@@ -468,9 +468,6 @@ struct State {
       case RuntimeBackend::Host:
         result = hostPacketBackend().create(c);
         break;
-      case RuntimeBackend::PeerPacket:
-        result = peerPacketBackend().create(c);
-        break;
       case RuntimeBackend::PeerTree: {
         std::vector<int> parents;
         for (auto const& candidate : e.core.candidates)

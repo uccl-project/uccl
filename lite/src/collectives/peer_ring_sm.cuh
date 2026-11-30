@@ -13,6 +13,7 @@
 //     output copy) and 2-step sub-chunk pipelining for 1..8 MiB using a
 //     disjoint flag bank so mixed-size and CUDA-graph replays stay isolated.
 
+#include "peer_primitives.cuh"
 #include "uccl_lite/collective_types.hpp"
 #include "uccl_lite/collectives.h"
 #include <algorithm>
@@ -58,84 +59,16 @@ inline Layout computeLayout(size_t capacity, int ranks) {
   return l;
 }
 
-__device__ __forceinline__ void stReleaseSys(uint64_t* ptr, uint64_t val) {
-  asm volatile("st.release.sys.global.u64 [%0], %1;"
-               :
-               : "l"(ptr), "l"(val)
-               : "memory");
-}
-
-__device__ __forceinline__ void waitAcquireSys(uint64_t const* ptr,
-                                               uint64_t expected) {
-  uint64_t v = 0;
-  do {
-    asm volatile("ld.acquire.sys.global.u64 %0, [%1];"
-                 : "=l"(v)
-                 : "l"(ptr)
-                 : "memory");
-  } while (v < expected);
-}
-
-// Streaming PTX load/store helpers: coherent evict-first loads and weak
-// non-allocating remote PCIe stores to preserve full write-combining.
-__device__ __forceinline__ float4 ldStreamF4(float4 const* ptr) {
-  float4 v;
-  asm("ld.global.cs.v4.f32 {%0, %1, %2, %3}, [%4];"
-      : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w)
-      : "l"(ptr));
-  return v;
-}
-
-__device__ __forceinline__ void stRemoteF4(float4* ptr, float4 v) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-  asm volatile("st.global.L1::no_allocate.v4.f32 [%0], {%1, %2, %3, %4};"
-               :
-               : "l"(ptr), "f"(v.x), "f"(v.y), "f"(v.z), "f"(v.w));
-#else
-  asm volatile("st.global.cs.v4.f32 [%0], {%1, %2, %3, %4};"
-               :
-               : "l"(ptr), "f"(v.x), "f"(v.y), "f"(v.z), "f"(v.w));
-#endif
-}
-
+using peer_prim::decodeVal;
+using peer_prim::encodeVal;
+using peer_prim::ldStreamF4;
+using peer_prim::ldStreamU4;
+using peer_prim::stReleaseSys;
+using peer_prim::stRemoteF4;
+using peer_prim::stRemoteU4;
+using peer_prim::waitAcquireSys;
 __device__ __forceinline__ void stLocalF4(float4* ptr, float4 v) { *ptr = v; }
-
-__device__ __forceinline__ uint4 ldStreamU4(uint4 const* ptr) {
-  uint4 v;
-  asm("ld.global.cs.v4.u32 {%0, %1, %2, %3}, [%4];"
-      : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
-      : "l"(ptr));
-  return v;
-}
-
-__device__ __forceinline__ void stRemoteU4(uint4* ptr, uint4 v) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-  asm volatile("st.global.L1::no_allocate.v4.u32 [%0], {%1, %2, %3, %4};"
-               :
-               : "l"(ptr), "r"(v.x), "r"(v.y), "r"(v.z), "r"(v.w));
-#else
-  asm volatile("st.global.cs.v4.u32 [%0], {%1, %2, %3, %4};"
-               :
-               : "l"(ptr), "r"(v.x), "r"(v.y), "r"(v.z), "r"(v.w));
-#endif
-}
-
 __device__ __forceinline__ void stLocalU4(uint4* ptr, uint4 v) { *ptr = v; }
-
-__device__ __forceinline__ float decodeVal(float v) { return v; }
-__device__ __forceinline__ float decodeVal(__nv_bfloat16 v) {
-  return __bfloat162float(v);
-}
-template <class T>
-__device__ __forceinline__ T encodeVal(float v);
-template <>
-__device__ __forceinline__ float encodeVal<float>(float v) {
-  return v;
-}
-template <>
-__device__ __forceinline__ __nv_bfloat16 encodeVal<__nv_bfloat16>(float v) {
-  return __float2bfloat16_rn(v);
-}
 
 __device__ __forceinline__ int decSlot(int slot, int ranks) {
   return (slot == 0) ? (ranks - 1) : (slot - 1);

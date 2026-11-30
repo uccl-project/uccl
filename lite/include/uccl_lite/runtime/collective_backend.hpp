@@ -2,8 +2,10 @@
 #include "uccl_lite/collective_types.hpp"
 #include "uccl_lite/collectives.h"
 #include "uccl_lite/peer_gather_plan.hpp"
+#include <algorithm>
 #include <functional>
 #include <map>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -54,11 +56,55 @@ struct BackendSpec {
   // 128.
   size_t extentMultiple = 128;
   bool rankUuidProfiles = false;
-  bool acceptsLayout(std::vector<int> const& layout) const;
-  int ranks() const;
-  int elementBytes() const;
-  int hostForRank(int rank) const;
-  int localRank(int rank) const;
+  bool acceptsLayout(std::vector<int> const& layout) const {
+    if (layout.empty() || layout.size() > 32 ||
+        std::any_of(layout.begin(), layout.end(),
+                    [](int n) { return n <= 0 || n > 32; }))
+      return false;
+    if (maxHosts) {
+      if (minHosts < 1 || maxHosts < minHosts || maxHosts > 32 ||
+          minTotalRanks < 1 || maxTotalRanks < minTotalRanks ||
+          maxTotalRanks > 32 || minLocalRanks < 1 ||
+          maxLocalRanks < minLocalRanks || maxLocalRanks > 32 ||
+          layout.size() < size_t(minHosts) || layout.size() > size_t(maxHosts))
+        return false;
+      int total = std::accumulate(layout.begin(), layout.end(), 0);
+      return total >= minTotalRanks && total <= maxTotalRanks &&
+             std::all_of(layout.begin(), layout.end(), [&](int n) {
+               return n >= minLocalRanks && n <= maxLocalRanks;
+             });
+    }
+    if (layout == ranksPerHost) return true;
+    return layout.size() == 1 && minLocalRanks > 0 &&
+           layout.front() >= minLocalRanks && layout.front() <= maxLocalRanks;
+  }
+  int ranks() const {
+    return std::accumulate(ranksPerHost.begin(), ranksPerHost.end(), 0);
+  }
+  int elementBytes() const {
+    switch (dtype) {
+      case ScalarType::Float32:
+        return 4;
+      case ScalarType::BFloat16:
+        return 2;
+      default:
+        throw std::invalid_argument("unsupported runtime backend dtype");
+    }
+  }
+  int hostForRank(int rank) const {
+    if (rank < 0) return -1;
+    for (size_t host = 0; host < ranksPerHost.size(); ++host) {
+      if (rank < ranksPerHost[host]) return int(host);
+      rank -= ranksPerHost[host];
+    }
+    return -1;
+  }
+  int localRank(int rank) const {
+    int host = hostForRank(rank);
+    if (host < 0) return -1;
+    for (int i = 0; i < host; ++i) rank -= ranksPerHost[i];
+    return rank;
+  }
 };
 class CollectiveBackend {
  public:
@@ -106,17 +152,12 @@ struct BackendRegistration {
   std::function<std::unique_ptr<CollectiveBackend>(BackendContext const&)>
       create;
 };
-std::vector<BackendRegistration> const& availableBackends();
-BackendRegistration peerPacketBackend();
 BackendRegistration peerStagedBackend();
 BackendRegistration peerStagedBackend(ScalarType dtype);
 BackendRegistration peerStagedBackend(ScalarType dtype, PeerGatherPlan plan);
 BackendRegistration peerTreeBackend(ScalarType dtype, std::vector<int> parents);
-BackendRegistration preparedLocalBackend();
-BackendRegistration preparedLocalBackend(ScalarType dtype);
 BackendRegistration hostPacketBackend();
 BackendRegistration networkHierarchyBackend();
-BackendRegistration preparedDistributedBackend(ScalarType dtype);
 // Generic executor factory. Automatic admission belongs to the exact-workload
 // caller-baseline selector, not to the registration itself.
 BackendRegistration directExchangeBackend(ScalarType dtype);

@@ -1,37 +1,32 @@
-# UCCL Lite
+# UCCL Lite Contributor Guide
 
-This directory contains standalone CUDA collectives, fusion kernels, benchmarks,
-application integrations, and design notes for PCIe GPU systems. MSCCL++
-supplies the peer-path runtime; the optional CPU-router module uses its own
-CUDA/NUMA packet pipeline. Keep changes scoped to this directory unless another
-UCCL component actually needs updating.
+## Build & Verification
 
-- Keep application integrations and serving hooks under `integration/`, separate
-  from the standalone kernels and CPU-router core. Keep Torch extensions,
-  checkpoints, vendored dependency trees, and compiled artifacts out of source
-  directories.
-- Preserve MSCCL++, CUDA, NCCL, and CUTLASS API names. Project-owned names use
-  `uccl_lite` or `UCCL Lite`.
-- `src/collectives/` contains reusable collective implementations. Standalone
-  programs and their experimental kernels belong under `benchmarks/collectives/`.
-  `include/uccl_lite/` contains reusable device/fusion headers.
-  `benchmarks/` contains fusion harnesses, probes, and reference measurements.
-- CPU-router is optional and independently linked. Keep its core free of NCCL,
-  MSCCL++, and application hooks. The caller supplies the fallback callback.
-- Never enable a routing backend based only on GPU count. Match dtype, exact
-  size, placement, topology/software identity, and validated timing evidence.
-  Keep fallback free of router buffer/worker initialization and preserve the
-  explicit prepare boundary.
-- Run `router-policy-check`, dispatcher checks, and appropriate eager/graph
-  correctness tests for router changes. Record local calibration separately
-  from the historical eight-GPU performance figures.
-- Use the Makefile. Keep generated binaries and dependency files in `build/`.
-- Match the repository's clang-format 14 configuration.
-- Build affected CUDA targets. For collective changes, run correctness checks on
-  the documented four-GPU topology; multi-node changes require two four-GPU hosts.
-  State clearly when validation is limited to compilation.
-- Benchmark reports must identify hardware, dtype, baseline, timing scope,
-  repetitions, and whether a curve selects the best variant per size.
-- Treat historical results as measurements of their recorded configurations,
-  not validation of a subsequent source change. Preserve negative results and
-  explicit experimental status.
+Run commands from `lite/`. Pass your machine's dependency paths:
+
+```sh
+make -j12 CUDA_HOME=/usr/local/cuda CUDA_ARCH=sm_89 \
+  MSCCLPP_HOME=/path/to/mscclpp MSCCLPP_BUILD=/path/to/mscclpp-build \
+  NCCL_HOME=/path/to/nccl cpu-checks all gpu-checks
+```
+
+- `make cpu-checks`: builds and runs all 18 CPU-only unit tests (planner, topology, local agreement, auto-manifest).
+- `make all`: builds `libuccl_lite_prepared.{a,so}`, `libuccl_lite_nccl_prepared.so`, `libuccl_lite_nccl_prepared_abi.so`, and `build/uccl_lite_bench`.
+- `make gpu-checks`: builds all MPI/CUDA correctness checks.
+
+## Code Layout
+
+- `include/uccl_lite/`: public C/C++ headers for topology, planner, bootstrap agreement, collectives, and prepared runtime.
+- `src/collectives/`: peer-staged CUDA kernels (`peer_staged.cu`, `peer_{primitives,ll,direct_sm,ring_sm,ring_ce}.cuh`), host-packet collectives, and direct exchange.
+- `src/planner/` & `src/topology/`: passive topology discovery, PCIe/NUMA ring/hypercube planning, and hardware/network calibration models.
+- `src/runtime/`: `PreparedLocalRuntime`, `PreparedNetworkRuntime`, `PreparedRuntime`, and paired ABBA qualification (`qualification.cuh`).
+- `src/multinode/`: multi-node hierarchical MSCCL++ collective backend.
+- `integration/nccl_lite/prepared/`: explicit C API (`prepared_api.*`) and drop-in `LD_PRELOAD` NCCL ABI interposer (`prepared_abi.*`, `auto_init.*`, `auto_manifest.*`, `native_fallback.*`).
+- `benchmarks/`: unified benchmark `bench_collectives.cu`, verified multi-machine report `results.md`, and PRO 6000 CSV data.
+- `tests/`: planner, topology, collective, and prepared API/ABI test suites.
+
+## Formatting & Conventions
+
+- Format all C/C++/CUDA files with `clang-format 14.0.6` using the repo root `.clang-format`.
+- Never commit `lite/build/` artifacts or temporary benchmark outputs.
+- When running NCCL or ABI binaries on hosts with cluster env vars (e.g., `NCCL_NET=gIB`), clear stale `NCCL_*` variables so single-node P2P/SHM runs are clean.

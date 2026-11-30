@@ -4,6 +4,4 @@ __pycache__/
 !/integration/nccl_lite/prepared/prepared_api.map
 !/integration/nccl_lite/prepared/prepared_abi.map
 /integration/**/wheels/
-!/benchmarks/retained-inputs.json
-!/benchmarks/data/pro6000_prepared_abi_20261130/*.csv
-!/benchmarks/data/pro6000_prepared_abi_20261130/*.json
+!/benchmarks/data/*.csv

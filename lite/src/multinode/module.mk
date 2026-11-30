@@ -1,10 +1,8 @@
-# Network algorithm objects for the common runtime. Historical integration
-# policies compile their own objects and do not configure this implementation.
+# Multi-node network collective objects for the prepared runtime.
 include src/multinode/network_hierarchy_flags.mk
 
-.PHONY: network-build-flags network-runtime-check
+.PHONY: network-build-flags
 network-build-flags:
-network-runtime-check: $(BUILD)/uccl_lite_network_prepare_check
 
 $(BUILD)/multinode/network_hierarchy.flags: network-build-flags
 	mkdir -p $(@D)

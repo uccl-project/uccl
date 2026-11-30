@@ -8,6 +8,7 @@
 // Uses two copy contexts per rank, up to 4 lanes (2 lanes x up to 8 MiB tile
 // for AllReduce; 4 lanes for AllGather/ReduceScatter), streaming loads/stores
 // (__ldcs/__stcs) at >=128 MiB, and overlapped step-0 AG and RS->AG copies.
+#include "peer_primitives.cuh"
 #include "uccl_lite/collective_types.hpp"
 #include "uccl_lite/collectives.h"
 #include <mscclpp/concurrency_device.hpp>
@@ -124,43 +125,12 @@ __device__ __forceinline__ void waveDrain(LaneChannels& ch, size_t w,
   syncLane(syncers, lane, workers);
 }
 
-struct __align__(8) Bf16x4 {
-  __nv_bfloat162 lo;
-  __nv_bfloat162 hi;
-};
-static_assert(sizeof(Bf16x4) == 8, "Bf16x4 must be 8 bytes");
-
-__device__ __forceinline__ float decodeVal(float v) { return v; }
-__device__ __forceinline__ float decodeVal(__nv_bfloat16 v) {
-  return __bfloat162float(v);
-}
-template <class T>
-__device__ __forceinline__ T encodeVal(float v);
-template <>
-__device__ __forceinline__ float encodeVal<float>(float v) {
-  return v;
-}
-template <>
-__device__ __forceinline__ __nv_bfloat16 encodeVal<__nv_bfloat16>(float v) {
-  return __float2bfloat16_rn(v);
-}
-
-__device__ __forceinline__ float4 addFloat4(float4 a, float4 b) {
-  return make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
-}
-
-__device__ __forceinline__ float4 unpackBf16x4(Bf16x4 v) {
-  float2 f0 = __bfloat1622float2(v.lo);
-  float2 f1 = __bfloat1622float2(v.hi);
-  return make_float4(f0.x, f0.y, f1.x, f1.y);
-}
-
-__device__ __forceinline__ Bf16x4 packBf16x4(float4 v) {
-  Bf16x4 out;
-  out.lo = __float22bfloat162_rn(make_float2(v.x, v.y));
-  out.hi = __float22bfloat162_rn(make_float2(v.z, v.w));
-  return out;
-}
+using peer_prim::addFloat4;
+using peer_prim::Bf16x4;
+using peer_prim::decodeVal;
+using peer_prim::encodeVal;
+using peer_prim::packBf16x4;
+using peer_prim::unpackBf16x4;
 
 template <bool Streaming>
 __device__ __forceinline__ float4 ldFloat4(float4 const* p) {

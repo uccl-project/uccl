@@ -1,208 +1,113 @@
-# PCIe GPU benchmark results
+# Verified Cross-Machine Benchmark Results
 
-These are measurements of the binaries and configurations recorded below. A
-published curve does not establish that the current runtime will select that
-path on another machine. To rebuild the figures without GPUs, use the
-[v1 archive and reproduction instructions](README.md#regenerate-the-benchmark-figures).
-The images below are the original SVGs at the archive’s pinned source revision.
-For current supported operations and hardware limits, see the
-[runtime capability matrix](../docs/topology-runtime-status.md).
+All numbers below were measured against native NCCL 2.28.9 with full output and
+guard-canary verification enabled. Unless noted otherwise, results use the
+unified MPI benchmark (`benchmarks/bench_collectives.cu`) with 10 warmups, 20
+continuously queued iterations per size, maximum-rank host completion time,
+in-place AllReduce (`SUM`), and out-of-place AllGather / ReduceScatter.
 
-Read each result against its own baseline. In the [strict eight-L4 sweep](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/nccl_local8_strict_20261119/README.md),
-all 126 points met the comparison against the earlier **Lite binaries**;
-native NCCL was faster at 25 of those points. [Dense and MoE fusion](../docs/fusion.md)
-also lost at some smaller shapes. The serving adapters below have different
-workloads and integration requirements.
+## Cross-Machine Summary
 
-## Testbeds
+| Machine / Hardware | Topology | Workload Scope | Mode | Geomean vs Native NCCL | Wins | Peak Bus BW (AR / AG / RS) |
+| --- | --- | --- | --- | ---: | ---: | --- |
+| **8x RTX PRO 6000** (`sm_120`, PCIe Gen5 x16) | Full P2P (`PIX/NODE/SYS`, 4x PLX switches) | 1 KiB–1 GiB FP32 (63 pts) | Drop-in `.so` (5-round, pinned) | **1.349x** vs frozen tuned / **3.034x** vs default | **61/63** tuned / **63/63** default | **52.38 / 52.32 / 52.25 GB/s** |
+| **8x RTX PRO 6000** (`sm_120`, PCIe Gen5 x16) | Full P2P (`PIX/NODE/SYS`, 4x PLX switches) | 1 KiB–1 GiB FP32 (63 pts) | Core (`uccl_lite_bench`) | **3.145x** vs default / **1.428x** vs 5-rd tuned | **63/63** default / **62/63** tuned | **52.45 / 52.37 / 52.29 GB/s** |
+| **8x RTX PRO 6000** (`sm_120`, PCIe Gen5 x16) | Full P2P (`PIX/NODE/SYS`, 4x PLX switches) | 1 KiB–1 GiB FP32 (63 pts) | Drop-in `.so` (`uccl_lite_bench`) | **2.886x** vs default / **1.311x** vs 5-rd tuned | **61/63** default / **58/63** tuned | **52.36 / 52.31 / 52.28 GB/s** |
+| **4x NVIDIA L4** (`sm_89`, PCIe Gen4) | Dual-socket `NODE+SYS` full P2P | 1 KiB–256 MiB FP32 (57 pts) | Core (`uccl_lite_bench`) | **1.316x** vs default | **57/57** | **19.65 / 19.31 / 18.45 GB/s** |
+| **4x NVIDIA L4** (`sm_89`, PCIe Gen4) | Dual-socket `NODE+SYS` full P2P | 1 KiB–256 MiB FP32 (57 pts) | Drop-in `.so` (`uccl_lite_bench`) | **1.171x** vs default | **49/57** (43/57 admitted) | **19.63 / 19.36 / 18.55 GB/s** |
+| **4x NVIDIA L4** (`sm_89`, PCIe Gen4) | Single-socket `PHB` full P2P | 1 KiB–256 MiB FP32 (57 pts) | Drop-in `.so` (`uccl_lite_bench`) | **1.169x** vs default | **41/57** (auto SHM fallback `>=1 MiB`) | **4.83 / 4.53 / 4.30 GB/s** (matches native) |
+| **8x NVIDIA L4** (`sm_89`, PCIe Gen4) | Dual-socket non-P2P | 1 KiB–256 MiB FP32 (57 pts) | Drop-in `.so` (`uccl_lite_bench`) | **1.016x** vs default (0/57 admitted) | Clean fallback | **5.09 / 5.04 / 4.69 GB/s** (matches native) |
+| **8x NVIDIA L4** (`sm_89`, PCIe Gen4) | Dual-socket non-P2P | 64 KiB–64 MiB BF16 (33 pts) | Drop-in `.so` (`uccl_lite_bench`) | **1.018x** vs default (0/33 admitted) | Clean fallback | **5.16 / 5.00 / 4.88 GB/s** (matches native) |
 
-<div align="center">
+Full 5-round per-size 8x RTX PRO 6000 CSV data (`.so`, default NCCL, and tuned
+NCCL across all 63 points) is stored in
+[data/pro6000_prepared_abi_20261130.csv](data/pro6000_prepared_abi_20261130.csv).
 
-<table align="center">
-  <tr><th>#</th><th>GPUs</th><th>GPU P2P</th><th>PCIe switch P2P</th><th>PCIe root complex P2P</th></tr>
-  <tr><td>1</td><td>8 × NVIDIA L4</td><td>Partial support</td><td align="center">✓</td><td align="center">✗</td></tr>
-  <tr><td>2</td><td>8 × NVIDIA L4</td><td>Not supported</td><td align="center">✗</td><td align="center">✗</td></tr>
-  <tr><td>3</td><td>4 × NVIDIA L4</td><td>Full support</td><td align="center">✗</td><td align="center">✓</td></tr>
-  <tr><td>4</td><td>2 × NVIDIA RTX PRO 6000</td><td>Full support</td><td align="center">✓</td><td align="center">✗</td></tr>
-  <tr><td>5</td><td>8 × NVIDIA RTX PRO 6000</td><td>Full support</td><td align="center">✓</td><td align="center">✓</td></tr>
-</table>
+## Per-Machine Representative Checkpoints
 
-</div>
+### 1. 8x NVIDIA RTX PRO 6000 Blackwell (`sm_120`, full P2P, FP32)
 
-## Measured results
+- **Matched 5-round `.so` sweep (4 cores/rank pinned)**:
+  - Geomean vs frozen tuned NCCL 2.28.9: **1.3486x** (`61/63`; AR `1.3833x`, AG `1.3468x`, RS `1.3164x`).
+  - Geomean vs live tuned NCCL 2.28.9: **1.3780x** (`62/63`).
+  - Geomean vs live default NCCL 2.28.9: **3.0340x** (`63/63`).
+  - Accelerated calls: `12,246 / 12,285` (`99.68%`).
+- **Refactored `uccl_lite_bench` verification (unpinned single-round, 0 errors)**:
 
-### End-to-end serving and training
+| Collective | 1 KiB (us) | 64 KiB (us) | 1 MiB (us / GB/s) | 64 MiB (GB/s) | 1 GiB (GB/s) |
+| --- | ---: | ---: | --- | ---: | ---: |
+| AllReduce (Core / `.so` / Default NCCL) | 6.5 / 6.4 / 25.3 | 12.6 / 12.8 / 75.9 | 51.5 (35.7) / 51.8 (35.4) / 174.1 (10.5) | 51.16 / 51.17 / 20.67 | **52.45 / 52.36** / 21.52 |
+| AllGather (Core / `.so` / Default NCCL) | 6.0 / 6.4 / 15.2 | 7.5 / 8.1 / 39.2 | 30.4 (30.2) / 31.1 (29.6) / 81.8 (11.2) | 50.61 / 50.63 / 24.26 | **52.37 / 52.31** / 24.32 |
+| ReduceScatter (Core / `.so` / Default NCCL) | 6.4 / 6.6 / 15.6 | 7.6 / 8.0 / 43.8 | 29.8 (30.8) / 98.4\* (9.3) / 98.7 (9.3) | 50.31 / 50.27 / 17.80 | **52.29 / 52.28** / 18.19 |
 
-#### Testbed 1
+\* Unpinned single-round qualification admitted `59/63` plans; with 4-core CPU
+pinning in the 5-round sweep (`data/pro6000_prepared_abi_20261130.csv`), 1 MiB
+ReduceScatter runs accelerated at `30.7 us` (`29.9 GB/s`).
 
-<table>
-  <tr><th>Serving</th><th>Training</th></tr>
-  <tr>
-    <td width="50%" valign="top"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/sglang-large-prefill-e2e-8l4.svg" alt="GLM-4.5-Air-FP8 serving latency and latency reduction versus NCCL on eight L4 GPUs" width="100%"></td>
-    <td width="50%" valign="top"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/training-large-message-e2e-8l4.svg" alt="DDP and experimental adapted FSDP training-step latency and latency reduction versus NCCL on eight L4 GPUs" width="100%"></td>
-  </tr>
-</table>
+### 2. 4x NVIDIA L4 Dual-Socket (`sm_89`, `NODE+SYS` full P2P, FP32)
 
-#### Testbed 3: four L4 GPUs
+- **Core (`PeerStagedCollectives`)**: **1.3155x** geomean (`57/57` wins: AR `1.3622x`, AG `1.2745x`, RS `1.3114x`).
+- **Drop-in `.so`**: **1.1709x** geomean (`49/57`, `43/57` plans admitted, `1,333` accelerated calls, 0 errors).
 
-GPT-2-XL BF16 · experimental parameter-sharded serving and checkpointed training.
+| Collective | 1 KiB (us) | 16 KiB (us) | 256 KiB (us / GB/s) | 4 MiB (GB/s) | 256 MiB (GB/s) |
+| --- | ---: | ---: | --- | ---: | ---: |
+| AllReduce (Core / `.so` / NCCL) | 7.1 / 12.7 / 12.8 | 10.0 / 10.2 / 16.8 | 41.0 (9.6) / 41.3 (9.5) / 62.8 (6.3) | 15.95 / 15.40 / 15.36 | **19.65 / 19.63** / 17.50 |
+| AllGather (Core / `.so` / NCCL) | 5.1 / 11.8 / 9.0 | 10.0 / 11.4 / 11.4 | 22.4 (8.8) / 22.4 (8.8) / 34.7 (5.7) | 15.60 / 15.68 / 14.53 | **19.31 / 19.36** / 16.39 |
+| ReduceScatter (Core / `.so` / NCCL) | 5.2 / 12.1 / 9.1 | 7.5 / 11.4 / 11.4 | 22.7 (8.7) / 22.9 (8.6) / 35.0 (5.6) | 15.42 / 15.47 / 14.01 | **18.45 / 18.55** / 16.07 |
 
-<table>
-  <tr><th>Serving</th><th>Training</th></tr>
-  <tr>
-    <td width="50%" valign="top"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/serving-e2e-1x4l4.svg" alt="Four L4 GPT-2-XL BF16 parameter-sharded whole HTTP batch latency, packet AG plus peer RS versus default NCCL" width="100%"></td>
-    <td width="50%" valign="top"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/training-e2e-1x4l4.svg" alt="Four L4 GPT-2-XL BF16 checkpointed full SGD step latency, packet AG plus peer RS versus default NCCL" width="100%"></td>
-  </tr>
-</table>
+### 3. 4x NVIDIA L4 Single-Socket PHB (`sm_89`, full P2P over shared PCIe root, FP32)
 
-#### Testbed 3 × 2 nodes
+On single-socket PHB topologies where raw PCIe P2P caps around `~1 GB/s` at
+large sizes while native NCCL SHM reaches `~4.5–4.8 GB/s`, raw P2P (`--mode core`)
+averages `0.506x` overall. Paired ABBA qualification automatically admits P2P
+only across `1 KiB–512 KiB` and delegates `>= 1 MiB` to native NCCL SHM:
 
-DP2 × shard4; global batch doubles with GPU count (weak scaling).
+- **Drop-in `.so`**: **1.1690x** geomean (`41/57`: AR `1.2517x`, AG `1.1728x`, RS `1.0882x`; `806` accelerated / `961` native calls, 0 errors).
+- Checkpoints (`.so` vs native NCCL):
+  - AllReduce: `1 KiB` **8.8 us** vs 16.8 us, `256 KiB` **114.3 us** vs 144.0 us, `256 MiB` **4.83 GB/s** vs 4.84 GB/s.
+  - AllGather: `1 KiB` **7.2 us** vs 10.9 us, `256 KiB` **58.2 us** vs 79.0 us, `256 MiB` **4.53 GB/s** vs 4.53 GB/s.
+  - ReduceScatter: `1 KiB` **8.5 us** vs 11.2 us, `256 KiB` **58.3 us** vs 78.0 us, `256 MiB` **4.30 GB/s** vs 4.28 GB/s.
 
-<table>
-  <tr><th>Serving</th><th>Training</th></tr>
-  <tr>
-    <td width="50%" valign="top"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/serving-e2e-2x4l4.svg" alt="Two four-L4 replicas GPT-2-XL BF16 whole distributed HTTP batch latency versus NCCL, DP2 and shard4" width="100%"></td>
-    <td width="50%" valign="top"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/training-e2e-2x4l4.svg" alt="Two four-L4 replicas GPT-2-XL BF16 checkpointed full synchronized SGD step latency versus NCCL, DP2 and shard4" width="100%"></td>
-  </tr>
-</table>
+### 4. 8x NVIDIA L4 Dual-Socket Non-P2P (`sm_89`, no full peer mesh)
 
-[Experiment setup, numerical checks and retained summaries](../integration/l4_e2e/README.md).
+With non-P2P cross-socket GPUs, `libuccl_lite_nccl_prepared_abi.so` admits
+`0` plans and delegates 100% of calls cleanly to native NCCL with zero
+accelerated resource overhead and zero verification errors:
 
-#### Testbed 4
+- **FP32 (`1 KiB–256 MiB`, 57 pts)**: `1.0161x` geomean (`0/57` admitted, `1,767` native calls; 256 MiB `5.09 / 5.04 / 4.69` vs `5.08 / 5.04 / 4.69 GB/s`).
+- **BF16 (`64 KiB–64 MiB`, 33 pts)**: `1.0181x` geomean (`0/33` admitted, `1,023` native calls; 64 MiB `5.16 / 5.00 / 4.88` vs `5.18 / 5.01 / 4.94 GB/s`).
 
-Both workloads below use an explicit parameter-sharded application adapter,
-not a drop-in NCCL replacement.
+## Correctness Verification
 
-<table>
-  <tr><th>Serving</th><th>Training</th></tr>
-  <tr>
-    <td width="50%" valign="top"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/serving-large-message-e2e-pro6000.svg" alt="Pretrained GPT-2-large experimental weight-sharded HTTP serving on two RTX PRO 6000 GPUs, UCCL Lite versus NCCL" width="100%"></td>
-    <td width="50%" valign="top"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/training-large-message-e2e-pro6000.svg" alt="GPT-2-large experimental block fine-tuning full training steps on two RTX PRO 6000 GPUs, UCCL Lite versus NCCL" width="100%"></td>
-  </tr>
-</table>
+Across all three hosts (`l48`, `l41`, `wxz-pro6000`), the refactored tree passed:
 
-The [PRO 6000 experiment](../integration/peer_e2e/README.md) records communication
-fractions, numerical checks, raw repetitions and the parameter-sharded adapter's
-scope. Its per-layer BF16 AG/RS messages are 37.53 MiB; this is a separate
-workload from Testbed 1's SGLang serving and DDP/FSDP training.
+- All **18/18 CPU checks** (`make cpu-checks`: 14 planner suites, `network_selection`, `topology`, `local_agreement`, `auto_manifest`).
+- Multi-GPU CUDA/MPI suites: `peer_graph_check` (4x L4 & 8x PRO 6000, FP32 & BF16, direct/routed/ring/path), `peer_tree_check` (FP32 path & BF16 star), `prepared_scalar_check`, `prepared_graph_check`, `prepared_runtime_shared_check`, `prepared_abi_bf16_check`, and `stream_lifetime_check`.
 
-### Single-node collectives
+## Reproduction Commands
 
-#### Testbed 1
+```sh
+cd lite
+make -j12 CUDA_HOME=/usr/local/cuda CUDA_ARCH=sm_89 \
+  MSCCLPP_HOME=/path/to/mscclpp NCCL_HOME=/path/to/nccl all
 
-<table>
-  <tr><th>AllReduce</th><th>AllGather</th><th>ReduceScatter</th></tr>
-  <tr>
-    <td width="33%"><a href="https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/nccl_local8_strict_20261119/README.md"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-8l4-dropin-allreduce.svg" alt="8xL4 GPU AllReduce: 1 KiB–1 MiB latency and 1 MiB–1 GiB bus throughput, UCCL Lite, NCCL CE (tuned), NCCL SM (tuned), NCCL (default)" width="100%"></a></td>
-    <td width="33%"><a href="https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/nccl_local8_strict_20261119/README.md"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-8l4-dropin-allgather.svg" alt="8xL4 GPU AllGather: 1 KiB–1 MiB latency and 1 MiB–1 GiB bus throughput, UCCL Lite, NCCL CE (tuned), NCCL SM (tuned), NCCL (default)" width="100%"></a></td>
-    <td width="33%"><a href="https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/nccl_local8_strict_20261119/README.md"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-8l4-dropin-reducescatter.svg" alt="8xL4 GPU ReduceScatter: 1 KiB–1 MiB latency and 1 MiB–1 GiB bus throughput, UCCL Lite, NCCL CE (tuned), NCCL SM (tuned), NCCL (default)" width="100%"></a></td>
-  </tr>
-</table>
+# 1. Generate auto-init manifest matching the sweep
+./build/uccl_lite_bench --write-manifest /tmp/bench.manifest \
+  --ranks 4 --dtype fp32 --min-bytes 1024 --max-bytes 268435456
 
-#### Testbed 2
+# 2. Native NCCL baseline
+mpirun -np 4 ./build/uccl_lite_bench --mode nccl --dtype fp32 \
+  --min-bytes 1024 --max-bytes 268435456 --csv
 
-<table>
-  <tr><th>AllReduce</th><th>AllGather</th><th>ReduceScatter</th></tr>
-  <tr>
-    <td width="33%"><a href="https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/nccl_local8_strict_20261119/README.md"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-8l4-shm-dropin-allreduce.svg" alt="8xL4 SHM AllReduce: 1 KiB–1 MiB latency and 1 MiB–1 GiB bus throughput, UCCL Lite, NCCL CE (tuned), NCCL SM (tuned), NCCL (default)" width="100%"></a></td>
-    <td width="33%"><a href="https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/nccl_local8_strict_20261119/README.md"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-8l4-shm-dropin-allgather.svg" alt="8xL4 SHM AllGather: 1 KiB–1 MiB latency and 1 MiB–1 GiB bus throughput, UCCL Lite, NCCL CE (tuned), NCCL SM (tuned), NCCL (default)" width="100%"></a></td>
-    <td width="33%"><a href="https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/nccl_local8_strict_20261119/README.md"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-8l4-shm-dropin-reducescatter.svg" alt="8xL4 SHM ReduceScatter: 1 KiB–1 MiB latency and 1 MiB–1 GiB bus throughput, UCCL Lite, NCCL CE (tuned), NCCL SM (tuned), NCCL (default)" width="100%"></a></td>
-  </tr>
-</table>
+# 3. Direct PeerStagedCollectives
+mpirun -np 4 ./build/uccl_lite_bench --mode core --dtype fp32 \
+  --min-bytes 1024 --max-bytes 268435456 --csv
 
-#### Testbed 3
-
-<table>
-  <tr><th>AllReduce</th><th>AllGather</th><th>ReduceScatter</th></tr>
-  <tr>
-    <td width="33%"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-4l4-allreduce-all-sizes.svg" alt="AllReduce: 1 KiB–1 MiB latency and 1 MiB–1 GiB bus throughput, UCCL Lite, NCCL CE (tuned), NCCL SM (tuned), NCCL (default)" width="100%"></td>
-    <td width="33%"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-4l4-allgather-all-sizes.svg" alt="AllGather: 1 KiB–1 MiB latency and 1 MiB–1 GiB bus throughput, UCCL Lite, NCCL CE (tuned), NCCL SM (tuned), NCCL (default)" width="100%"></td>
-    <td width="33%"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-4l4-reducescatter-all-sizes.svg" alt="ReduceScatter: 1 KiB–1 MiB latency and 1 MiB–1 GiB bus throughput, UCCL Lite, NCCL CE (tuned), NCCL SM (tuned), NCCL (default)" width="100%"></td>
-  </tr>
-</table>
-
-#### Testbed 4
-
-<table>
-  <tr><th>AllReduce</th><th>AllGather</th><th>ReduceScatter</th></tr>
-  <tr>
-    <td width="33%"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-pro6000x2-allreduce-overview.svg" alt="PRO6000 x2 AllReduce: UCCL Lite, NCCL CE (tuned), NCCL SM (tuned), NCCL (default P2P)" width="100%"></td>
-    <td width="33%"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-pro6000x2-allgather-overview.svg" alt="PRO6000 x2 AllGather: UCCL Lite, NCCL CE (tuned), NCCL SM (tuned), NCCL (default P2P)" width="100%"></td>
-    <td width="33%"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-pro6000x2-reducescatter-overview.svg" alt="PRO6000 x2 ReduceScatter: UCCL Lite, NCCL CE (tuned), NCCL SM (tuned), NCCL (default P2P)" width="100%"></td>
-  </tr>
-</table>
-
-#### Testbed 5
-
-<table>
-  <tr><th>AllReduce</th><th>AllGather</th><th>ReduceScatter</th></tr>
-  <tr>
-    <td width="33%"><a href="https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/pro6000_nccl_baselines_cpp_20261116/README.md"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-pro6000x8-allreduce-fp32-nccl-baselines.svg" alt="Eight RTX PRO 6000 FP32 AllReduce: UCCL Lite, NCCL (tuned SM/CE), and NCCL (default); median latency and bus throughput over five independent runs" width="100%"></a></td>
-    <td width="33%"><a href="https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/pro6000_nccl_baselines_cpp_20261116/README.md"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-pro6000x8-allgather-fp32-nccl-baselines.svg" alt="Eight RTX PRO 6000 FP32 AllGather: UCCL Lite, NCCL (tuned SM/CE), and NCCL (default); median latency and bus throughput over five independent runs" width="100%"></a></td>
-    <td width="33%"><a href="https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/benchmarks/data/pro6000_nccl_baselines_cpp_20261116/README.md"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-pro6000x8-reducescatter-fp32-nccl-baselines.svg" alt="Eight RTX PRO 6000 FP32 ReduceScatter: UCCL Lite, NCCL (tuned SM/CE), and NCCL (default); median latency and bus throughput over five independent runs" width="100%"></a></td>
-  </tr>
-</table>
-
-#### Testbed 5 — Prepared NCCL ABI (`.so`)
-
-Matched five-round `LD_PRELOAD` measurements of `libuccl_lite_nccl_prepared_abi.so`
-(`UCCL_LITE_AUTO_INIT=1`, one communicator sweeping all 21 sizes) against fresh
-frozen tuned SM/CE NCCL 2.28.9 and default NCCL 2.28.9: **1.349x** geometric
-mean vs frozen tuned NCCL (`61/63` points faster; **1.378x** vs live tuned,
-**3.03x** vs default NCCL; **99.68%** accelerated calls; `52.38 / 52.32 / 52.25 GB/s`
-at 1 GiB). See [measurement protocol, tables, and caveats](data/pro6000_prepared_abi_20261130/README.md).
-
-<table>
-  <tr><th>AllReduce</th><th>AllGather</th><th>ReduceScatter</th></tr>
-  <tr>
-    <td width="33%"><a href="data/pro6000_prepared_abi_20261130/README.md"><img src="../docs/assets/collectives-pro6000x8-allreduce-prepared-abi.svg" alt="Eight RTX PRO 6000 FP32 AllReduce (Prepared NCCL ABI .so): UCCL Lite, NCCL (tuned SM/CE), and NCCL (default); median latency and bus throughput over five independent runs" width="100%"></a></td>
-    <td width="33%"><a href="data/pro6000_prepared_abi_20261130/README.md"><img src="../docs/assets/collectives-pro6000x8-allgather-prepared-abi.svg" alt="Eight RTX PRO 6000 FP32 AllGather (Prepared NCCL ABI .so): UCCL Lite, NCCL (tuned SM/CE), and NCCL (default); median latency and bus throughput over five independent runs" width="100%"></a></td>
-    <td width="33%"><a href="data/pro6000_prepared_abi_20261130/README.md"><img src="../docs/assets/collectives-pro6000x8-reducescatter-prepared-abi.svg" alt="Eight RTX PRO 6000 FP32 ReduceScatter (Prepared NCCL ABI .so): UCCL Lite, NCCL (tuned SM/CE), and NCCL (default); median latency and bus throughput over five independent runs" width="100%"></a></td>
-  </tr>
-</table>
-
-### Multi-node collectives
-
-#### Testbed 3 × 2 nodes
-
-<table>
-  <tr><th>AllReduce</th><th>AllGather</th><th>ReduceScatter</th></tr>
-  <tr>
-    <td width="33%"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-2x4l4-dropin-allreduce.svg" alt="Two-node FP32 AllReduce: 1 KiB–1 MiB latency and 1 MiB–1 GiB bus throughput, UCCL Lite, NCCL CE (tuned), NCCL SM (tuned), NCCL (prior)" width="100%"></td>
-    <td width="33%"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-2x4l4-dropin-allgather.svg" alt="Two-node FP32 AllGather: 1 KiB–1 MiB latency and 1 MiB–1 GiB bus throughput, UCCL Lite, NCCL CE (tuned), NCCL SM (tuned), NCCL (prior)" width="100%"></td>
-    <td width="33%"><img src="https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/collectives-2x4l4-dropin-reducescatter.svg" alt="Two-node FP32 ReduceScatter: 1 KiB–1 MiB latency and 1 MiB–1 GiB bus throughput, UCCL Lite, NCCL CE (tuned), NCCL SM (tuned), NCCL (prior)" width="100%"></td>
-  </tr>
-</table>
-
-### Fusion
-
-#### Testbed 3
-
-##### Dense AG+GEMM, GEMM+RS, GEMM+AR
-
-![Complete-operation latency at every dense shape, UCCL Lite versus NCCL and cuBLAS](https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/dense-fusion-4l4-refresh.svg)
-
-##### Expert-parallel MoE
-
-![Complete-layer latency at every token count, UCCL Lite versus NCCL and grouped cuBLAS](https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/moe-fusion-4l4-refresh.svg)
-
-#### Testbed 1
-
-##### GEMM + AllReduce
-
-![Eight-L4 GEMM plus AllReduce decode latency bars for four model shapes at M=1,32,64](https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/fusion-8l4-model-gemm-ar-decode-m64-labeled-bars.svg)
-
-![Eight-L4 GEMM plus AllReduce prefill latency bars for four model shapes at M=2048,4096,8192](https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/fusion-8l4-model-gemm-ar-prefill-labeled-bars.svg)
-
-##### AllGather + GEMM
-
-![Eight-L4 AllGather plus GEMM decode latency bars for four model shapes at M=8,32,64](https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/fusion-8l4-model-ag-gemm-decode-labeled-bars.svg)
-
-![Eight-L4 AllGather plus GEMM prefill latency bars for four model shapes at M=2048,4096,8192](https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/fusion-8l4-model-ag-gemm-prefill-labeled-bars.svg)
-
-##### GEMM + ReduceScatter
-
-![Eight-L4 GEMM plus ReduceScatter decode latency bars for four model shapes at M=1,32,64](https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/fusion-8l4-model-gemm-rs-decode-optimized-labeled-bars.svg)
-
-![Eight-L4 GEMM plus ReduceScatter prefill latency bars for four model shapes at M=2048,4096,8192](https://raw.githubusercontent.com/zhongjiechen/uccl-zhongjie-dev/e9d6f81314e844ec8d102b58795a3ab06b9d4ee9/lite/docs/assets/fusion-8l4-model-gemm-rs-prefill-optimized-labeled-bars.svg)
+# 4. Drop-in LD_PRELOAD interposer
+mpirun -np 4 env \
+  LD_PRELOAD=$PWD/build/integration/libuccl_lite_nccl_prepared_abi.so \
+  UCCL_LITE_REAL_NCCL=/path/to/libnccl.so.2 \
+  UCCL_LITE_AUTO_INIT=1 UCCL_LITE_AUTO_MANIFEST=/tmp/bench.manifest \
+  ./build/uccl_lite_bench --mode nccl --dtype fp32 \
+  --min-bytes 1024 --max-bytes 268435456 --csv --report
+```

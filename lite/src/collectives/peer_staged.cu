@@ -23,9 +23,6 @@
 namespace uccl_lite {
 namespace {
 using Channel = mscclpp::BaseMemoryChannelDeviceHandle;
-// A transport crossover inside the candidate, not admission evidence. Runtime
-// preparation still validates and times every exact operation/size/layout.
-constexpr size_t kBulkBytes = 1UL << 20;
 void check(cudaError_t result) {
   if (result != cudaSuccess)
     throw std::runtime_error(cudaGetErrorString(result));
@@ -56,16 +53,6 @@ __global__ void gather(void const* const* sources, Bits* output, size_t count,
        i < count * ranks; i += size_t(gridDim.x) * blockDim.x)
     output[i] = static_cast<Bits const*>(sources[i / count])[i % count];
 }
-template <class Bits>
-__global__ void restoreGather(Bits const* input, Bits* output,
-                              int const* rankOrder, size_t count) {
-  size_t slot = blockIdx.y;
-  size_t source = slot * count;
-  size_t destination = size_t(rankOrder[slot]) * count;
-  for (size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x; i < count;
-       i += size_t(gridDim.x) * blockDim.x)
-    output[destination + i] = input[source + i];
-}
 template <class T>
 __device__ float decode(T value) {
   return value;
@@ -92,21 +79,6 @@ __global__ void reduce(void const* const* sources, T* output, size_t count,
       sum += decode(static_cast<T const*>(sources[source])[offset + i]);
     output[i] = encode<T>(sum);
   }
-}
-// All operands are local after CE fetches. Preserve logical source order and
-// FP32 accumulation, including a single final rounding for BF16. AllReduce's
-// destination is peer-readable, so each writer publishes at system scope.
-template <class T>
-__global__ void reduceFetched(T const* input, T* output, size_t count,
-                              size_t stride, int ranks) {
-  for (size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x; i < count;
-       i += size_t(gridDim.x) * blockDim.x) {
-    float sum = 0;
-    for (int source = 0; source < ranks; ++source)
-      sum += decode(input[size_t(source) * stride + i]);
-    output[i] = encode<T>(sum);
-  }
-  __threadfence_system();
 }
 template <class Bits>
 __global__ void treeCopy(Bits const* input, Bits* output, size_t count) {
@@ -141,8 +113,6 @@ class PeerStagedCollectives::Impl {
   size_t capacity;
   ScalarType dtype;
   void* staging = nullptr;
-  void* fetched = nullptr;
-  size_t reducedOffset = 0, shardCapacity = 0;
   size_t stagingBytes = 0;
   peer_ll::StorageLayout ll;
   peer_direct_sm::Layout directSm;
@@ -217,13 +187,10 @@ class PeerStagedCollectives::Impl {
       for (int slot = 0; slot < ranks; ++slot)
         gatherSlots[gatherPlan.rankOrder[slot]] = slot;
     }
-    if (parents.empty() && capacity >= kBulkBytes) {
-      reducedOffset = (capacity + 255) & ~size_t(255);
-      size_t elements = capacity / scalarBytes(dtype);
-      shardCapacity = (elements + ranks - 1) / ranks;
-    }
-    stagingBytes = reducedOffset
-                       ? reducedOffset + shardCapacity * scalarBytes(dtype)
+    // Full-mesh calls >= kMinCompleteBytes use peer_ll, peer_direct_sm,
+    // peer_ring_sm, or peer_ring_ce, so base staging only needs tiny snapshots.
+    stagingBytes = parents.empty()
+                       ? std::min(capacity, peer_ring_sm::kMinCompleteBytes)
                        : capacity + relayOffset;
     if (parents.empty() && capacity >= peer_ring_ce::kMinCompleteBytes) {
       ringCe = peer_ring_ce::computeLayout(capacity, ranks);
@@ -289,7 +256,6 @@ class PeerStagedCollectives::Impl {
     if (ringCeBuf) cudaFree(ringCeBuf);
     if (smRingBuf) cudaFree(smRingBuf);
     if (staging) cudaFree(staging);
-    if (fetched) cudaFree(fetched);
     if (accumulator) cudaFree(accumulator);
     if (done) cudaEventDestroy(done);
     if (previous >= 0 && previous != device) cudaSetDevice(previous);
@@ -450,9 +416,6 @@ void PeerStagedCollectives::prepare() {
       check(cudaMemcpy(s.deviceGatherOrder, s.gatherPlan.rankOrder.data(),
                        s.ranks * sizeof(int), cudaMemcpyHostToDevice));
     }
-    if (s.reducedOffset)
-      check(cudaMalloc(&s.fetched,
-                       s.shardCapacity * s.ranks * scalarBytes(s.dtype)));
     if (!s.parents.empty())
       check(cudaMalloc(&s.accumulator,
                        s.capacity / scalarBytes(s.dtype) * sizeof(float)));
@@ -751,15 +714,7 @@ void PeerStagedCollectives::submit(PeerGraphCall const& call,
   }
   size_t inputBytes =
       count * scalar * (op == NetworkOperation::ReduceScatter ? s.ranks : 1);
-  // Bulk gather assembles the full result in prepared storage.
-  // Publish each input at its planned staging slot before any peer reads.
-  // Other operations and the small/tree paths retain their snapshot layout.
-  void* snapshot = s.staging;
-  if (s.parents.empty() && op == NetworkOperation::AllGather &&
-      inputBytes * s.ranks >= kBulkBytes)
-    snapshot = static_cast<unsigned char*>(s.staging) +
-               size_t(s.gatherSlots[s.rank]) * inputBytes;
-  check(cudaMemcpyAsync(snapshot, input, inputBytes, cudaMemcpyDeviceToDevice,
+  check(cudaMemcpyAsync(s.staging, input, inputBytes, cudaMemcpyDeviceToDevice,
                         stream));
   if (!s.parents.empty()) {
     auto* relay = static_cast<unsigned char*>(s.staging) + s.relayOffset;
@@ -838,130 +793,6 @@ void PeerStagedCollectives::submit(PeerGraphCall const& call,
   }
   barrier<<<1, 32, 0, stream>>>(s.deviceChannels, s.sent, s.ranks - 1);
   check(cudaGetLastError());
-  size_t completeBytes =
-      count * scalar * (op == NetworkOperation::AllReduce ? 1 : s.ranks);
-  if (completeBytes >= kBulkBytes && op != NetworkOperation::ReduceScatter) {
-    // Fetch peers in cyclic order, so ranks visit distinct source GPUs at
-    // each step. Only prepared IPC pointers are used; caller storage is never
-    // registered or shared. All accesses run on the caller's stream, which
-    // preserves stream chaining and owned graph capture without auxiliary
-    // streams or per-call host synchronization.
-    auto copy = [&](void const* source, void* destination, size_t bytes) {
-      if (bytes)
-        check(cudaMemcpyAsync(destination, source, bytes,
-                              cudaMemcpyDeviceToDevice, stream));
-    };
-    auto sync = [&] {
-      barrier<<<1, 32, 0, stream>>>(s.deviceChannels, s.sent, s.ranks - 1);
-      check(cudaGetLastError());
-    };
-    auto* out = static_cast<unsigned char*>(output);
-    size_t shard = count, offset = size_t(s.rank) * count;
-    if (op == NetworkOperation::AllGather) {
-      int slot = s.gatherSlots[s.rank];
-      if (s.gatherPlan.algorithm == PeerGatherAlgorithm::Ring) {
-        int source = s.gatherPlan.sources[0][s.rank];
-        auto* address = static_cast<unsigned char const*>(s.sources[source]);
-        auto* assembled = static_cast<unsigned char*>(s.staging);
-        for (int step = 0; step + 1 < s.ranks; ++step) {
-          // The predecessor acquired this shard in the preceding round (its
-          // own input in round zero). Every round writes a new local slot.
-          int owner = (slot + s.ranks - step - 1) % s.ranks;
-          size_t begin = size_t(owner) * count * scalar;
-          copy(address + begin, assembled + begin, count * scalar);
-          // Publish forwarded data and retire the preceding readers before
-          // any rank advances to the next ring round.
-          sync();
-        }
-      } else {
-        // Each recursive member owns its whole staging-slot group. Source
-        // choices were fixed collectively before qualification.
-        for (int level = 0, width = 1; width < s.ranks; width *= 2, ++level) {
-          int first = slot / (2 * width) * (2 * width);
-          int middle = std::min(first + width, s.ranks);
-          int last = std::min(first + 2 * width, s.ranks);
-          int remoteFirst = slot < middle ? middle : first;
-          int remoteLast = slot < middle ? last : middle;
-          int source = s.gatherPlan.sources[level][s.rank];
-          if (source >= 0) {
-            size_t begin = size_t(remoteFirst) * count * scalar;
-            auto* address =
-                static_cast<unsigned char const*>(s.sources[source]);
-            auto* assembled = static_cast<unsigned char*>(s.staging);
-            copy(address + begin, assembled + begin,
-                 size_t(remoteLast - remoteFirst) * count * scalar);
-          }
-          // Source intervals are immutable during the level. This both retires
-          // their CE readers and publishes the new group, including ragged
-          // tails.
-          sync();
-        }
-      }
-      // One local bitwise kernel restores public logical-rank order. A grid
-      // row owns one shard, so no per-element division or host copy loop is
-      // required, and caller buffers remain unregistered.
-      dim3 grid(unsigned(std::min<size_t>((count + 255) / 256, 256)), s.ranks);
-      if (s.dtype == ScalarType::Float32)
-        restoreGather<<<grid, 256, 0, stream>>>(
-            static_cast<uint32_t const*>(s.staging),
-            static_cast<uint32_t*>(output), s.deviceGatherOrder, count);
-      else
-        restoreGather<<<grid, 256, 0, stream>>>(
-            static_cast<unsigned short const*>(s.staging),
-            static_cast<unsigned short*>(output), s.deviceGatherOrder, count);
-      check(cudaGetLastError());
-    } else {
-      // Balanced contiguous shards also cover nondivisible AllReduce counts.
-      // Counts may be smaller than rank count in the general implementation;
-      // empty shards never launch a kernel or issue a zero-byte copy.
-      if (op == NetworkOperation::AllReduce) {
-        offset = count * s.rank / s.ranks;
-        shard = count * (s.rank + 1) / s.ranks - offset;
-      }
-      auto* local = static_cast<unsigned char*>(s.fetched);
-      for (int step = 0; step < s.ranks; ++step) {
-        int source = (s.rank + step) % s.ranks;
-        auto* address = static_cast<unsigned char const*>(s.sources[source]);
-        copy(address + offset * scalar,
-             local + size_t(source) * s.shardCapacity * scalar, shard * scalar);
-      }
-      void* reduced =
-          op == NetworkOperation::AllReduce
-              ? static_cast<unsigned char*>(s.staging) + s.reducedOffset
-              : output;
-      if (shard) {
-        int blocks = int(std::min<size_t>((shard + 255) / 256, 256));
-        if (s.dtype == ScalarType::Float32)
-          reduceFetched<<<blocks, 256, 0, stream>>>(
-              static_cast<float const*>(s.fetched),
-              static_cast<float*>(reduced), shard, s.shardCapacity, s.ranks);
-        else
-          reduceFetched<<<blocks, 256, 0, stream>>>(
-              static_cast<__nv_bfloat16 const*>(s.fetched),
-              static_cast<__nv_bfloat16*>(reduced), shard, s.shardCapacity,
-              s.ranks);
-        check(cudaGetLastError());
-      }
-      if (op == NetworkOperation::AllReduce) {
-        // Publish completed reductions while leaving the immutable input
-        // snapshots intact. The reduced area is distinct from every source
-        // snapshot, so ranks may finish CE fetches at different times.
-        sync();
-        for (int step = 0; step < s.ranks; ++step) {
-          int source = (s.rank + step) % s.ranks;
-          size_t begin = count * source / s.ranks;
-          size_t elements = count * (source + 1) / s.ranks - begin;
-          auto* address = static_cast<unsigned char const*>(s.sources[source]);
-          copy(address + s.reducedOffset, out + begin * scalar,
-               elements * scalar);
-        }
-      }
-    }
-    // Retire all CE readers before snapshots or reduced shards can be reused
-    // by the next enqueue/graph replay, or released at teardown.
-    sync();
-    return;
-  }
   size_t outputCount =
       count * (op == NetworkOperation::AllGather ? s.ranks : 1);
   int blocks = int(std::min<size_t>((outputCount + 255) / 256, 256));

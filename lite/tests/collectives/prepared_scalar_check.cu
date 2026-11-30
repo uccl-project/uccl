@@ -85,8 +85,7 @@ void run(int rank, int ranks, char** argv, ScalarType dtype) {
       scalar_test::check(
           cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
     std::vector<size_t> plans;
-    bool needPeer = false, needPacket = false, needTree = false,
-         sawPacket = false;
+    bool needPeer = false, needPacket = false, needTree = false;
     for (size_t count : {64UL, 257UL, 65536UL})
       for (int layout = 0; layout < 2; ++layout)
         for (int op = 1; op <= 3; ++op) {
@@ -111,7 +110,6 @@ void run(int rank, int ranks, char** argv, ScalarType dtype) {
               runtime.peerPacketInitialized() != needPacket ||
               runtime.peerTreeInitialized() != needTree)
             throw std::runtime_error("typed resource lifetime mismatch");
-          sawPacket |= choice.peerPacketEligible;
           if (choice.peerPacketEligible && !choice.candidateCorrect[2])
             throw std::runtime_error(
                 "retained FP32 peer candidate failed oracle");
@@ -163,9 +161,6 @@ void run(int rank, int ranks, char** argv, ScalarType dtype) {
                 runtime.enqueue(plan, in, out, stream);
               });
         }
-    if (mode == "packet" && !sawPacket)
-      throw std::runtime_error(
-          "expected retained FP32 candidate was not considered");
     for (size_t plan : plans) {
       auto const& p = runtime.selection(plan).request;
       auto l = p.layouts[rank];
@@ -189,10 +184,10 @@ int main(int argc, char** argv) {
   try {
     if (argc != 4)
       throw std::invalid_argument(
-          "fp32|fp16 prepared|generic|packet|native|fallback NATIVE_LIBRARY");
+          "fp32|fp16 prepared|generic|native|fallback NATIVE_LIBRARY");
     std::string type = argv[1], mode = argv[2];
-    if (mode != "prepared" && mode != "generic" && mode != "packet" &&
-        mode != "native" && mode != "fallback")
+    if (mode != "prepared" && mode != "generic" && mode != "native" &&
+        mode != "fallback")
       throw std::invalid_argument("invalid scalar test mode");
     scalar_test::check(cudaSetDevice(rank));
     if (type == "fp32")

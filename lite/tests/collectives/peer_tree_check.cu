@@ -69,11 +69,11 @@ void exercise(PeerStagedCollectives& peer, int rank, int ranks, int op,
     for (size_t i = 0; i < in; ++i)
       (inputB ? hb : ha)[aOffset + i] =
           value<Bits>(i, rank, generation, op == 1);
-    check(cudaMemcpy(a, ha.data(), extent * sizeof(Bits),
-                     cudaMemcpyHostToDevice));
-    check(cudaMemcpy(b, hb.data(), extent * sizeof(Bits),
-                     cudaMemcpyHostToDevice));
     auto stream = streams[generation % 2];
+    check(cudaMemcpyAsync(a, ha.data(), extent * sizeof(Bits),
+                          cudaMemcpyHostToDevice, stream));
+    check(cudaMemcpyAsync(b, hb.data(), extent * sizeof(Bits),
+                          cudaMemcpyHostToDevice, stream));
     if (rank == ranks - 1) skew<<<1, 32, 0, stream>>>();
     check(cudaGetLastError());
     if (generation == 1)

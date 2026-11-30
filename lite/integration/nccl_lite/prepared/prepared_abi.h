@@ -12,7 +12,7 @@ extern "C" {
 // permanently to native NCCL. Do not mix this API with ucclLiteAttach on the
 // same comm. Opt-in UCCL_LITE_AUTO_INIT performs preparation at native
 // communicator initialization from UCCL_LITE_AUTO_MANIFEST; see
-// docs/automatic-nccl-init.md for the collective deployment contract.
+// docs/prepared-nccl-abi.md for the collective deployment contract.
 ncclResult_t ucclLiteNcclPrepare(ncclComm_t comm, ucclLiteUniqueId const* id,
                                  ucclLiteOptions const* options,
                                  ucclLiteRequest const* requests, size_t count);

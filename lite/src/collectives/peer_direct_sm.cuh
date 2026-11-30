@@ -16,6 +16,7 @@
 // PCIe stores (st.global.L1::no_allocate) followed by a single release flag,
 // avoiding strong-sys store serialization on pre-Blackwell PCIe GPUs (e.g.,
 // Ada sm_89) while eliminating (ranks - 1) ring hops in the medium regime.
+#include "peer_primitives.cuh"
 #include "uccl_lite/collective_types.hpp"
 #include "uccl_lite/collectives.h"
 #include <algorithm>
@@ -134,71 +135,20 @@ inline bool supports(Layout const& l, NetworkOperation op, ScalarType dtype,
   return false;
 }
 
-__device__ __forceinline__ float4 ldStreamF4(float4 const* ptr) {
-  float4 v;
-  asm volatile("ld.global.cs.v4.f32 {%0, %1, %2, %3}, [%4];"
-               : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w)
-               : "l"(ptr));
-  return v;
-}
-
-__device__ __forceinline__ void stRemoteF4(float4* ptr, float4 v) {
-  asm volatile("st.global.L1::no_allocate.v4.f32 [%0], {%1, %2, %3, %4};"
-               :
-               : "l"(ptr), "f"(v.x), "f"(v.y), "f"(v.z), "f"(v.w));
-}
-
-__device__ __forceinline__ uint4 ldStreamU4(uint4 const* ptr) {
-  uint4 v;
-  asm volatile("ld.global.cs.v4.u32 {%0, %1, %2, %3}, [%4];"
-               : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
-               : "l"(ptr));
-  return v;
-}
-
-__device__ __forceinline__ void stRemoteU4(uint4* ptr, uint4 v) {
-  asm volatile("st.global.L1::no_allocate.v4.u32 [%0], {%1, %2, %3, %4};"
-               :
-               : "l"(ptr), "r"(v.x), "r"(v.y), "r"(v.z), "r"(v.w));
-}
-
-__device__ __forceinline__ void stReleaseSys(uint64_t* ptr, uint64_t val) {
-  asm volatile("st.release.sys.global.u64 [%0], %1;"
-               :
-               : "l"(ptr), "l"(val)
-               : "memory");
-}
-
-__device__ __forceinline__ void waitAcquireSys(uint64_t const* ptr,
-                                               uint64_t target) {
-  uint64_t v = 0;
-  do {
-    asm volatile("ld.acquire.sys.global.u64 %0, [%1];"
-                 : "=l"(v)
-                 : "l"(ptr)
-                 : "memory");
-  } while (v < target);
-}
-
-__device__ __forceinline__ float4 unpackBf16x4(uint2 v) {
-  __nv_bfloat162 lo = *reinterpret_cast<__nv_bfloat162 const*>(&v.x);
-  __nv_bfloat162 hi = *reinterpret_cast<__nv_bfloat162 const*>(&v.y);
-  float2 f0 = __bfloat1622float2(lo);
-  float2 f1 = __bfloat1622float2(hi);
-  return make_float4(f0.x, f0.y, f1.x, f1.y);
-}
-
-__device__ __forceinline__ uint2 packBf16x4(float4 f) {
-  __nv_bfloat162 lo = __floats2bfloat162_rn(f.x, f.y);
-  __nv_bfloat162 hi = __floats2bfloat162_rn(f.z, f.w);
-  uint2 r;
-  r.x = *reinterpret_cast<unsigned int const*>(&lo);
-  r.y = *reinterpret_cast<unsigned int const*>(&hi);
-  return r;
-}
-
+using peer_prim::ldStreamF4;
+using peer_prim::ldStreamU4;
+using peer_prim::stReleaseSys;
+using peer_prim::stRemoteF4;
+using peer_prim::stRemoteU4;
+using peer_prim::waitAcquireSys;
 __device__ __forceinline__ float4 addF4(float4 a, float4 b) {
-  return make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
+  return peer_prim::addFloat4(a, b);
+}
+__device__ __forceinline__ float4 unpackBf16x4(uint2 v) {
+  return peer_prim::unpackBf16x4U2(v);
+}
+__device__ __forceinline__ uint2 packBf16x4(float4 f) {
+  return peer_prim::packBf16x4U2(f);
 }
 
 template <class T>

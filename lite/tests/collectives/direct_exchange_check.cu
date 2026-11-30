@@ -250,7 +250,7 @@ void run(int rank, int ranks, int device, size_t capacity, size_t chunk) {
                    streams);
   }
   auto registration = runtime::directExchangeBackend(dtype);
-  if (runtime::availableBackends().size() != 2 || registration.spec.automatic ||
+  if (registration.spec.automatic ||
       !registration.spec.acceptsLayout({ranks}) ||
       !registration.spec.acceptsLayout({1, ranks - 1}) ||
       registration.spec.acceptsLayout({32, 1}))

@@ -218,8 +218,8 @@ class PreparedLocalRuntime::Impl {
         peer = create(peerStagedBackend(options.dtype, gatherPlan));
       if (p.backend == LocalBackend::Host && !host)
         host = create(hostPacketBackend());
-      if (p.backend == LocalBackend::PeerPacket && !packet)
-        packet = create(peerPacketBackend());
+      if (p.backend == LocalBackend::PeerPacket)
+        throw std::logic_error("peer-packet backend retired");
       if (p.backend == LocalBackend::PeerTree && !tree)
         tree = create(peerTreeBackend(options.dtype, treeParents));
     }
@@ -562,16 +562,10 @@ class PreparedLocalRuntime::Impl {
           "caller fallback preparation failed collectively");
     if (!done) check(cudaEventCreateWithFlags(&done, cudaEventDisableTiming));
   }
-  bool packetEligible(LocalRequest const& request) {
-    bool eligible = options.allowPeer && options.allowPeerPacket &&
-                    uccl_lite::peerPacketEligible(topology, workload(request));
-    auto votes = gather(int(eligible));
-    return std::find(votes.begin(), votes.end(), 0) == votes.end();
-  }
+  bool packetEligible(LocalRequest const&) { return false; }
   BackendRegistration alternative(size_t index) {
     if (index == 0) return peerStagedBackend(options.dtype, gatherPlan);
     if (index == 1) return hostPacketBackend();
-    if (index == 2) return peerPacketBackend();
     if (index == 3) return peerTreeBackend(options.dtype, treeParents);
     throw std::invalid_argument("invalid local alternative");
   }
@@ -723,7 +717,6 @@ class PreparedLocalRuntime::Impl {
     if (needed(LocalBackend::Peer))
       peer = create(peerStagedBackend(options.dtype, gatherPlan));
     if (needed(LocalBackend::Host)) host = create(hostPacketBackend());
-    if (needed(LocalBackend::PeerPacket)) packet = create(peerPacketBackend());
     if (needed(LocalBackend::PeerTree))
       tree = create(peerTreeBackend(options.dtype, treeParents));
     result.reason =
@@ -845,8 +838,7 @@ size_t PreparedLocalRuntime::preparePlan(LocalRequest const& request,
       throw std::runtime_error(
           "peer baseline failed full-buffer qualification");
     if (alternativeEligible) {
-      auto host = s.create(selected.hostEligible ? hostPacketBackend()
-                                                 : peerPacketBackend());
+      auto host = s.create(hostPacketBackend());
       for (int block = 0; block < 2; ++block)
         alternativeCorrect &= s.block(*host, probe, request, seed,
                                       selected.samples[size_t(alternative)]);
@@ -883,7 +875,7 @@ size_t PreparedLocalRuntime::preparePlan(LocalRequest const& request,
       std::any_of(s.plans.begin(), s.plans.end(), [](auto const& p) {
         return p.backend == LocalBackend::PeerPacket;
       });
-  if (needPacket) s.packet = s.create(peerPacketBackend());
+  (void)needPacket;
   s.plans.push_back(std::move(selected));
   return s.finish(s.plans.size() - 1);
 }
