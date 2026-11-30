@@ -28,9 +28,9 @@ from run_pro6000_allreduce import parse as parse_ar, placement_audit
 ROOT = Path(__file__).resolve().parents[1]
 OPS = ("allreduce", "allgather", "reducescatter")
 SIZES = [1 << p for p in range(10, 31)]
-SOURCES = ["Makefile", "src/collectives/pro6000_allreduce.cu",
-           "src/collectives/pro6000_ag_rs.cu", "include/uccl_lite/pro6000_allreduce.cuh",
-           "include/uccl_lite/pro6000_ag_rs.cuh", "include/uccl_lite/allreduce_validation.cuh",
+SOURCES = ["mk/toolchain.mk", "benchmarks/module.mk", "Makefile", "benchmarks/collectives/pcie_hierarchical_allreduce.cu",
+           "benchmarks/collectives/pcie_ring_ag_rs.cu", "benchmarks/collectives/pcie_hierarchical_allreduce.cuh",
+           "benchmarks/collectives/pcie_ring_ag_rs.cuh", "include/uccl_lite/allreduce_validation.cuh",
            "scripts/run_pro6000_nccl_baselines.py", "scripts/prepare_pro6000_ag_rs.py",
            "scripts/run_pro6000_ag_rs.py", "scripts/run_pro6000_allreduce.py"]
 BINARIES = {"ar-ours": "build/uccl_lite_pro6000_ar",

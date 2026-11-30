@@ -1,4 +1,4 @@
-#include "../../integration/nccl_lite/host_control.h"
+#include "../../integration/nccl_lite/strict/host_control.h"
 #include <cstdio>
 #include <signal.h>
 #include <sys/wait.h>

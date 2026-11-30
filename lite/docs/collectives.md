@@ -45,7 +45,7 @@ CUDA-event sweep and the eight-L4 BF16 CPU router.
 
 ## AllReduce
 
-Source: [allreduce.cu](../src/collectives/allreduce.cu).
+Source: [allreduce.cu](../benchmarks/collectives/allreduce.cu).
 
 | Schedule | Mechanism | Useful regime |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ are retained separately from the NCCL-paired result.
 
 ## All-to-All
 
-Source: [alltoall.cu](../src/collectives/alltoall.cu).
+Source: [alltoall.cu](../benchmarks/collectives/alltoall.cu).
 
 Each rank sends one quarter of its buffer to each rank. All 12 nonlocal flows
 are unavoidable, including eight cross-socket flows. The optimization is their
@@ -104,7 +104,7 @@ different, much weaker baseline and must be labeled separately.
 
 ## Direct peer AllGather and ReduceScatter
 
-[peer_ag_rs.cu](../src/collectives/peer_ag_rs.cu) provides standalone four-GPU
+[peer_ag_rs.cu](../benchmarks/collectives/peer_ag_rs.cu) provides standalone four-GPU
 float32 AG and RS paths. The current AG candidate uses one source-side CTA per
 GPU and visits peer outputs sequentially through 2 MiB; direct peer copies
 serve larger messages. The [paired l40 sweep](peer-ag-rs.md) shows AG faster

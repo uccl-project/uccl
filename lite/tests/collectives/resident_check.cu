@@ -1,5 +1,5 @@
 #define UCCL_LITE_RESIDENT_NO_MAIN
-#include "../../src/collectives/resident_collectives.cu"
+#include "../../benchmarks/collectives/resident_collectives.cu"
 
 int main() {
   using namespace uccl_lite;

@@ -1,7 +1,7 @@
 # Caller-owned native fallback
 
 `PreparedLocalRuntime` can now compare its BF16 peer/host alternatives against
-a caller-supplied baseline. `integration/nccl_lite/native_fallback.hpp` adapts an
+a caller-supplied baseline. `integration/nccl_lite/prepared/native_fallback.hpp` adapts an
 existing native NCCL communicator to that interface. Core topology/planning and
 CPU-router code still have no NCCL dependency. The prepared interface now
 supports [BF16/FP32 candidates and FP16 native-only fallback](prepared-runtime.md#local-selection).

@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'integration/nccl_lite'))
+sys.path.insert(0, str(ROOT / 'integration/nccl_lite/tools'))
 COUNTS = (1, 3, 7, 31, 32, 33, 1025, 65539, 131072, 131073)
 
 

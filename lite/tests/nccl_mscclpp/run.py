@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'integration/nccl_lite'))
+sys.path.insert(0, str(ROOT / 'integration/nccl_lite/tools'))
 import mscclpp_profile
 import runtime_profile
 
@@ -166,7 +166,7 @@ def main():
     (out / 'dependencies.txt').write_text(dependencies)
     profile_script = 'mscclpp_profile.py' if args.legacy_profile else 'runtime_profile.py'
     for name in ['mscclpp_profile.py', 'runtime_profile.py', 'dropin_profile.py']:
-        shutil.copy2(ROOT / 'integration/nccl_lite' / name, out / name)
+        shutil.copy2(ROOT / 'integration/nccl_lite/tools' / name, out / name)
     operations = [('all_gather', 1), ('reduce_scatter', 2), ('all_reduce', 3)]
     for op, _ in operations:
         shutil.copy2(args.tests / (op + '_perf'), out / (op + '_perf'))

@@ -82,7 +82,7 @@ This includes fallback shapes: acceleration gains alone do not certify a
 mixed workload. It never writes a new admission profile.
 
 For admission using actual nccl-tests batch timing on four L4s, use
-`integration/nccl_lite/calibrate_local_nccl.py --library ... --real-nccl ...
+`integration/nccl_lite/tools/calibrate_local_nccl.py --library ... --real-nccl ...
 --tests ... --mpirun ... --out ...`. It runs two independent ABBA rounds at
 each BF16 offset 0/1/2/4/8 elements, both layouts, with 20 warmups and 100
 measured calls at maximum rank. Each admitted shape must beat every native
@@ -125,7 +125,7 @@ accelerated communicator lifetimes and a third native-only graph lifetime.
 `--stale` or `--missing` tests one-host identity/file failure and requires
 fallback on all ranks with no prepared network route.
 
-`integration/nccl_lite/calibrate_network_dropin.py` takes the same hosts,
+`integration/nccl_lite/tools/calibrate_network_dropin.py` takes the same hosts,
 interface, MPI/test/NCCL paths and a fresh `--out`. It runs two independent ABBA
 rounds for each of four pointer offsets (0/4/8/16 bytes), 20 warmups and 100
 measured calls per job. A deployment row requires every layout/alignment's

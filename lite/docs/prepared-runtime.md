@@ -78,6 +78,6 @@ Inspect `placement()` for logical rank, host, GPU UUID and CUDA device. Inspect
 `selection(plan)` or `graphSelection(graph)` for the chosen backend, candidate
 eligibility, correctness and paired samples. First check the actual rank layout,
 then the capability checks, then the measured gain. In the strict NCCL frontend,
-the [profile workflow](../integration/nccl_lite/RUNTIME.md#candidate-workflow)
+the [profile workflow](../integration/nccl_lite/docs/RUNTIME.md#candidate-workflow)
 also binds the launch environment and declared shapes. See [validation](validation.md)
 for build and execution checks.

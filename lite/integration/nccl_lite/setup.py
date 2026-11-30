@@ -38,10 +38,10 @@ class BuildWithProxy(build_py):
         destination.mkdir(parents=True, exist_ok=True)
         shutil.copy2(NATIVE_LIBRARY, destination / NATIVE_LIBRARY.name)
         for name in SCRIPTS:
-            shutil.copy2(HERE / name, destination / name)
+            shutil.copy2(HERE / "sglang" / name, destination / name)
         hooks = destination / "sglang_hooks"
         hooks.mkdir(exist_ok=True)
-        for source in (HERE / "sglang_hooks").glob("*.py"):
+        for source in (HERE / "sglang/sglang_hooks").glob("*.py"):
             shutil.copy2(source, hooks / source.name)
 
 
@@ -59,7 +59,7 @@ setup(
     name="uccl-lite-nccl",
     version="0.1.1",
     description="UCCL Lite NCCL launcher with an experimental L4 EP8 profile",
-    long_description=(HERE / "WHEEL.md").read_text(),
+    long_description=(HERE / "docs/WHEEL.md").read_text(),
     long_description_content_type="text/markdown",
     packages=[PACKAGE],
     package_data={PACKAGE: ["*.so", "*.sh", "sglang_hooks/*.py"]},

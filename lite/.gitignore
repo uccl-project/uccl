@@ -1,7 +1,7 @@
 /build/
 __pycache__/
 *.pyc
-!/integration/nccl_lite/prepared_api.map
-!/integration/nccl_lite/prepared_abi.map
+!/integration/nccl_lite/prepared/prepared_api.map
+!/integration/nccl_lite/prepared/prepared_abi.map
 /integration/**/wheels/
 !/benchmarks/retained-inputs.json

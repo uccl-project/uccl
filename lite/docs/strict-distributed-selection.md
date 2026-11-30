@@ -62,13 +62,13 @@ For example, after building and setting the same launch environment on each
 participating host:
 
 ```sh
-python3 -B integration/nccl_lite/runtime_profile.py probe \
+python3 -B integration/nccl_lite/tools/runtime_profile.py probe \
   --library build/nccl_runtime/libuccl_lite_nccl_runtime.so --output build/host.json
 ```
 
 Generate the profile from the ordered host records and exact workload file,
 optionally passing `--rank-map`, then launch through the same script. Multi-host
-control still requires the root IPv4 setting described in `integration/nccl_lite/RUNTIME.md`.
+control still requires the root IPv4 setting described in `integration/nccl_lite/docs/RUNTIME.md`.
 `make strict-distributed-check` builds the MPI/CUDA correctness client; it does
 not itself launch GPU tests.
 

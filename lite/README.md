@@ -8,6 +8,8 @@ preparation it discovers GPU peer access, PCIe/NUMA placement and network
 paths, then checks correctness and times candidates for the exact request.
 A prepared call reuses that decision.
 
+See [code and build layout](docs/code-layout.md) for module ownership and entry points.
+
 ## Quick start
 
 From the repository root, build and run the CPU planner checks first. These
@@ -30,7 +32,7 @@ as described in the [build guide](docs/build.md#dependencies), then run
 | A C++ communicator and a caller-supplied baseline | `make prepared-runtime` | [Prepare an exact request](docs/prepared-runtime.md), then enqueue on its plan. |
 | A native NCCL communicator, via C or FFI | `make nccl-prepared-api` | [Attach and prepare explicitly](docs/nccl-prepared-api.md); the caller retains its communicator. |
 | Ordinary NCCL host calls with native fallback | `make nccl-prepared-abi` | [Prepare collectively](docs/prepared-nccl-abi.md), or [opt in at initialization](docs/automatic-nccl-init.md) with a workload manifest. Unsupported calls hand the communicator back to native NCCL. |
-| A strictly native-free NCCL experiment | `make nccl-runtime` | Use a [qualified workload and provider profile](integration/nccl_lite/RUNTIME.md). Unsupported calls have no native fallback. |
+| A strictly native-free NCCL experiment | `make nccl-runtime` | Use a [qualified workload and provider profile](integration/nccl_lite/docs/RUNTIME.md). Unsupported calls have no native fallback. |
 
 ### Single-node collectives
 

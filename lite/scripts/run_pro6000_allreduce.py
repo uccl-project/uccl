@@ -325,8 +325,8 @@ class Runner:
             str(p.relative_to(ROOT)): sha(p)
             for p in [
                 *self.binaries.values(),
-                ROOT / "src/collectives/pro6000_allreduce.cu",
-                ROOT / "include/uccl_lite/pro6000_allreduce.cuh",
+                ROOT / "benchmarks/collectives/pcie_hierarchical_allreduce.cu",
+                ROOT / "benchmarks/collectives/pcie_hierarchical_allreduce.cuh",
                 ROOT / "include/uccl_lite/allreduce_validation.cuh",
             ]
         }

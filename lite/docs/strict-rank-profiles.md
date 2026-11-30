@@ -17,7 +17,7 @@ CUDA ordinal. For example, logical rank zero owning physical GPU 3 with only
 that GPU visible can produce its record as follows:
 
 ```sh
-CUDA_VISIBLE_DEVICES=3 python3 -B integration/nccl_lite/runtime_profile.py probe \
+CUDA_VISIBLE_DEVICES=3 python3 -B integration/nccl_lite/tools/runtime_profile.py probe \
   --library build/nccl_runtime/libuccl_lite_nccl_runtime.so \
   --rank 0 --device 0 --output build/rank0.json
 ```
@@ -26,7 +26,7 @@ Collect one record per logical rank. The candidate command takes those records
 in logical rank order and derives host populations from them:
 
 ```sh
-python3 -B integration/nccl_lite/runtime_profile.py candidate \
+python3 -B integration/nccl_lite/tools/runtime_profile.py candidate \
   --library build/nccl_runtime/libuccl_lite_nccl_runtime.so \
   --rank-records build/rank0.json build/rank1.json \
   --dtype float32 --shapes build/shapes.json --profile build/runtime.profile

@@ -230,7 +230,7 @@ by `7/4` for AllReduce and `7/8` for AllGather/ReduceScatter.
 
 ## Hierarchical GPUDirect
 
-[multinode_allreduce.cu](../src/collectives/multinode_allreduce.cu) performs:
+[multinode_allreduce.cu](../benchmarks/collectives/multinode_allreduce.cu) performs:
 
 ```text
 local ring ReduceScatter
@@ -257,7 +257,7 @@ best-per-size search above.
 
 ## Hierarchical AllGather and ReduceScatter
 
-The same [multi-node executable](../src/collectives/multinode_allreduce.cu)
+The same [multi-node executable](../benchmarks/collectives/multinode_allreduce.cu)
 now accepts `--op allgather` and `--op reducescatter`. Both are out-of-place
 float32 paths for exactly two nodes with four peer-accessible L4s each. They
 use the existing local CUDA-IPC channels and the rail map above.
@@ -290,7 +290,7 @@ remain available to inspect transport behavior, regressions, and the anomalous
 
 ## Experimental host multicast AllGather
 
-[multinode_host_allgather.cu](../src/collectives/multinode_host_allgather.cu)
+[multinode_host_allgather.cu](../benchmarks/collectives/multinode_host_allgather.cu)
 implements the two-copy host route on the 2+2 NUMA topology. Each NUMA
 group's two GPUs upload to pinned local host packets. Its local HCA sends
 the same packet to both remote NUMA groups; a local host exchange supplies
@@ -313,7 +313,7 @@ documents the MPI layout change and the 256-KiB regression versus direct UCCL.
 
 ## Pinned-host CPU router
 
-[multinode_cpu_router.cu](../src/collectives/multinode_cpu_router.cu) retains
+[multinode_cpu_router.cu](../benchmarks/collectives/multinode_cpu_router.cu) retains
 the local GPU ring but routes inter-node shards through pinned host buffers and
 MPI/UCX. The default has no GPU RDMA registration. NUMA-local rank placement and
 1 MiB double-buffered pieces achieve 15.93 GB/s at 1 GiB.
@@ -333,11 +333,11 @@ variant encountered IB remote-access errors; it is not the validated fast path.
 
 ## No GPU P2P and no GPUDirect
 
-[host_allreduce.cu](../src/collectives/host_allreduce.cu) is the strict fallback:
+[host_allreduce.cu](../benchmarks/collectives/host_allreduce.cu) is the strict fallback:
 each piece uses synchronous D2H, CPU MPI_Allreduce, and synchronous H2D. It
 registers no GPU memory with the NIC and makes no CUDA-IPC peer transfer.
 
-[host_hierarchical_allreduce.cu](../src/collectives/host_hierarchical_allreduce.cu)
+[host_hierarchical_allreduce.cu](../benchmarks/collectives/host_hierarchical_allreduce.cu)
 instead performs three local ReduceScatter steps through host buffers, exchanges
 one reduced quarter between nodes, and performs three local AllGather steps.
 Arithmetic remains on the GPU, but the reliable path serializes all staging.

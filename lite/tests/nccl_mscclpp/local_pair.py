@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'integration/nccl_lite'))
+sys.path.insert(0, str(ROOT / 'integration/nccl_lite/tools'))
 import mscclpp_profile as profile
 import local_cpu_profile as placement
 

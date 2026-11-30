@@ -10,7 +10,7 @@ Initialize a native communicator normally, distribute an ID from
 `ucclLiteGetUniqueId`, and collectively call `ucclLiteNcclPrepare` with the
 native library/configuration, capacity, dtype and complete exact-request list.
 Options and request structs are shared with `prepared_api.h`. The new header is
-`integration/nccl_lite/prepared_abi.h` and is valid C. Set
+`integration/nccl_lite/prepared/prepared_abi.h` and is valid C. Set
 `UCCL_LITE_REAL_NCCL` before loading the interposer; its implementation must match
 `options.nativeLibrary`. Do not load it against the strict `libnccl.so.2` alias.
 

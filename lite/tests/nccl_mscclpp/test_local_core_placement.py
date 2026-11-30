@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'integration/nccl_lite'))
+sys.path.insert(0, str(ROOT / 'integration/nccl_lite/tools'))
 import local_core_profile as core
 import local_cpu_profile as dispatch
 

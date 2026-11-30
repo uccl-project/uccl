@@ -1,7 +1,7 @@
 // Exercise the standalone ring with independent signed inputs, uneven tails,
 // delayed ranks and asynchronous generations. Reuse its exact implementation.
 #define main uccl_lite_peer_benchmark_main
-#include "../../src/collectives/peer_ag_rs.cu"
+#include "../../benchmarks/collectives/peer_ag_rs.cu"
 #undef main
 
 __host__ __device__ float randomValue(size_t i, int rank, int generation) {

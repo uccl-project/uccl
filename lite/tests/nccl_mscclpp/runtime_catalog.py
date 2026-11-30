@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'integration/nccl_lite'))
+sys.path.insert(0, str(ROOT / 'integration/nccl_lite/tools'))
 import runtime_profile as profile
 
 

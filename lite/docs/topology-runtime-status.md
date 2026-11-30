@@ -5,6 +5,8 @@ qualified collective plan. Applications no longer select a machine mode such
 as `local4`. This completes the core organization and selection migration;
 it does not establish feature or performance parity with NCCL on every system.
 
+See [code and build layout](code-layout.md) for the current directory and Makefile boundaries.
+
 ## Responsibility and execution
 
 | Responsibility | Implementation | Current behavior |

@@ -12,7 +12,8 @@ UCCL component actually needs updating.
   directories.
 - Preserve MSCCL++, CUDA, NCCL, and CUTLASS API names. Project-owned names use
   `uccl_lite` or `UCCL Lite`.
-- `src/collectives/` contains standalone collective algorithms and their harnesses.
+- `src/collectives/` contains reusable collective implementations. Standalone
+  programs and their experimental kernels belong under `benchmarks/collectives/`.
   `include/uccl_lite/` contains reusable device/fusion headers.
   `benchmarks/` contains fusion harnesses, probes, and reference measurements.
 - CPU-router is optional and independently linked. Keep its core free of NCCL,

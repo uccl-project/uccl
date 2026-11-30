@@ -9,7 +9,7 @@ import sys
 
 from run import checked_output
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'integration/nccl_lite'))
+sys.path.insert(0, str(ROOT / 'integration/nccl_lite/tools'))
 import dropin_profile
 
 

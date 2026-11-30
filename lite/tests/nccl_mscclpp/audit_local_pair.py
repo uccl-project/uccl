@@ -8,7 +8,7 @@ from pathlib import Path
 import statistics
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'integration/nccl_lite'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'integration/nccl_lite/tools'))
 import dropin_profile
 import local_cpu_profile as placement
 

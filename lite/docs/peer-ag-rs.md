@@ -137,7 +137,7 @@ and [tail check](https://github.com/zhongjiechen/uccl-zhongjie-dev/blob/cea1faf6
 retain every size and repetition. The older sweep below is historical and
 uses a different per-run batch timing method.
 
-[peer_ag_rs.cu](../src/collectives/peer_ag_rs.cu) is a standalone float32
+[peer_ag_rs.cu](../benchmarks/collectives/peer_ag_rs.cu) is a standalone float32
 implementation and matched NCCL benchmark for the four-GPU PCIe host. It
 requires CUDA peer access among all four devices and uses one process. It is
 separate from the BF16 CPU router and the historical eight-GPU no-P2P result.

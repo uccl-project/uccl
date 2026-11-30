@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import sys
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'integration/nccl_lite'))
+sys.path.insert(0, str(ROOT / 'integration/nccl_lite/tools'))
 import runtime_profile as profile
 
 def integer(value):

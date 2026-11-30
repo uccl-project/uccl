@@ -2,7 +2,7 @@
 
 `make nccl-prepared-api nccl-prepared-api-check` builds
 `build/integration/libuccl_lite_nccl_prepared.so` and its MPI correctness client.
-The public C header is `integration/nccl_lite/prepared_api.h`. This extension
+The public C header is `integration/nccl_lite/prepared/prepared_api.h`. This extension
 borrows a ready native NCCL communicator and exposes the
 [unified preparation runtime](prepared-runtime.md) without C++ types. It exports
 only versioned `ucclLite*` symbols; it does not interpose `nccl*` calls.

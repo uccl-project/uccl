@@ -145,8 +145,8 @@ manifest = {
     "runs": [],
 }
 sources = [
-    root / "src/collectives/pro6000_allreduce.cu",
-    root / "include/uccl_lite/pro6000_allreduce.cuh",
+    root / "benchmarks/collectives/pcie_hierarchical_allreduce.cu",
+    root / "benchmarks/collectives/pcie_hierarchical_allreduce.cuh",
     root / "include/uccl_lite/allreduce_validation.cuh",
 ]
 manifest["source_sha256"] = {

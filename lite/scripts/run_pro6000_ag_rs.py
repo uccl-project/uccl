@@ -19,9 +19,10 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = [
-    "src/collectives/pro6000_ag_rs.cu",
-    "include/uccl_lite/pro6000_ag_rs.cuh",
-    "include/uccl_lite/pro6000_allreduce.cuh",
+    "mk/toolchain.mk", "benchmarks/module.mk",
+    "benchmarks/collectives/pcie_ring_ag_rs.cu",
+    "benchmarks/collectives/pcie_ring_ag_rs.cuh",
+    "benchmarks/collectives/pcie_hierarchical_allreduce.cuh",
     "include/uccl_lite/allreduce_validation.cuh",
     "scripts/run_pro6000_ag_rs.py",
     "Makefile",

@@ -13,7 +13,7 @@
 //
 // The binary contains NCCL+cuBLAS baselines and diagnostic rungs using exactly
 // the same tensors.  It is intentionally specialised to four ranks and the
-// hierarchy used by src/collectives/allreduce.cu.
+// hierarchy used by benchmarks/collectives/allreduce.cu.
 
 #include "cutlass_gated_grouped.h"
 #include <cutlass/cutlass.h>
@@ -713,7 +713,7 @@ __global__ void gemmRsReadyRing(PortChan intra, PortChan cross, char* base,
 // Non-overlapped UCCL Lite A3 baseline.  The full GEMM has already completed
 // before this kernel starts.  Each 24 MiB rank chunk is split into 6 MiB
 // pieces so reduction of piece j overlaps DMA of piece j+1, matching the
-// large-message schedule in src/collectives/allreduce.cu.
+// large-message schedule in benchmarks/collectives/allreduce.cu.
 __global__ void pcieAllReduceRing(PortChan intra, PortChan cross, char* base,
                                   size_t dataOff, size_t scratchOff, int rank,
                                   size_t nelem, int nsub) {

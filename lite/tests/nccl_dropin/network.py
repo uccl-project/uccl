@@ -10,7 +10,7 @@ import sys
 
 from run import checked_output
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'integration/nccl_lite'))
+sys.path.insert(0, str(ROOT / 'integration/nccl_lite/tools'))
 import network_profile
 
 
@@ -61,7 +61,7 @@ def main():
         return [args.mpirun, '--host', slots, '-np', str(count), '--map-by',
                 f'ppr:{count // 2}:node', '--bind-to', 'none', '--mca', 'pml', 'ob1',
                 '--mca', 'btl', 'self,vader,tcp', '--mca', 'btl_tcp_if_include', args.iface, *export]
-    launcher = [sys.executable, str(ROOT / 'integration/nccl_lite/network_profile.py')]
+    launcher = [sys.executable, str(ROOT / 'integration/nccl_lite/tools/network_profile.py')]
     # Use the system Python path available identically on both hosts.
     launcher[0] = 'python3'
     probe = mpi(2, ','.join(h[:-1] + '1' for h in hosts)) + launcher + [

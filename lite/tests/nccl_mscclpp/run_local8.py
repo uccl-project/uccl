@@ -24,7 +24,7 @@ import local8_process
 from run import checked, checked_strict
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'integration/nccl_lite'))
+sys.path.insert(0, str(ROOT / 'integration/nccl_lite/tools'))
 import mscclpp_profile
 import dropin_profile
 
@@ -69,7 +69,7 @@ def main():
     (out / 'strict').mkdir()
     (out / 'strict/libnccl.so.2').symlink_to('../' + library.name)
     for name in ('mscclpp_profile.py', 'dropin_profile.py'):
-        shutil.copy2(ROOT / 'integration/nccl_lite' / name, out / name)
+        shutil.copy2(ROOT / 'integration/nccl_lite/tools' / name, out / name)
     shutil.copy2(__file__, out / 'validation_driver.py')
     shutil.copy2(Path(__file__).with_name('local8_process.py'), out / 'local8_process.py')
     shutil.copy2(Path(__file__).with_name('run.py'), out / 'run.py')
