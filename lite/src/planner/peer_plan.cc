@@ -197,7 +197,7 @@ PeerGatherPlan selectPeerGatherPlan(Topology const& t, size_t basisBytes) {
     return worst;
   };
   auto reverse = plan.rankOrder;
-  std::reverse(reverse.begin() + 1, reverse.end());
+  std::reverse(reverse.begin(), reverse.end());
   if (cost(reverse) < cost(plan.rankOrder)) plan.rankOrder = std::move(reverse);
   plan.sources.emplace_back(n, -1);
   for (int slot = 0; slot < n; ++slot) {

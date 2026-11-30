@@ -29,7 +29,7 @@ constexpr int kFlagStrideU64 = 16;  // 128B L2 cache line per flag/seq slot
 // peer_staged.cu allocates/zeroes kMaxLanes uint64_t entries for flags & seqs.
 constexpr int kMaxLanes = kTotalFlagSlots * kFlagStrideU64;
 constexpr int kThreads = 128;
-constexpr size_t kMinCompleteBytes = 128UL << 10;
+constexpr size_t kMinCompleteBytes = 4UL << 10;
 constexpr size_t kMaxCompleteBytes = 8UL << 20;
 
 struct Layout {
@@ -1317,9 +1317,10 @@ inline bool supports(Layout const& layout, size_t totalCallBytes) {
 inline cudaError_t launch(char* localBase, char* cwNextBase, char* ccwNextBase,
                           Layout const& layout, uint64_t* fwdSeqs,
                           uint64_t* ackSeqs, int const* deviceRankOrder,
-                          int rank, int ringPos, int ranks, ScalarType dtype,
-                          NetworkOperation op, void const* input, void* output,
-                          size_t count, cudaStream_t stream) {
+                          int rank, int ringPos, int ranks, int smCount,
+                          ScalarType dtype, NetworkOperation op,
+                          void const* input, void* output, size_t count,
+                          cudaStream_t stream) {
   size_t maxShardElems = (op == NetworkOperation::AllReduce)
                              ? (count + size_t(ranks) - 1) / size_t(ranks)
                              : count;
@@ -1334,43 +1335,56 @@ inline cudaError_t launch(char* localBase, char* cwNextBase, char* ccwNextBase,
   bool use2Step = false;
   int targetLanes = 32;
   int threads = 64;
-  if (shardWireBytes <= (32UL << 10)) {
+  if (shardWireBytes <= (4UL << 10)) {
+    use2Step = false;
+    targetLanes = 4;
+    threads = 64;
+  } else if (shardWireBytes <= (16UL << 10)) {
+    use2Step = false;
+    targetLanes = 16;
+    threads = 64;
+  } else if (shardWireBytes <= (32UL << 10)) {
     use2Step = false;
     targetLanes = 32;
     threads = 64;
   } else if (shardWireBytes <= (64UL << 10)) {
-    // 512 KiB on 8 GPUs: 1-step with overlapped local copy
     use2Step = false;
     targetLanes = 64;
     threads = 64;
   } else if (shardWireBytes <= (128UL << 10)) {
-    // 1 MiB on 8 GPUs: 2-step pipeline, 2 KiB/sub-chunk
     use2Step = true;
     targetLanes = 32;
     threads = 64;
   } else if (shardWireBytes <= (256UL << 10)) {
-    // 2 MiB on 8 GPUs: 2-step pipeline, 8 KiB/sub-chunk
     use2Step = true;
     targetLanes = 16;
     threads = 128;
   } else if (shardWireBytes <= (512UL << 10)) {
-    // 4 MiB on 8 GPUs: 8x256 wins AR (half the MEMBARs), 16x256 wins AG/RS!
     use2Step = true;
     targetLanes = (op == NetworkOperation::AllReduce) ? 8 : 16;
     threads = 256;
   } else {
-    // 8 MiB on 8 GPUs: 2-step pipeline, 64 KiB/sub-chunk
     use2Step = true;
     targetLanes = 8;
     threads = 256;
   }
 
+  int maxConcurrentLanes = kMaxActiveLanes;
+  if (smCount > 0) {
+    int p2 = 1;
+    while ((p2 << 1) <= smCount && (p2 << 1) <= kMaxActiveLanes) p2 <<= 1;
+    maxConcurrentLanes = p2;
+  }
+  targetLanes = std::min(targetLanes, maxConcurrentLanes);
+
+  size_t minChunkElems = (shardWireBytes <= (16UL << 10)) ? 16 : 64;
   size_t chunkElems =
       (maxShardElems + size_t(targetLanes) - 1) / size_t(targetLanes);
-  chunkElems = std::max<size_t>(chunkElems, 64);
+  chunkElems = std::max<size_t>(chunkElems, minChunkElems);
   chunkElems = (chunkElems + 7) & ~size_t(7);
-  int lanes = int(std::min<size_t>(
-      size_t(kMaxActiveLanes), (maxShardElems + chunkElems - 1) / chunkElems));
+  int lanes =
+      int(std::min<size_t>(size_t(maxConcurrentLanes),
+                           (maxShardElems + chunkElems - 1) / chunkElems));
   if (lanes < 1) lanes = 1;
   if (chunkElems < 128) use2Step = false;
 

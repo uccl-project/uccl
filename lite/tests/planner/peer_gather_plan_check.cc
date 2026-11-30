@@ -353,6 +353,24 @@ int main() {
           require(ring.algorithm == PeerGatherAlgorithm::Ring,
                   "ring candidate unexpectedly replaced");
           contiguous(f, ring);
+          // When every NUMA node has an even GPU count, ring rankOrder must
+          // keep 2-aligned sibling pairs on the same NUMA node in both forward
+          // and reversed orientations so Hypercube level-0 stays intra-socket.
+          if (f.topology.numaNodes.size() == size_t(n) && (n & (n - 1)) == 0 &&
+              n >= 4) {
+            std::map<int, int> numaCounts;
+            for (int numa : f.topology.numaNodes) ++numaCounts[numa];
+            bool allEven = !numaCounts.empty();
+            for (auto [numa, cnt] : numaCounts) allEven &= (cnt % 2 == 0);
+            if (allEven) {
+              for (int slot = 0; slot < n; slot += 2) {
+                int r0 = ring.rankOrder[slot], r1 = ring.rankOrder[slot + 1];
+                require(
+                    f.topology.numaNodes[r0] == f.topology.numaNodes[r1],
+                    "ring orientation broke power-of-2 intra-socket pairing");
+              }
+            }
+          }
           std::vector<int> physical;
           for (int rank : ring.rankOrder)
             physical.push_back(f.topology.devices[rank]);

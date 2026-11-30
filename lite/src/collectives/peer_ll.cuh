@@ -112,7 +112,7 @@ inline StorageLayout storageLayout(size_t capacity, int ranks) {
     layout.hc[idx].bankPackets = 2 * maxPairs;
     cursor = align256(cursor + 2 * layout.hc[idx].bankPackets * sizeof(Packet));
   };
-  if (layout.maximumCompleteBytes > (8UL << 10)) addHc(0, 32, 256, 16UL << 10);
+  if (layout.maximumCompleteBytes >= (4UL << 10)) addHc(0, 32, 256, 16UL << 10);
   if (layout.maximumCompleteBytes > (16UL << 10))
     addHc(1, 32, 256, 128UL << 10);
   if (layout.maximumCompleteBytes > (128UL << 10))
@@ -133,12 +133,21 @@ inline StorageLayout storageLayout(size_t capacity, int ranks) {
   return layout;
 }
 
+inline size_t maxBytesForArch(NetworkOperation op, int ccMajor) {
+  if (ccMajor >= 12) return kMaximumCompleteBytes;
+  if (op == NetworkOperation::AllGather) return 8UL << 10;
+  return 16UL << 10;
+}
+
 inline int selectA2aBucket(StorageLayout const& layout, NetworkOperation op,
                            size_t count, int ranks) {
   size_t completeBytes =
       count * sizeof(float) * (op == NetworkOperation::AllReduce ? 1 : ranks);
   size_t pairs = (count + 1) / 2;
   if (op == NetworkOperation::AllReduce) {
+    if (ranks <= 4 && layout.powerOfTwo && completeBytes >= (4UL << 10) &&
+        (count % size_t(2 * ranks)) == 0)
+      return -1;
     if (completeBytes <= (4UL << 10) && layout.a2a[0].ctas &&
         pairs <= layout.a2a[0].rowPackets)
       return 0;
@@ -163,8 +172,8 @@ inline int selectHcBucket(StorageLayout const& layout, NetworkOperation op,
                           size_t count, int ranks) {
   if (op != NetworkOperation::AllReduce || !layout.powerOfTwo) return -1;
   size_t completeBytes = count * sizeof(float);
-  if (completeBytes <= (8UL << 10) ||
-      completeBytes > layout.maximumCompleteBytes)
+  size_t minHcBytes = (ranks <= 4) ? (4UL << 10) : (16UL << 10);
+  if (completeBytes < minHcBytes || completeBytes > layout.maximumCompleteBytes)
     return -1;
   size_t unit = size_t(2 * ranks);
   if (count < unit || (count % unit) != 0) return -1;
@@ -182,7 +191,7 @@ inline int selectHcBucket(StorageLayout const& layout, NetworkOperation op,
 }
 
 inline bool supports(StorageLayout const& layout, NetworkOperation operation,
-                     size_t count, int ranks) {
+                     size_t count, int ranks, int ccMajor = 12) {
   if (!layout.bytes || !count || ranks < 2 || ranks > 32 ||
       (operation != NetworkOperation::AllReduce &&
        operation != NetworkOperation::AllGather &&
@@ -190,7 +199,9 @@ inline bool supports(StorageLayout const& layout, NetworkOperation operation,
     return false;
   size_t scale =
       sizeof(float) * (operation == NetworkOperation::AllReduce ? 1 : ranks);
-  if (count > layout.maximumCompleteBytes / scale) return false;
+  size_t maxBytes = std::min(layout.maximumCompleteBytes,
+                             maxBytesForArch(operation, ccMajor));
+  if (count > maxBytes / scale) return false;
   if (selectHcBucket(layout, operation, count, ranks) >= 0) return true;
   if (selectA2aBucket(layout, operation, count, ranks) >= 0) return true;
   return false;
@@ -308,9 +319,8 @@ __global__ void __launch_bounds__(Threads)
   for (size_t pair = size_t(blockIdx.x) * Threads + threadIdx.x; pair < pairs;
        pair += stride) {
     size_t element = 2 * pair;
-    uint2 localVal;
     if constexpr (Operation != NetworkOperation::ReduceScatter) {
-      localVal = loadPairGuarded<Aligned8>(input, 0, element, count);
+      uint2 localVal = loadPairGuarded<Aligned8>(input, 0, element, count);
       int destination = rank;
 #pragma unroll 1
       for (int delta = 1; delta < ranks; ++delta) {
@@ -326,8 +336,6 @@ __global__ void __launch_bounds__(Threads)
         }
       }
     } else {
-      localVal = loadPairGuarded<Aligned8>(input, size_t(rank) * count, element,
-                                           count);
       int destination = rank;
 #pragma unroll 1
       for (int delta = 1; delta < ranks; ++delta) {
@@ -339,7 +347,10 @@ __global__ void __launch_bounds__(Threads)
             value, generation);
       }
     }
-
+  }
+  for (size_t pair = size_t(blockIdx.x) * Threads + threadIdx.x; pair < pairs;
+       pair += stride) {
+    size_t element = 2 * pair;
     if constexpr (Operation == NetworkOperation::AllGather) {
       int source = rank;
 #pragma unroll 1
@@ -351,6 +362,11 @@ __global__ void __launch_bounds__(Threads)
                                    count, value);
       }
     } else {
+      size_t localBaseOff = (Operation == NetworkOperation::ReduceScatter)
+                                ? size_t(rank) * count
+                                : 0;
+      uint2 localVal =
+          loadPairGuarded<Aligned8>(input, localBaseOff, element, count);
       float sum0 = __uint_as_float(localVal.x);
       float sum1 = __uint_as_float(localVal.y);
       int source = rank;

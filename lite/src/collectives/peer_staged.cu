@@ -1,3 +1,4 @@
+#include "peer_direct_sm.cuh"
 #include "peer_ll.cuh"
 #include "peer_ring_ce.cuh"
 #include "peer_ring_sm.cuh"
@@ -136,7 +137,7 @@ __global__ void treeFinish(float const* sum, T* output, size_t count) {
 class PeerStagedCollectives::Impl {
  public:
   NetworkId id;
-  int rank, device, ranks;
+  int rank, device, ranks, ccMajor = 0, smCount = 0;
   size_t capacity;
   ScalarType dtype;
   void* staging = nullptr;
@@ -144,6 +145,9 @@ class PeerStagedCollectives::Impl {
   size_t reducedOffset = 0, shardCapacity = 0;
   size_t stagingBytes = 0;
   peer_ll::StorageLayout ll;
+  peer_direct_sm::Layout directSm;
+  uint64_t* directSmA2aSeqs = nullptr;
+  uint64_t* directSmHcSeqs = nullptr;
   std::vector<void*> sources;
   PeerGatherPlan gatherPlan;
   std::vector<int> gatherSlots;
@@ -233,6 +237,13 @@ class PeerStagedCollectives::Impl {
       ll.offset = (stagingBytes + 255) & ~size_t(255);
       if (ll.bytes) stagingBytes = ll.offset + ll.bytes;
     }
+    if (parents.empty()) {
+      directSm = peer_direct_sm::computeLayout(capacity, ranks, dtype);
+      if (directSm.bytes) {
+        directSm.offset = (stagingBytes + 255) & ~size_t(255);
+        stagingBytes = directSm.offset + directSm.bytes;
+      }
+    }
     for (int peer = 0; peer < ranks; ++peer)
       if (peer != rank &&
           (parents.empty() || parents[peer] == rank || parents[rank] == peer))
@@ -261,6 +272,8 @@ class PeerStagedCollectives::Impl {
     ringCeLocalMem = mscclpp::RegisteredMemory{};
     if (smRingFwdSeqs) cudaFree(smRingFwdSeqs);
     if (smRingAckSeqs) cudaFree(smRingAckSeqs);
+    if (directSmA2aSeqs) cudaFree(directSmA2aSeqs);
+    if (directSmHcSeqs) cudaFree(directSmHcSeqs);
     smRingCwNextMem = mscclpp::RegisteredMemory{};
     smRingCcwNextMem = mscclpp::RegisteredMemory{};
     smRingLocalMem = mscclpp::RegisteredMemory{};
@@ -383,12 +396,54 @@ void PeerStagedCollectives::prepare() {
       throw std::runtime_error(message);
   };
   agreed(ready, "peer tree edge capability consensus failed");
+  {
+    int localProps[2] = {0, 0};
+    check(cudaDeviceGetAttribute(&localProps[0],
+                                 cudaDevAttrComputeCapabilityMajor, s.device));
+    check(cudaDeviceGetAttribute(&localProps[1], cudaDevAttrMultiProcessorCount,
+                                 s.device));
+    std::vector<int> allProps(size_t(s.ranks) * 2, 0);
+    allProps[size_t(s.rank) * 2] = localProps[0];
+    allProps[size_t(s.rank) * 2 + 1] = localProps[1];
+    s.bootstrap->allGather(allProps.data(), 2 * sizeof(int));
+    s.ccMajor = localProps[0];
+    s.smCount = localProps[1];
+    for (int r = 0; r < s.ranks; ++r) {
+      s.ccMajor = std::min(s.ccMajor, allProps[size_t(r) * 2]);
+      s.smCount = std::min(s.smCount, allProps[size_t(r) * 2 + 1]);
+    }
+  }
   try {
     check(cudaEventCreateWithFlags(&s.done, cudaEventDisableTiming));
     check(cudaMalloc(&s.staging, s.stagingBytes));
     if (s.ll.bytes) {
       peer_ll::initializeStorage<<<32, peer_ll::kThreads>>>(s.staging, s.ll, 0);
       check(cudaGetLastError());
+    }
+    if (s.directSm.bytes) {
+      if (s.directSm.a2aMaxShardBytes) {
+        check(cudaMemset(static_cast<char*>(s.staging) + s.directSm.offset +
+                             s.directSm.a2aFlagOffset,
+                         0,
+                         size_t(peer_direct_sm::kA2aCtas) * size_t(s.ranks) *
+                             peer_direct_sm::kFlagStrideU64 *
+                             sizeof(uint64_t)));
+        check(cudaMalloc(&s.directSmA2aSeqs,
+                         size_t(peer_direct_sm::kA2aCtas) * sizeof(uint64_t)));
+        check(cudaMemset(s.directSmA2aSeqs, 0,
+                         size_t(peer_direct_sm::kA2aCtas) * sizeof(uint64_t)));
+      }
+      if (s.directSm.hcPlaneBytes) {
+        size_t flagBytes = size_t(peer_direct_sm::kHcCtas) * 2 *
+                           size_t(s.directSm.levels) *
+                           peer_direct_sm::kFlagStrideU64 * sizeof(uint64_t);
+        check(cudaMemset(static_cast<char*>(s.staging) + s.directSm.offset +
+                             s.directSm.hcFlagOffset,
+                         0, flagBytes));
+        size_t seqBytes = size_t(peer_direct_sm::kHcCtas) * sizeof(uint64_t);
+        check(cudaMalloc(&s.directSmHcSeqs, seqBytes));
+        check(cudaMemset(s.directSmHcSeqs, 0, seqBytes));
+      }
     }
     if (!s.gatherPlan.rankOrder.empty()) {
       check(cudaMalloc(&s.deviceGatherOrder, s.ranks * sizeof(int)));
@@ -661,22 +716,29 @@ void PeerStagedCollectives::submit(PeerGraphCall const& call,
                                    cudaStream_t stream) {
   auto [op, input, output, count] = call;
   auto& s = *impl_;
-  if (peer_ll::supports(s.ll, op, count, s.ranks)) {
+  if (peer_ll::supports(s.ll, op, count, s.ranks, s.ccMajor)) {
     check(peer_ll::launch(s.deviceSources, s.ll, s.deviceGatherOrder, s.rank,
                           s.gatherSlots[s.rank], s.ranks, op, input, output,
                           count, stream));
     return;
   }
+  if (s.parents.empty() && s.ccMajor < 12 &&
+      peer_direct_sm::supports(s.directSm, op, s.dtype, count, s.ranks)) {
+    check(peer_direct_sm::launch(s.deviceSources, s.directSm, s.directSmA2aSeqs,
+                                 s.directSmHcSeqs, s.deviceGatherOrder, s.rank,
+                                 s.gatherSlots[s.rank], s.ranks, s.dtype, op,
+                                 input, output, count, stream));
+    return;
+  }
   size_t scalar = scalarBytes(s.dtype);
   size_t totalCallBytes =
       count * scalar * (op == NetworkOperation::AllReduce ? 1 : s.ranks);
-  if (s.parents.empty() && peer_ring_sm::supports(s.smRing, totalCallBytes) &&
-      (op == NetworkOperation::AllReduce || totalCallBytes >= (256UL << 10))) {
+  if (s.parents.empty() && peer_ring_sm::supports(s.smRing, totalCallBytes)) {
     check(peer_ring_sm::launch(
         static_cast<char*>(s.smRingBuf), s.smRingCwNextPtr, s.smRingCcwNextPtr,
         s.smRing, s.smRingFwdSeqs, s.smRingAckSeqs, s.deviceGatherOrder, s.rank,
-        s.gatherSlots[s.rank], s.ranks, s.dtype, op, input, output, count,
-        stream));
+        s.gatherSlots[s.rank], s.ranks, s.smCount, s.dtype, op, input, output,
+        count, stream));
     return;
   }
   if (s.parents.empty() && s.ringCe.totalBytes &&
