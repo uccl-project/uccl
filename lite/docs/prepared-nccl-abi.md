@@ -47,3 +47,17 @@ reducescatter 64 out 256
   delegate cleanly to native NCCL.
 - **Diagnostics**: Call `ucclLiteNcclReport()` (or pass `--report` to `uccl_lite_bench`)
   to inspect JSON admission counts, per-plan timings, and accelerated vs native call totals.
+
+## PyTorch / vLLM Integration Notes
+
+- **Communicator warmup signatures**: Frameworks that run a dummy init collective
+  (for example, vLLM `PyNcclCommunicator.__init__` calls out-of-place FP32
+  `ncclAllReduce` with `count=1`) must include that signature in
+  `UCCL_LITE_AUTO_MANIFEST` (e.g. `allreduce 1 out 256`) so the warmup call
+  does not trigger terminal native handoff. Note that a single communicator binds
+  one dtype; passing an FP32 warmup on a BF16 communicator hands off to native NCCL.
+- **Pre-warming lazy CUDA modules / allocator**: Large collectives (`>= 8 MiB`)
+  use the MSCCL++ Copy-Engine proxy thread (`peer_ring_ce`). In PyTorch, warm up
+  model kernels and caching allocator before launching asynchronous `>= 8 MiB`
+  collectives so first-time lazy `cuModuleLoad` or `cudaMalloc` does not block
+  the primary CUDA context while `ProxyService` issues `cudaMemcpyAsync`.

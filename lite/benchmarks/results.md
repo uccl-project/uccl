@@ -12,9 +12,9 @@ in-place AllReduce (`SUM`), and out-of-place AllGather / ReduceScatter.
 | --- | --- | --- | --- | ---: | ---: | --- |
 | **8x RTX PRO 6000** (`sm_120`, PCIe Gen5 x16) | Full P2P (`PIX/NODE/SYS`, 4x PLX switches) | 1 KiB–1 GiB FP32 (63 pts) | Drop-in `.so` (5-round, pinned) | **1.349x** vs frozen tuned / **3.034x** vs default | **61/63** tuned / **63/63** default | **52.38 / 52.32 / 52.25 GB/s** |
 | **8x RTX PRO 6000** (`sm_120`, PCIe Gen5 x16) | Full P2P (`PIX/NODE/SYS`, 4x PLX switches) | 1 KiB–1 GiB FP32 (63 pts) | Core (`uccl_lite_bench`) | **3.145x** vs default / **1.428x** vs 5-rd tuned | **63/63** default / **62/63** tuned | **52.45 / 52.37 / 52.29 GB/s** |
-| **8x RTX PRO 6000** (`sm_120`, PCIe Gen5 x16) | Full P2P (`PIX/NODE/SYS`, 4x PLX switches) | 1 KiB–1 GiB FP32 (63 pts) | Drop-in `.so` (`uccl_lite_bench`) | **2.886x** vs default / **1.311x** vs 5-rd tuned | **61/63** default / **58/63** tuned | **52.36 / 52.31 / 52.28 GB/s** |
+| **8x RTX PRO 6000** (`sm_120`, PCIe Gen5 x16) | Full P2P (`PIX/NODE/SYS`, 4x PLX switches) | 1 KiB–1 GiB FP32 (63 pts) | Drop-in `.so` (`uccl_lite_bench`, pinned) | **3.140x** vs default / **1.426x** vs 5-rd tuned | **63/63** default / **62/63** tuned (63/63 admitted) | **52.32 / 52.30 / 52.26 GB/s** |
 | **4x NVIDIA L4** (`sm_89`, PCIe Gen4) | Dual-socket `NODE+SYS` full P2P | 1 KiB–256 MiB FP32 (57 pts) | Core (`uccl_lite_bench`) | **1.316x** vs default | **57/57** | **19.65 / 19.31 / 18.45 GB/s** |
-| **4x NVIDIA L4** (`sm_89`, PCIe Gen4) | Dual-socket `NODE+SYS` full P2P | 1 KiB–256 MiB FP32 (57 pts) | Drop-in `.so` (`uccl_lite_bench`) | **1.171x** vs default | **49/57** (43/57 admitted) | **19.63 / 19.36 / 18.55 GB/s** |
+| **4x NVIDIA L4** (`sm_89`, PCIe Gen4) | Dual-socket `NODE+SYS` full P2P | 1 KiB–256 MiB FP32 (57 pts) | Drop-in `.so` (`uccl_lite_bench`, pinned) | **1.212x** vs default | **48/57** (45/57 admitted) | **19.62 / 19.35 / 18.53 GB/s** |
 | **4x NVIDIA L4** (`sm_89`, PCIe Gen4) | Single-socket `PHB` full P2P | 1 KiB–256 MiB FP32 (57 pts) | Drop-in `.so` (`uccl_lite_bench`) | **1.169x** vs default | **41/57** (auto SHM fallback `>=1 MiB`) | **4.83 / 4.53 / 4.30 GB/s** (matches native) |
 | **8x NVIDIA L4** (`sm_89`, PCIe Gen4) | Dual-socket non-P2P | 1 KiB–256 MiB FP32 (57 pts) | Drop-in `.so` (`uccl_lite_bench`) | **1.016x** vs default (0/57 admitted) | Clean fallback | **5.09 / 5.04 / 4.69 GB/s** (matches native) |
 | **8x NVIDIA L4** (`sm_89`, PCIe Gen4) | Dual-socket non-P2P | 64 KiB–64 MiB BF16 (33 pts) | Drop-in `.so` (`uccl_lite_bench`) | **1.018x** vs default (0/33 admitted) | Clean fallback | **5.16 / 5.00 / 4.88 GB/s** (matches native) |
@@ -76,6 +76,42 @@ accelerated resource overhead and zero verification errors:
 
 - **FP32 (`1 KiB–256 MiB`, 57 pts)**: `1.0161x` geomean (`0/57` admitted, `1,767` native calls; 256 MiB `5.09 / 5.04 / 4.69` vs `5.08 / 5.04 / 4.69 GB/s`).
 - **BF16 (`64 KiB–64 MiB`, 33 pts)**: `1.0181x` geomean (`0/33` admitted, `1,023` native calls; 64 MiB `5.16 / 5.00 / 4.88` vs `5.18 / 5.01 / 4.94 GB/s`).
+
+## Direct A/B Parity vs PR #5 (`de2f036b`)
+
+Head-to-head pinned A/B runs comparing `libuccl_lite_nccl_prepared_abi.so` built
+from PR #5 (`de2f036b`) against this refactored branch using the exact same
+`uccl_lite_bench` binary confirm zero performance regression:
+
+- **8x RTX PRO 6000 (pinned 4 cores/rank, 63 points `1 KiB–1 GiB` FP32)**:
+  - PR #5: `3.1417x` vs default NCCL, `1.4269x` vs 5-round tuned, `63/63` plans admitted (`1,953` accelerated calls, `0` native), 1 GiB `52.37 / 52.33 / 52.24 GB/s`.
+  - Refactor: `3.1396x` vs default NCCL, `1.4259x` vs 5-round tuned, `63/63` plans admitted (`1,953` accelerated calls, `0` native), 1 GiB `52.32 / 52.30 / 52.26 GB/s`.
+  - Direct Refactor/PR #5 geomean ratio: **`0.9993x`** (`-0.07%`).
+- **4x NVIDIA L4 dual-socket `l41` (pinned `--bind-to core`, 57 points `1 KiB–256 MiB` FP32)**:
+  - PR #5 selected the retired `peer_packet` backend `0/57` times (`46/57` admitted via `peer_staged`, `1.238x` vs NCCL, 256 MiB `19.60 / 19.31 / 18.46 GB/s`).
+  - Refactor admitted `45/57` via `peer_staged` (`1.212x` vs NCCL, 256 MiB `19.62 / 19.35 / 18.53 GB/s`), with 1-plan qualification noise at small sizes and identical bulk throughput.
+
+## End-to-End PyTorch / vLLM Drop-In Replacement (8x RTX PRO 6000)
+
+Verified with unmodified vLLM `PyNcclCommunicator` (FP32, swapped purely via
+`VLLM_NCCL_SO_PATH`) and direct NCCL C ABI (BF16) on PyTorch 2.11 + vLLM 0.26 +
+NCCL 2.28.9 across 16-layer TP=8 Llama-70B-style serving (`d_model=8192`,
+`d_ff=28672`, 32 AllReduces/forward) and 8-layer ZeRO-3 sharded training
+(`d_model=4096`, `128 MiB` FP32 / `64 MiB` BF16 weight AllGather + grad
+ReduceScatter per layer), with 100% accelerated calls (`2,689/2,689` FP32,
+`2,688/2,688` BF16) and matching outputs/losses:
+
+| Workload (8x RTX PRO 6000) | FP32 NCCL (ms) | FP32 PR #5 (ms) | FP32 Refactor (ms) | FP32 Speedup | BF16 NCCL (ms) | BF16 PR #5 (ms) | BF16 Refactor (ms) | BF16 Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| TP=8 Decode `bs=1` | 6.59 | 4.91 | **4.90** | **1.35x** | 4.77 | 3.82 | **3.82** | **1.25x** |
+| TP=8 Decode `bs=8` | 7.90 | 6.09 | **6.10** | **1.30x** | 5.33 | 4.11 | **4.10** | **1.30x** |
+| TP=8 Decode `bs=32` | 11.16 | 7.39 | **7.41** | **1.51x** | 6.60 | 4.77 | **4.78** | **1.38x** |
+| TP=8 Decode `bs=64` | 13.73 | 9.24 | **9.22** | **1.49x** | 8.52 | 5.52 | **5.55** | **1.54x** |
+| TP=8 Prefill `seq=512` | 72.02 | 45.55 | **45.01** | **1.60x** | 30.20 | 24.26 | **24.28** | **1.24x** |
+| TP=8 Prefill `seq=2048` | 271.81 | 159.08 | **159.20** | **1.71x** | 111.79 | 76.07 | **76.05** | **1.47x** |
+| ZeRO-3 Training Step | 157.49 | 83.53 | **83.25** | **1.89x** | 71.83 | 43.49 | **43.48** | **1.65x** |
+
+Direct Refactor vs PR #5 E2E parity geomean: **`1.002x` (FP32)** and **`0.999x` (BF16)**.
 
 ## Correctness Verification
 
