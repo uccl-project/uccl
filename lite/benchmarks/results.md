@@ -144,6 +144,24 @@ workload from Testbed 1's SGLang serving and DDP/FSDP training.
   </tr>
 </table>
 
+#### Testbed 5 — Prepared NCCL ABI (`.so`)
+
+Matched five-round `LD_PRELOAD` measurements of `libuccl_lite_nccl_prepared_abi.so`
+(`UCCL_LITE_AUTO_INIT=1`, one communicator sweeping all 21 sizes) against fresh
+frozen tuned SM/CE NCCL 2.28.9 and default NCCL 2.28.9: **1.349x** geometric
+mean vs frozen tuned NCCL (`61/63` points faster; **1.378x** vs live tuned,
+**3.03x** vs default NCCL; **99.68%** accelerated calls; `52.38 / 52.32 / 52.25 GB/s`
+at 1 GiB). See [measurement protocol, tables, and caveats](data/pro6000_prepared_abi_20261130/README.md).
+
+<table>
+  <tr><th>AllReduce</th><th>AllGather</th><th>ReduceScatter</th></tr>
+  <tr>
+    <td width="33%"><a href="data/pro6000_prepared_abi_20261130/README.md"><img src="../docs/assets/collectives-pro6000x8-allreduce-prepared-abi.svg" alt="Eight RTX PRO 6000 FP32 AllReduce (Prepared NCCL ABI .so): UCCL Lite, NCCL (tuned SM/CE), and NCCL (default); median latency and bus throughput over five independent runs" width="100%"></a></td>
+    <td width="33%"><a href="data/pro6000_prepared_abi_20261130/README.md"><img src="../docs/assets/collectives-pro6000x8-allgather-prepared-abi.svg" alt="Eight RTX PRO 6000 FP32 AllGather (Prepared NCCL ABI .so): UCCL Lite, NCCL (tuned SM/CE), and NCCL (default); median latency and bus throughput over five independent runs" width="100%"></a></td>
+    <td width="33%"><a href="data/pro6000_prepared_abi_20261130/README.md"><img src="../docs/assets/collectives-pro6000x8-reducescatter-prepared-abi.svg" alt="Eight RTX PRO 6000 FP32 ReduceScatter (Prepared NCCL ABI .so): UCCL Lite, NCCL (tuned SM/CE), and NCCL (default); median latency and bus throughput over five independent runs" width="100%"></a></td>
+  </tr>
+</table>
+
 ### Multi-node collectives
 
 #### Testbed 3 × 2 nodes

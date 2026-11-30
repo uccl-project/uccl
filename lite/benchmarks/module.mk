@@ -154,8 +154,8 @@ pro6000-ag-rs-reference: $(BUILD)/uccl_lite_pro6000_ag_rs_nccl
 $(BUILD)/uccl_lite_pro6000_ag_rs: benchmarks/collectives/pcie_ring_ag_rs.cu benchmarks/collectives/pcie_ring_ag_rs.cuh benchmarks/collectives/pcie_hierarchical_allreduce.cuh include/uccl_lite/allreduce_validation.cuh | $(BUILD)
 	$(NVCC) $(NVCC_FLAGS) -std=c++20 -Iinclude $(MSCCLPP_INC) $< -o $@ $(MSCCLPP_LIB) -lcudart -lpthread
 
-$(BUILD)/uccl_lite_pro6000_ag_rs_nccl: benchmarks/collectives/pcie_ring_ag_rs.cu include/uccl_lite/allreduce_validation.cuh | $(BUILD)
-	$(NVCC) $(NVCC_FLAGS) -std=c++20 -DUCCL_LITE_NCCL_REFERENCE -Iinclude $(MSCCLPP_INC) -I$(NCCL_HOME)/include $< -o $@ $(MSCCLPP_LIB) -L$(NCCL_HOME)/lib -l:libnccl.so.2 -lcudart -lpthread -Xlinker -rpath=$(NCCL_HOME)/lib
+$(BUILD)/uccl_lite_pro6000_ag_rs_nccl: benchmarks/collectives/pcie_ring_ag_rs.cu include/uccl_lite/allreduce_validation.cuh benchmarks/collectives/nccl_abi_report.hpp | $(BUILD)
+	$(NVCC) $(NVCC_FLAGS) -std=c++20 -DUCCL_LITE_NCCL_REFERENCE -Iinclude -Ibenchmarks $(MSCCLPP_INC) -I$(NCCL_HOME)/include $< -o $@ $(MSCCLPP_LIB) -L$(NCCL_HOME)/lib -l:libnccl.so.2 -lcudart -lpthread -ldl -Xlinker -rpath=$(NCCL_HOME)/lib
 
 pro6000-ar: $(BUILD)/uccl_lite_pro6000_ar
 
@@ -164,8 +164,19 @@ pro6000-ar-reference: $(BUILD)/uccl_lite_pro6000_ar_nccl
 $(BUILD)/uccl_lite_pro6000_ar: benchmarks/collectives/pcie_hierarchical_allreduce.cu benchmarks/collectives/pcie_hierarchical_allreduce.cuh include/uccl_lite/allreduce_validation.cuh | $(BUILD)
 	$(NVCC) $(NVCC_FLAGS) -std=c++20 -Iinclude $(MSCCLPP_INC) $< -o $@ $(MSCCLPP_LIB) -lcudart -lpthread
 
-$(BUILD)/uccl_lite_pro6000_ar_nccl: benchmarks/collectives/pcie_hierarchical_allreduce.cu include/uccl_lite/allreduce_validation.cuh | $(BUILD)
-	$(NVCC) $(NVCC_FLAGS) -std=c++20 -DUCCL_LITE_NCCL_REFERENCE -Iinclude $(MSCCLPP_INC) -I$(NCCL_HOME)/include $< -o $@ $(MSCCLPP_LIB) -L$(NCCL_HOME)/lib -l:libnccl.so.2 -lcudart -lpthread -Xlinker -rpath=$(NCCL_HOME)/lib
+$(BUILD)/uccl_lite_pro6000_ar_nccl: benchmarks/collectives/pcie_hierarchical_allreduce.cu include/uccl_lite/allreduce_validation.cuh benchmarks/collectives/nccl_abi_report.hpp | $(BUILD)
+	$(NVCC) $(NVCC_FLAGS) -std=c++20 -DUCCL_LITE_NCCL_REFERENCE -Iinclude -Ibenchmarks $(MSCCLPP_INC) -I$(NCCL_HOME)/include $< -o $@ $(MSCCLPP_LIB) -L$(NCCL_HOME)/lib -l:libnccl.so.2 -lcudart -lpthread -ldl -Xlinker -rpath=$(NCCL_HOME)/lib
+
+# Direct prepared-core benchmark reuses the NCCL reference harness timing/checking code.
+.PHONY: pro6000-core-reference pro6000-core-check
+pro6000-core-reference: $(BUILD)/uccl_lite_pro6000_ar_core $(BUILD)/uccl_lite_pro6000_ag_rs_core
+pro6000-core-check: $(BUILD)/uccl_lite_pro6000_ar_core4 $(BUILD)/uccl_lite_pro6000_ag_rs_core4
+$(BUILD)/uccl_lite_pro6000_ar_core $(BUILD)/uccl_lite_pro6000_ar_core4: private CORE_REFERENCE_SOURCE = benchmarks/collectives/pcie_hierarchical_allreduce.cu
+$(BUILD)/uccl_lite_pro6000_ar_core $(BUILD)/uccl_lite_pro6000_ar_core4: benchmarks/collectives/pcie_hierarchical_allreduce.cu
+$(BUILD)/uccl_lite_pro6000_ag_rs_core $(BUILD)/uccl_lite_pro6000_ag_rs_core4: private CORE_REFERENCE_SOURCE = benchmarks/collectives/pcie_ring_ag_rs.cu
+$(BUILD)/uccl_lite_pro6000_ag_rs_core $(BUILD)/uccl_lite_pro6000_ag_rs_core4: benchmarks/collectives/pcie_ring_ag_rs.cu
+$(BUILD)/uccl_lite_pro6000_ar_core $(BUILD)/uccl_lite_pro6000_ar_core4 $(BUILD)/uccl_lite_pro6000_ag_rs_core $(BUILD)/uccl_lite_pro6000_ag_rs_core4: benchmarks/collectives/prepared_runtime_bench.hpp include/uccl_lite/allreduce_validation.cuh $(BUILD)/runtime/libuccl_lite_prepared.so $(BUILD)/integration/native_fallback.o
+	$(NVCC) $(NVCC_FLAGS) $(if $(filter %core4,$@),-DUCCL_LITE_RANKS=4,) -std=c++20 -DUCCL_LITE_NCCL_REFERENCE -DUCCL_LITE_PREPARED_REFERENCE -Iinclude -Ibenchmarks -Iintegration/nccl_lite/prepared $(MSCCLPP_INC) -I$(NCCL_HOME)/include $(CORE_REFERENCE_SOURCE) $(BUILD)/integration/native_fallback.o -o $@ -L$(BUILD)/runtime -luccl_lite_prepared -Xlinker=-rpath=$(abspath $(BUILD)/runtime) $(MSCCLPP_LIB) -L$(NCCL_HOME)/lib -l:libnccl.so.2 -lcudart -lpthread -ldl -Xlinker -rpath=$(NCCL_HOME)/lib
 
 calibrate-network: $(BUILD)/uccl_lite_calibrate_network
 

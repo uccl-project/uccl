@@ -9,6 +9,12 @@
 #include <unistd.h>
 #ifdef UCCL_LITE_NCCL_REFERENCE
 #include <nccl.h>
+#ifndef UCCL_LITE_PREPARED_REFERENCE
+#include "collectives/nccl_abi_report.hpp"
+#endif
+#ifdef UCCL_LITE_PREPARED_REFERENCE
+#include "collectives/prepared_runtime_bench.hpp"
+#endif
 #ifndef UCCL_LITE_RANKS
 #define UCCL_LITE_RANKS 8
 #endif
@@ -360,6 +366,14 @@ static void runRank(int rank, mscclpp::UniqueId id, Config cfg) {
   bootstrap->allGather(ids.data(), sizeof(ncclUniqueId));
   ncclComm_t nccl;
   NCCL_CHECK(ncclCommInitRank(&nccl, kRanks, ids[0], rank));
+#ifndef UCCL_LITE_PREPARED_REFERENCE
+  writeNcclAbiReport(nccl, rank, 0);
+#endif
+#ifdef UCCL_LITE_PREPARED_REFERENCE
+  auto core = std::make_unique<bench::PreparedCollective>(
+      bootstrap, nccl, rank, kRanks, cfg.capacity, NetworkOperation::AllReduce,
+      cfg.begin, cfg.end);
+#endif
   char* allocation;
   checkCuda(cudaMalloc(&allocation, cfg.capacity + 2 * uccl_lite::guardBytes));
   data = reinterpret_cast<float*>(allocation + uccl_lite::guardBytes);
@@ -370,8 +384,12 @@ static void runRank(int rank, mscclpp::UniqueId id, Config cfg) {
     return uccl_lite::checkGuard(reinterpret_cast<char*>(data), bytes);
   };
   auto launch = [&](size_t count) {
+#ifdef UCCL_LITE_PREPARED_REFERENCE
+    core->enqueue(data, data, stream);
+#else
     NCCL_CHECK(
         ncclAllReduce(data, data, count, ncclFloat, ncclSum, nccl, stream));
+#endif
     checkCuda(cudaGetLastError());
   };
 #else
@@ -463,7 +481,9 @@ static void runRank(int rank, mscclpp::UniqueId id, Config cfg) {
     std::printf(
         "# backend=%s ranks=%d FP32 in-place SUM warmups=%d continuous=%d "
         "capacity=%zu mode=%s blocks=%d threads=%d tile=%zu seed=%d\n",
-#ifdef UCCL_LITE_NCCL_REFERENCE
+#ifdef UCCL_LITE_PREPARED_REFERENCE
+        "UCCL Lite prepared core",
+#elif defined(UCCL_LITE_NCCL_REFERENCE)
         "NCCL CE",
 #else
         "UCCL Lite",
@@ -476,6 +496,9 @@ static void runRank(int rank, mscclpp::UniqueId id, Config cfg) {
   std::fflush(stdout);
   for (size_t bytes = cfg.begin; bytes <= cfg.end; bytes *= 2) {
     size_t count = bytes / 4;
+#ifdef UCCL_LITE_PREPARED_REFERENCE
+    core->select(count);
+#endif
     unsigned long long bad = 0;
     guards(bytes);
     checkCuda(cudaStreamSynchronize(stream));
@@ -544,6 +567,11 @@ static void runRank(int rank, mscclpp::UniqueId id, Config cfg) {
       std::fflush(stdout);
     }
     if (failed) std::exit(3);
+#ifdef UCCL_LITE_PREPARED_REFERENCE
+    core->report(bytes);
+#elif defined(UCCL_LITE_NCCL_REFERENCE)
+    writeNcclAbiReport(nccl, rank, bytes);
+#endif
     bootstrap->barrier();
     if (bytes > cfg.end / 2) break;
   }
@@ -560,6 +588,9 @@ static void runRank(int rank, mscclpp::UniqueId id, Config cfg) {
     checkCuda(cudaFree(profile));
   }
 #else
+#ifdef UCCL_LITE_PREPARED_REFERENCE
+  core.reset();
+#endif
   NCCL_CHECK(ncclCommDestroy(nccl));
   checkCuda(cudaFree(allocation));
 #endif
