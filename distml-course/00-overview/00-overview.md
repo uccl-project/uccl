@@ -11,7 +11,7 @@ type: overview
 
 Distributed ML workloads are popular nowadays, not only for large-scale LLM training but also for smaller-scale LLM serving.
 In these workloads, multiple GPUs or accelerators interconnected via communication links usually hold the LLM model and related state to synchronously finish the task.
-Examples include training GPT-6 Astra \[1\] on ~100K NVIDIA NVL72 GB300 GPUs and serving Kimi K3 \[2\] on 16 NVIDIA DGX Spark systems.
+Examples include training GPT-6 Astra [^1] on ~100K NVIDIA NVL72 GB300 GPUs and serving Kimi K3 [^2] on 16 NVIDIA DGX Spark systems.
 
 <div class="figure-pair">
   <img src="/distml/00-overview/images/00-pretraining-gpus.png" alt="Jensen Huang reports that GPT-6 Astra trained on roughly 100,000 NVIDIA Grace Blackwell GPUs." width="400"/>
@@ -51,5 +51,5 @@ We thank Mibura for sponsoring the servers used for all performance measurements
 
 ## References
 
-1. Jensen Huang (@JensenHuang). Post on the GPU cluster used to train GPT-6 Astra. X, 2026. <https://x.com/JensenHuang/status/2096700264569090384>
-2. @ciprianveg. Post on serving Kimi K3 on 16 DGX Spark systems. X, 2026. <https://x.com/ciprianveg/status/2090432579451097096>
+[^1]: Jensen Huang (@JensenHuang). Post on the GPU cluster used to train GPT-6 Astra. X, 2026. <https://x.com/JensenHuang/status/2096700264569090384>
+[^2]: @ciprianveg. Post on serving Kimi K3 on 16 DGX Spark systems. X, 2026. <https://x.com/ciprianveg/status/2090432579451097096>
