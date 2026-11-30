@@ -159,8 +159,8 @@ class CxiEndpoint {
   std::shared_ptr<EpollServer> oob_server_;
 
   mutable std::shared_mutex peer_mutex_;
-  std::unordered_map<uint64_t, Peer> peers_;
-  mutable std::shared_mutex peer_oob_conn_keys_mutex_;
+  std::unordered_map<uint64_t, Peer> peers_;            // NIC address per peer
+  mutable std::shared_mutex peer_oob_conn_keys_mutex_;  // TCP key per peer
   std::unordered_map<uint64_t, std::string> peer_oob_conn_keys_;
 
   mutable std::shared_mutex accepted_meta_mutex_;

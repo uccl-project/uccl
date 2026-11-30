@@ -509,6 +509,7 @@ std::vector<fi_addr_t> CxiEndpoint::insert_peer(EndpointInfo const& info) {
 
 ConnID CxiEndpoint::uccl_connect(int remote_gpuidx, std::string remote_ip,
                                  uint16_t remote_port) {
+  // Advance peer id from connecting side
   int32_t peer_id = next_peer_id_.fetch_add(1, std::memory_order_relaxed);
 
   std::string conn_key;
@@ -630,6 +631,7 @@ void CxiEndpoint::process_meta(std::string const& input, std::string& output,
 
   EndpointInfo peer_info = deserialize_endpoint_info(input);
   std::vector<fi_addr_t> addrs = insert_peer(peer_info);
+  // Advance peer_id from accepting side
   uint64_t peer_id = next_peer_id_.fetch_add(1, std::memory_order_relaxed);
 
   {
