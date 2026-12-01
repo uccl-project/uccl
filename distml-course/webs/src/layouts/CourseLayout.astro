@@ -20,15 +20,43 @@ interface Props {
   overview?: Extract<CollectionEntry<"distml">["data"], { type: "overview" }>;
   sections?: Pick<MarkdownHeading, "slug" | "text">[];
   language?: CourseLanguage;
+  enHref?: string;
+  zhHref?: string;
 }
 
-const { chapter, overview, sections = [], language = "en" } = Astro.props;
+const {
+  chapter,
+  overview,
+  sections = [],
+  language = "en",
+  enHref,
+  zhHref,
+} = Astro.props;
 const copy = courseCopy(language);
-const chapters = await getCourseChapters();
+const chapters = await getCourseChapters(language);
+const englishChapters = await getCourseChapters("en");
+const chineseChapters = await getCourseChapters("zh");
 const index = chapters.findIndex((entry) => entry.id === chapter?.id);
 const previous = index > 0 ? chapters[index - 1] : undefined;
 const next = chapter ? chapters[index + 1] : undefined;
-const part = COURSE_PARTS.find((entry) => entry.number === chapter?.data.part);
+const part = copy.partsData.find((entry) => entry.number === chapter?.data.part);
+const englishCounterpart = chapter
+  ? englishChapters.find(
+      (entry) =>
+        entry.data.part === chapter.data.part &&
+        entry.data.order === chapter.data.order,
+    )
+  : undefined;
+const chineseCounterpart = chapter
+  ? chineseChapters.find(
+      (entry) =>
+        entry.data.part === chapter.data.part &&
+        entry.data.order === chapter.data.order &&
+        entry.data.language === "zh",
+    )
+  : undefined;
+const englishHref = enHref ?? englishCounterpart?.href ?? "/distml/";
+const chineseHref = zhHref ?? chineseCounterpart?.href ?? "/distml/zh/";
 ---
 
 <!doctype html>
@@ -54,9 +82,9 @@ const part = COURSE_PARTS.find((entry) => entry.number === chapter?.data.part);
       <div class="course-header-actions">
         <nav aria-label={language === "zh" ? "站点导航" : "Site navigation"}>
           <a class="course-repository-link" href="https://github.com/uccl-project/uccl" title="Star UCCL on GitHub"><span aria-hidden="true">☆</span> {copy.repository}</a>
-          <a href="/distml/search/">{copy.search}</a>
+          <a href={language === "zh" ? "/distml/zh/search/" : "/distml/search/"}>{copy.search}</a>
         </nav>
-        <LanguageSwitch language={language} />
+        <LanguageSwitch language={language} enHref={englishHref} zhHref={chineseHref} />
       </div>
     </header>
 
@@ -80,8 +108,10 @@ const part = COURSE_PARTS.find((entry) => entry.number === chapter?.data.part);
               chapter && part && (
                 <header class="course-chapter-header">
                   <p class="course-chapter-meta">
-                    <a href={`/distml/#${part.id}`}>Part {part.number} · {part.title}</a>
-                    {" · "}Chapter {chapter.number}
+                    <a href={`${language === "zh" ? "/distml/zh/" : "/distml/"}#${part.id}`}>
+                      {language === "zh" ? `第 ${part.number} 部分` : `${copy.part} ${part.number}`} · {part.title}
+                    </a>
+                    {" · "}{language === "zh" ? `第 ${chapter.number} 章` : `${copy.chapter} ${chapter.number}`}
                   </p>
                   <h1>{chapter.data.title}</h1>
                   <CourseByline author={chapter.data.author} completed={chapter.data.completed} language={language} />
@@ -98,24 +128,24 @@ const part = COURSE_PARTS.find((entry) => entry.number === chapter?.data.part);
             chapter && (
               <nav
                 class="course-pagination"
-                aria-label="Chapter navigation"
+                aria-label={copy.chapterNavigation}
                 data-pagefind-ignore
               >
                 <a
                   href={previous?.href ?? "/distml/"}
                   rel={previous ? "prev" : undefined}
                 >
-                  <span>← Previous</span>
-                  <strong>{previous?.data.title ?? "Course overview"}</strong>
+                  <span>← {copy.previous}</span>
+                  <strong>{previous?.data.title ?? copy.courseOverview}</strong>
                 </a>
                 {next ? (
                   <a href={next.href} rel="next" class="course-next">
-                    <span>Next →</span>
+                    <span>{copy.next} →</span>
                     <strong>{next.data.title}</strong>
                   </a>
                 ) : (
                   <a href="/distml/" class="course-next">
-                    <span>Back to contents →</span>
+                    <span>{copy.backToContents} →</span>
                     <strong>{COURSE_TITLE}</strong>
                   </a>
                 )}

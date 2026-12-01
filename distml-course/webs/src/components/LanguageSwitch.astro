@@ -4,22 +4,24 @@ import { courseCopy } from "../data/i18n";
 
 interface Props {
   language: CourseLanguage;
+  enHref?: string;
+  zhHref?: string;
 }
 
-const { language } = Astro.props;
+const { language, enHref = "/distml/", zhHref = "/distml/zh/" } = Astro.props;
 const copy = courseCopy(language);
 ---
 
 <div class="course-language-switch" aria-label={copy.languagePicker}>
   <span class="course-language-options">
     <a
-      href="/distml/"
+      href={enHref}
       lang="en"
       hreflang="en"
       aria-current={language === "en" ? "true" : undefined}>EN</a
     >
     <a
-      href="/distml/zh/"
+      href={zhHref}
       lang="zh-CN"
       hreflang="zh-CN"
       aria-current={language === "zh" ? "true" : undefined}>中文</a

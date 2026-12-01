@@ -11,7 +11,7 @@ interface Props {
 
 const { language } = Astro.props;
 const copy = courseCopy(language);
-const chapters = await getCourseChapters();
+const chapters = await getCourseChapters(language);
 const entries = await getCollection("distml");
 const overview = entries.find(
   (entry) =>

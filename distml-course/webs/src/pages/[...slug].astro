@@ -5,9 +5,13 @@ import CourseLayout from "@layouts/CourseLayout.astro";
 import { getCourseChapters, type CourseChapter } from "@utils/distml";
 
 export const getStaticPaths = (async () => {
-  const chapters = await getCourseChapters();
+  const englishChapters = await getCourseChapters("en");
+  const chineseChapters = (await getCourseChapters("zh")).filter(
+    (chapter) => chapter.data.language === "zh",
+  );
+  const chapters = [...englishChapters, ...chineseChapters];
   return chapters.map((chapter) => ({
-    params: { slug: chapter.id },
+    params: { slug: chapter.data.slug },
     props: { chapter },
   }));
 }) satisfies GetStaticPaths;
@@ -20,6 +24,6 @@ const { chapter } = Astro.props;
 const { Content, headings } = await render(chapter);
 ---
 
-<CourseLayout chapter={chapter} sections={headings.filter(({ depth }) => depth === 2)}>
+<CourseLayout chapter={chapter} sections={headings.filter(({ depth }) => depth === 2)} language={chapter.data.language}>
   <Content />
 </CourseLayout>

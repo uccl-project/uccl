@@ -14,7 +14,7 @@ const copy = courseCopy(language);
 
 <nav aria-label={copy.courseContents} class="course-nav">
   <a
-    href="/distml/"
+    href={language === "zh" ? "/distml/zh/" : "/distml/"}
     class="course-overview-link"
     aria-current={!currentSlug ? "page" : undefined}>{copy.overview}</a
   >

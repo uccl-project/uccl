@@ -21,7 +21,13 @@ interface CourseCopy {
   readonly onThisPage: string;
   readonly overview: string;
   readonly part: string;
+  readonly chapter: string;
   readonly startLearning: string;
+  readonly previous: string;
+  readonly next: string;
+  readonly courseOverview: string;
+  readonly backToContents: string;
+  readonly chapterNavigation: string;
   readonly parts: string;
   readonly chapters: string;
   readonly languagePicker: string;
@@ -66,7 +72,13 @@ export const COURSE_I18N = {
     onThisPage: "On this page",
     overview: "Overview",
     part: "Part",
+    chapter: "Chapter",
     startLearning: "Start learning",
+    previous: "Previous",
+    next: "Next",
+    courseOverview: "Course overview",
+    backToContents: "Back to contents",
+    chapterNavigation: "Chapter navigation",
     parts: "parts",
     chapters: "chapters",
     languagePicker: "Choose language",
@@ -76,7 +88,7 @@ export const COURSE_I18N = {
     htmlLang: "zh-CN",
     overviewSlug: "overview-zh",
     courseBrand: "DistML 课程",
-    repository: "课程仓库",
+    repository: "课程代码库",
     search: "搜索",
     skipToContent: "跳到正文",
     tableOfContents: "目录",
@@ -84,7 +96,13 @@ export const COURSE_I18N = {
     onThisPage: "本页内容",
     overview: "概览",
     part: "第",
+    chapter: "第",
     startLearning: "开始学习",
+    previous: "上一章",
+    next: "下一章",
+    courseOverview: "课程概览",
+    backToContents: "返回课程目录",
+    chapterNavigation: "章节导航",
     parts: "个部分",
     chapters: "章",
     languagePicker: "选择语言",
