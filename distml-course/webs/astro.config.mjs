@@ -22,6 +22,9 @@ export default defineConfig({
   base: "/distml",
   outDir: "../dist",
   trailingSlash: "always",
+  // Cached HTML can outlive hashed CSS files replaced by a Pages deployment.
+  // Keep course styles with their HTML so older pages remain readable.
+  build: { inlineStylesheets: "always" },
   redirects: {
     "/gpu-communication/troubleshooting": "/distml/gpu-communication/congestion/#troubleshooting",
     "/kernel-fusion/compute-communication-overlap": "/distml/#kernel-fusion",
