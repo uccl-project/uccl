@@ -3,7 +3,7 @@ import CourseLayout from "@layouts/CourseLayout.astro";
 import Pagefind from "astro-pagefind/components/Search";
 ---
 
-<CourseLayout>
+<CourseLayout enHref="/distml/search/" zhHref="/distml/zh/search/">
   <div class="course-intro" data-pagefind-ignore>
     <h1>Search the course</h1>
     <Pagefind id="course-search" uiOptions={{ showImages: false }} />

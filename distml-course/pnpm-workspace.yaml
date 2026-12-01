@@ -1,0 +1,6 @@
+packages:
+  - webs
+
+allowBuilds:
+  esbuild: true
+  sharp: true

@@ -1,0 +1,99 @@
+---
+import { getCollection, render } from "astro:content";
+import CourseLayout from "@layouts/CourseLayout.astro";
+import CourseByline from "@components/CourseByline.astro";
+import { courseCopy, type CourseLanguage } from "../data/i18n";
+import { getCourseChapters } from "@utils/distml";
+
+interface Props {
+  language: CourseLanguage;
+}
+
+const { language } = Astro.props;
+const copy = courseCopy(language);
+const chapters = await getCourseChapters(language);
+const entries = await getCollection("distml");
+const overview = entries.find(
+  (entry) =>
+    entry.data.type === "overview" && entry.data.slug === copy.overviewSlug,
+);
+
+if (!overview || overview.data.type !== "overview") {
+  throw new Error(`Missing overview content for language: ${language}`);
+}
+
+const { Content: Overview, headings } = await render(overview);
+const sections = [
+  { slug: "course-overview", text: copy.overview },
+  ...headings.filter(({ depth }) => depth === 2),
+  { slug: "contents-title", text: copy.tableOfContents },
+  ...copy.partsData.map(({ id, title }) => ({ slug: id, text: title })),
+];
+---
+
+<CourseLayout overview={overview.data} sections={sections} language={language}>
+  <header class="course-intro">
+    <h1 id="course-overview">{overview.data.title}</h1>
+    <CourseByline
+      author={overview.data.author}
+      completed={overview.data.completed}
+      language={language}
+    />
+    {overview.data.description && <p class="course-lead">{overview.data.description}</p>}
+    <div class="course-overview course-prose prose">
+      <Overview />
+    </div>
+    <div class="course-intro-actions">
+      {
+        chapters[0] && (
+          <a class="course-start" href={chapters[0].href}>
+            {copy.startLearning} <span aria-hidden="true">→</span>
+          </a>
+        )
+      }
+      <span>
+        {copy.partsData.length} {copy.parts} · {chapters.length} {copy.chapters}
+      </span>
+    </div>
+  </header>
+
+  <section class="course-toc" aria-labelledby="contents-title">
+    <h2 id="contents-title">{copy.tableOfContents}</h2>
+    {
+      copy.partsData.map((part) => (
+        <section class="course-part" aria-labelledby={part.id}>
+          <div class="course-part-heading">
+            <span class="course-part-number" aria-hidden="true">
+              {String(part.number).padStart(2, "0")}
+            </span>
+            <div>
+              <p class="course-eyebrow">
+                {language === "zh" ? `${copy.part} ${part.number} 部分` : `${copy.part} ${part.number}`}
+              </p>
+              <h3 id={part.id}>
+                <a href={`#${part.id}`}>{part.title}</a>
+              </h3>
+              <p>{part.description}</p>
+            </div>
+          </div>
+          <ol class="course-chapter-list">
+            {chapters
+              .filter((chapter) => chapter.data.part === part.number)
+              .map((chapter) => (
+                <li>
+                  <a href={chapter.href}>
+                    <span class="chapter-number" aria-hidden="true">
+                      {String(chapter.number).padStart(2, "0")}
+                    </span>
+                    <span class="course-chapter-list-title">
+                      {chapter.data.title}
+                    </span>
+                  </a>
+                </li>
+              ))}
+          </ol>
+        </section>
+      ))
+    }
+  </section>
+</CourseLayout>
