@@ -33,6 +33,7 @@ const {
   zhHref,
 } = Astro.props;
 const copy = courseCopy(language);
+const overviewHref = language === "zh" ? "/distml/zh/" : "/distml/";
 const chapters = await getCourseChapters(language);
 const englishChapters = await getCourseChapters("en");
 const chineseChapters = await getCourseChapters("zh");
@@ -133,7 +134,7 @@ const chineseHref = zhHref ?? chineseCounterpart?.href ?? "/distml/zh/";
                 data-pagefind-ignore
               >
                 <a
-                  href={previous?.href ?? "/distml/"}
+                  href={previous?.href ?? overviewHref}
                   rel={previous ? "prev" : undefined}
                 >
                   <span>← {copy.previous}</span>
@@ -145,7 +146,7 @@ const chineseHref = zhHref ?? chineseCounterpart?.href ?? "/distml/zh/";
                     <strong>{next.data.title}</strong>
                   </a>
                 ) : (
-                  <a href="/distml/" class="course-next">
+                  <a href={overviewHref} class="course-next">
                     <span>{copy.backToContents} →</span>
                     <strong>{COURSE_TITLE}</strong>
                   </a>
