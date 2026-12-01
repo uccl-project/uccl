@@ -128,7 +128,7 @@ html {
   max-width: 1440px;
   margin: 0 auto;
 }
-.course-shell.has-page-contents {
+.course-shell.has-contents-rail {
   grid-template-columns: clamp(205px, 19vw, 270px) minmax(0, 1fr) clamp(160px, 16vw, 225px);
 }
 .course-sidebar {
