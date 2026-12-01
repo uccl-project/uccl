@@ -1,7 +1,7 @@
 ---
 slug: zh/gpu-communication/ibgda
 title: "IBGDA"
-author: "Yang Zhou 与 UCCL 社区 · 翻译：Zhiying Xu"
+author: "Yang Zhou 与 UCCL 社区"
 completed: "2026-11"
 description: ""
 language: zh

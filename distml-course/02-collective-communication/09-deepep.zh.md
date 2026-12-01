@@ -1,7 +1,7 @@
 ---
 slug: zh/collective-communication/deepep
 title: "DeepEP"
-author: "Yang Zhou 与 UCCL 社区 · 翻译：Zhiying Xu"
+author: "Yang Zhou 与 UCCL 社区"
 description: ""
 language: zh
 part: 2

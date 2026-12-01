@@ -1,7 +1,7 @@
 ---
 slug: zh/accelerator-interconnect/tpu
 title: "TPU"
-author: "Yang Zhou 与 UCCL 社区 · 翻译：Zhiying Xu"
+author: "Yang Zhou 与 UCCL 社区"
 description: ""
 language: zh
 part: 5
