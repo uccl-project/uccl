@@ -14,6 +14,8 @@ in-place AllReduce (`SUM`), and out-of-place AllGather / ReduceScatter.
 
 ![End-to-End PyTorch / vLLM Drop-In Replacement](../docs/assets/pr6_e2e_replacement.png)
 
+![Real vLLM 0.34.0 Serving: GLM-5.3-NVFP4 (743B MoE)](../docs/assets/pr6_glm53_vllm_e2e.png)
+
 | Machine / Hardware | Topology | Workload Scope | Mode | Geomean vs Native NCCL | Wins | Peak Bus BW (AR / AG / RS) |
 | --- | --- | --- | --- | ---: | ---: | --- |
 | **8x RTX PRO 6000** (`sm_120`, PCIe Gen5 x16) | Full P2P (`PIX/NODE/SYS`, 4x PLX switches) | 1 KiB–1 GiB FP32 (63 pts) | Drop-in `.so` (5-round, pinned) | **1.349x** vs frozen tuned / **3.034x** vs default | **61/63** tuned / **63/63** default | **52.38 / 52.32 / 52.25 GB/s** |
@@ -118,6 +120,24 @@ ReduceScatter per layer), with 100% accelerated calls (`2,689/2,689` FP32,
 | ZeRO-3 Training Step | 157.49 | 83.53 | **83.25** | **1.89x** | 71.83 | 43.49 | **43.48** | **1.65x** |
 
 Direct Refactor vs PR #5 E2E parity geomean: **`1.002x` (FP32)** and **`0.999x` (BF16)**.
+
+## Real vLLM 0.34.0 Serving: GLM-5.3-NVFP4 (743B MoE, TP=8, 8x RTX PRO 6000)
+
+Evaluated on unmodified **vLLM 0.34.0** (PyTorch 2.14.0+cu130, FlashInfer 0.7.3 SM120 CUTLASS FP4 MoE + Sparse MLA, Full + Piecewise CUDA Graphs, FP8 KV cache, `max_model_len=16384`, `max_num_batched_tokens=8192`, `--no-enable-prefix-caching`) serving **`Inferact/GLM-5.3-NVFP4`** (743B total / 39B active MoE, 78 layers, `hidden_size=6144`, `54.67 GiB/GPU`) with stock `vllm serve` flags. On 8x RTX PRO 6000 PCIe (SM 12.0), vLLM automatically disables `SymmMem` and `CustomAllReduce` and dispatches exclusively through `PYNCCL`, so setting `VLLM_NCCL_SO_PATH` + `UCCL_LITE_REAL_NCCL` + `UCCL_LITE_DROPIN=1` accelerates every TP AllReduce with zero vLLM code or CLI changes.
+
+| Workload (stock `vllm serve`, `tokens_in -> tokens_out`) | NCCL TTFT (ms) | UCCL TTFT (ms) | TTFT Speedup | NCCL TPOT (ms) | UCCL TPOT (ms) | TPOT Speedup | NCCL Out tok/s | UCCL Out tok/s | Throughput Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bs=1`, `1509 -> 128` | 715.0 | **667.0** | **1.07x** | 23.12 | **18.07** | **1.28x** | 35.1 | **43.2** | **1.23x** |
+| `bs=4`, `1509 -> 128` | 2737.5 | **2401.2** | **1.14x** | 28.17 | **21.62** | **1.30x** | 81.1 | **99.5** | **1.23x** |
+| `bs=16`, `1509 -> 128` | 7917.8 | **6850.2** | **1.16x** | 58.50 | **48.30** | **1.21x** | 133.1 | **157.4** | **1.18x** |
+| `bs=32`, `1509 -> 128` | 11425.8 | **9881.9** | **1.16x** | 121.08 | **104.59** | **1.16x** | 152.2 | **176.2** | **1.16x** |
+| `bs=64`, `1509 -> 128` | 21669.8 | **18213.8** | **1.19x** | 216.86 | **180.69** | **1.20x** | 165.6 | **198.0** | **1.20x** |
+| `bs=4`, `6009 -> 64` (long ctx) | 5615.9 | **4458.0** | **1.26x** | 52.27 | **41.14** | **1.27x** | 28.6 (2715.8 tot) | **36.2 (3432.2 tot)** | **1.26x** |
+| **6-workload geomean** | — | — | **1.16x** | — | — | **1.24x** | — | — | **1.21x** |
+
+- **Repeatability**: A second matched pair with explicit `--disable-custom-all-reduce` reproduced every point within ~1% (`1.23x` TPOT geomean, `1.14x` TTFT geomean, `1.20x` throughput geomean; `bs=1` TPOT `18.07 ms` vs `18.07 ms`, `bs=4` long-context TTFT `4458.3 ms` vs `4458.0 ms`).
+- **Acceleration coverage**: Verified in clean offline `vllm.LLM` execution of the same checkpoint: `[uccl-lite-dropin] stats ranks=8 dtype=bf16 eager=6482 captured=4710 native=9` (**4,710/4,710** CUDA-graph AllReduces across 19 piecewise + 11 full graphs x 157 ops/forward and **99.92%** of all TP calls accelerated; unused `ep:0` remained native with zero peer memory allocated).
+- **Numerical & output verification**: Exact BF16 tensor checks across all 17 GLM-5.3 shapes (`1..8192` tokens x `6144`, in-place and out-of-place, plus 5 multi-layer captured CUDA Graphs) measured `0.000000` max error on decode/graphs and `<= 0.000977` on prefill vs FP32 reference (vs `0.031250` for native NCCL 2.30.7), and an 8-prompt factual greedy probe matched **8/8** top-1 tokens.
 
 ## Correctness Verification
 
