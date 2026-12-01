@@ -1,23 +1,25 @@
 ---
-import { COURSE_PARTS } from "../data/distml";
+import { courseCopy, type CourseLanguage } from "../data/i18n";
 import type { CourseChapter } from "@utils/distml";
 
 interface Props {
   chapters: CourseChapter[];
   currentSlug?: string;
+  language?: CourseLanguage;
 }
 
-const { chapters, currentSlug } = Astro.props;
+const { chapters, currentSlug, language = "en" } = Astro.props;
+const copy = courseCopy(language);
 ---
 
-<nav aria-label="Course contents" class="course-nav">
+<nav aria-label={copy.courseContents} class="course-nav">
   <a
     href="/distml/"
     class="course-overview-link"
-    aria-current={!currentSlug ? "page" : undefined}>Overview</a
+    aria-current={!currentSlug ? "page" : undefined}>{copy.overview}</a
   >
   {
-    COURSE_PARTS.map((part) => (
+    copy.partsData.map((part) => (
       <section class="course-nav-part">
         <h2>{part.title}</h2>
         <ol>

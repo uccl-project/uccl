@@ -1,12 +1,15 @@
 ---
 import type { MarkdownHeading } from "astro";
+import { courseCopy, type CourseLanguage } from "../data/i18n";
 
 interface Props {
   sections: Pick<MarkdownHeading, "slug" | "text">[];
   compact?: boolean;
+  language?: CourseLanguage;
 }
 
-const { sections, compact = false } = Astro.props;
+const { sections, compact = false, language = "en" } = Astro.props;
+const copy = courseCopy(language);
 // Markdown adds a screen-reader heading for footnotes below our References heading.
 const visibleSections = sections.filter(({ slug }) => slug !== "footnote-label");
 const Container = compact ? "details" : "aside";
@@ -14,8 +17,8 @@ const Title = compact ? "summary" : "p";
 ---
 
 <Container class:list={["course-page-contents", { "is-compact": compact }]} data-pagefind-ignore>
-  <Title>On this page</Title>
-  <nav aria-label="On this page">
+  <Title>{copy.onThisPage}</Title>
+  <nav aria-label={copy.onThisPage}>
     <ul>
       {visibleSections.map(({ slug, text }) => <li><a href={`#${slug}`}>{text}</a></li>)}
     </ul>

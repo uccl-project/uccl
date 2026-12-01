@@ -6,7 +6,7 @@ const distml = defineCollection({
   loader: glob({
     base: "..",
     pattern: [
-      "00-overview/00-overview.{md,mdx}",
+      "00-overview/00-overview*.{md,mdx}",
       "0[1-5]-*/[0-9][0-9]-*.{md,mdx}",
     ],
   }),
