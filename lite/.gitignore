@@ -5,3 +5,4 @@ __pycache__/
 !/integration/nccl_lite/prepared/prepared_abi.map
 /integration/**/wheels/
 !/benchmarks/data/*.csv
+!/docs/assets/*.png

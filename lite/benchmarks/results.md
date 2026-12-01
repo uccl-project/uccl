@@ -8,6 +8,12 @@ in-place AllReduce (`SUM`), and out-of-place AllGather / ReduceScatter.
 
 ## Cross-Machine Summary
 
+![8x RTX PRO 6000 Functional Collectives](../docs/assets/pr6_pro6000_functional.png)
+
+![Cross-Platform L4 Verification & All-Machine Summary](../docs/assets/pr6_l4_cross_platform.png)
+
+![End-to-End PyTorch / vLLM Drop-In Replacement](../docs/assets/pr6_e2e_replacement.png)
+
 | Machine / Hardware | Topology | Workload Scope | Mode | Geomean vs Native NCCL | Wins | Peak Bus BW (AR / AG / RS) |
 | --- | --- | --- | --- | ---: | ---: | --- |
 | **8x RTX PRO 6000** (`sm_120`, PCIe Gen5 x16) | Full P2P (`PIX/NODE/SYS`, 4x PLX switches) | 1 KiB–1 GiB FP32 (63 pts) | Drop-in `.so` (5-round, pinned) | **1.349x** vs frozen tuned / **3.034x** vs default | **61/63** tuned / **63/63** default | **52.38 / 52.32 / 52.25 GB/s** |
