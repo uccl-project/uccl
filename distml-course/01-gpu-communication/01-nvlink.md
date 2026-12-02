@@ -28,7 +28,7 @@ Mentally, I usually think of NVLink 5 as dozens of RDMA NICs embedded around the
 | [H100 SXM](https://docs.nvidia.com/dgx/dgxh100-user-guide/introduction-to-dgxh100.html) | 80 GB | DGX H100, NVLink 4 | 900 GB/s | 8 | All-to-all via NVSwitch |
 | [B200 / B300 SXM](https://docs.nvidia.com/enterprise-reference-architectures/hgx-ai-factory/latest/components.html) | 180 / 288 GB | HGX B200 / B300, NVLink 5 | 1.8 TB/s | 8 | All-to-all via NVSwitch |
 | [GB200](https://docs.nvidia.com/datacenter/tesla/mig-user-guide/latest/supported-gpus.html) / [GB300](https://www.nvidia.com/en-us/data-center/gb300-nvl72/) | 186 / 288 GB | GB200 / GB300 NVL72, NVLink 5 | 1.8 TB/s | 72 | Rack-wide NVSwitch fabric |
-| [VR200 (Vera Rubin)](https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/) | 288 GB | Vera Rubin NVL72, NVLink 6 | 3.0 TB/s | 72 | Rack-wide NVLink 6 switches |
+| [VR200 (Vera Rubin)](https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/) | 288 GB | Vera Rubin NVL72, NVLink 6 | 3.0 TB/s | 72 | Rack-wide NVSwitch fabric |
 | [MI300X](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/data-sheets/amd-instinct-mi300x-platform-data-sheet.pdf) | 192 GB | Instinct MI300X, Infinity Fabric | 896 GB/s | 8 | Seven direct peer links |
 | [MI350X](https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/optimization/workload-optimization.html) | 288 GB | Instinct MI350X, Infinity Fabric | 1,075.2 GB/s | 8 | Seven direct peer links |
 | [MI400 series (MI455X)](https://www.amd.com/en/products/accelerators/instinct/mi400/mi455x.html) | 432 GB | AMD Helios | 3.6 TB/s | 72 | Switched UALink over Ethernet |

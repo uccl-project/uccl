@@ -1,13 +1,16 @@
 ---
+import type { CourseLanguage } from "../data/i18n";
+
 interface Props {
   author: string;
   completed?: string;
+  language?: CourseLanguage;
 }
 
-const { author, completed } = Astro.props;
+const { author, completed, language = "en" } = Astro.props;
 const formattedDate = completed
-  ? new Intl.DateTimeFormat("en-US", {
-      month: "short",
+  ? new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
+      month: language === "zh" ? "long" : "short",
       year: "numeric",
       timeZone: "UTC",
     }).format(new Date(`${completed}-01T00:00:00Z`))
@@ -15,5 +18,5 @@ const formattedDate = completed
 ---
 
 <p class="course-byline">
-  By {author}{completed && <> · <time datetime={completed}>{formattedDate}</time></>}
+  {language === "zh" ? "作者：" : "By "}{author}{completed && <> · <time datetime={completed}>{formattedDate}</time></>}
 </p>

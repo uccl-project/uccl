@@ -6,7 +6,7 @@ const distml = defineCollection({
   loader: glob({
     base: "..",
     pattern: [
-      "00-overview/00-overview.{md,mdx}",
+      "00-overview/00-overview*.{md,mdx}",
       "0[1-5]-*/[0-9][0-9]-*.{md,mdx}",
     ],
   }),
@@ -18,6 +18,7 @@ const distml = defineCollection({
       author: z.string().default(COURSE_AUTHOR),
       completed: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
       description: z.string(),
+      language: z.enum(["en", "zh"]).default("en"),
       part: z.number().int().min(1).max(COURSE_PARTS.length),
       order: z.number().int().positive(),
     }),

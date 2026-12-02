@@ -5,11 +5,13 @@ import CourseHead from "@components/CourseHead.astro";
 import CourseByline from "@components/CourseByline.astro";
 import CourseContents from "@components/CourseContents.astro";
 import CoursePageContents from "@components/CoursePageContents.astro";
+import LanguageSwitch from "@components/LanguageSwitch.astro";
 import {
   COURSE_DESCRIPTION,
   COURSE_PARTS,
   COURSE_TITLE,
 } from "../data/distml";
+import { courseCopy, type CourseLanguage } from "../data/i18n";
 import { getCourseChapters, type CourseChapter } from "@utils/distml";
 import "../styles/distml.css";
 
@@ -17,18 +19,49 @@ interface Props {
   chapter?: CourseChapter;
   overview?: Extract<CollectionEntry<"distml">["data"], { type: "overview" }>;
   sections?: Pick<MarkdownHeading, "slug" | "text">[];
+  language?: CourseLanguage;
+  enHref?: string;
+  zhHref?: string;
 }
 
-const { chapter, overview, sections = [] } = Astro.props;
-const chapters = await getCourseChapters();
+const {
+  chapter,
+  overview,
+  sections = [],
+  language = "en",
+  enHref,
+  zhHref,
+} = Astro.props;
+const copy = courseCopy(language);
+const overviewHref = language === "zh" ? "/distml/zh/" : "/distml/";
+const chapters = await getCourseChapters(language);
+const englishChapters = await getCourseChapters("en");
+const chineseChapters = await getCourseChapters("zh");
 const index = chapters.findIndex((entry) => entry.id === chapter?.id);
 const previous = index > 0 ? chapters[index - 1] : undefined;
 const next = chapter ? chapters[index + 1] : undefined;
-const part = COURSE_PARTS.find((entry) => entry.number === chapter?.data.part);
+const part = copy.partsData.find((entry) => entry.number === chapter?.data.part);
+const englishCounterpart = chapter
+  ? englishChapters.find(
+      (entry) =>
+        entry.data.part === chapter.data.part &&
+        entry.data.order === chapter.data.order,
+    )
+  : undefined;
+const chineseCounterpart = chapter
+  ? chineseChapters.find(
+      (entry) =>
+        entry.data.part === chapter.data.part &&
+        entry.data.order === chapter.data.order &&
+        entry.data.language === "zh",
+    )
+  : undefined;
+const englishHref = enHref ?? englishCounterpart?.href ?? "/distml/";
+const chineseHref = zhHref ?? chineseCounterpart?.href ?? "/distml/zh/";
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang={copy.htmlLang}>
   <head>
     <CourseHead
       title={chapter
@@ -39,33 +72,37 @@ const part = COURSE_PARTS.find((entry) => entry.number === chapter?.data.part);
     />
   </head>
   <body class="distml-course">
-    <a class="course-skip-link" href="#course-main">Skip to content</a>
+    <a class="course-skip-link" href="#course-main">{copy.skipToContent}</a>
     <header class="course-header" data-pagefind-ignore>
       <div class="course-brand">
         <a href="https://github.com/uccl-project/uccl" aria-label="UCCL GitHub repository">
           <img src="/distml/logos/uccl_logo_side.png" width="1666" height="1270" alt="UCCL" class="course-brand-logo" />
         </a>
-        <a href="/distml/">DistML Course</a>
+        <a href={language === "zh" ? "/distml/zh/" : "/distml/"}>{copy.courseBrand}</a>
       </div>
-      <nav aria-label="Site navigation">
-        <a href="https://github.com/uccl-project/uccl" title="Star UCCL on GitHub"><span aria-hidden="true">☆</span> Course Repository</a>
-        <a href="/distml/search/">Search</a>
-      </nav>
+      <div class="course-header-actions">
+        <nav aria-label={language === "zh" ? "站点导航" : "Site navigation"}>
+          <a class="course-repository-link" href="https://github.com/uccl-project/uccl" title="Star UCCL on GitHub"><span aria-hidden="true">☆</span> {copy.repository}</a>
+          <a href={language === "zh" ? "/distml/zh/search/" : "/distml/search/"}>{copy.search}</a>
+        </nav>
+        <LanguageSwitch language={language} enHref={englishHref} zhHref={chineseHref} />
+      </div>
     </header>
 
-    <div class:list={["course-shell", { "has-page-contents": sections.length > 0 }]}>
+    <!-- Keep chapter widths consistent even when a translation has no section headings yet. -->
+    <div class:list={["course-shell", { "has-contents-rail": Boolean(chapter) || sections.length > 0 }]}>
       <aside class="course-sidebar" data-pagefind-ignore>
-        <p class="course-sidebar-label">Table of Contents</p>
-        <CourseContents chapters={chapters} currentSlug={chapter?.id} />
+        <p class="course-sidebar-label">{copy.tableOfContents}</p>
+        <CourseContents chapters={chapters} currentSlug={chapter?.id} language={language} />
       </aside>
 
       <div class="course-reading-pane">
         <details class="course-mobile-contents" data-pagefind-ignore>
-          <summary>Course contents</summary>
-          <CourseContents chapters={chapters} currentSlug={chapter?.id} />
+          <summary>{copy.courseContents}</summary>
+          <CourseContents chapters={chapters} currentSlug={chapter?.id} language={language} />
         </details>
 
-        {sections.length > 0 && <CoursePageContents sections={sections} compact />}
+        {sections.length > 0 && <CoursePageContents sections={sections} compact language={language} />}
 
         <main id="course-main" tabindex="-1">
           <article>
@@ -73,11 +110,13 @@ const part = COURSE_PARTS.find((entry) => entry.number === chapter?.data.part);
               chapter && part && (
                 <header class="course-chapter-header">
                   <p class="course-chapter-meta">
-                    <a href={`/distml/#${part.id}`}>Part {part.number} · {part.title}</a>
-                    {" · "}Chapter {chapter.number}
+                    <a href={`${language === "zh" ? "/distml/zh/" : "/distml/"}#${part.id}`}>
+                      {language === "zh" ? `第 ${part.number} 部分` : `${copy.part} ${part.number}`} · {part.title}
+                    </a>
+                    {" · "}{language === "zh" ? `第 ${chapter.number} 章` : `${copy.chapter} ${chapter.number}`}
                   </p>
                   <h1>{chapter.data.title}</h1>
-                  <CourseByline author={chapter.data.author} completed={chapter.data.completed} />
+                  <CourseByline author={chapter.data.author} completed={chapter.data.completed} language={language} />
                   <p class="course-lead">{chapter.data.description}</p>
                 </header>
               )
@@ -91,24 +130,24 @@ const part = COURSE_PARTS.find((entry) => entry.number === chapter?.data.part);
             chapter && (
               <nav
                 class="course-pagination"
-                aria-label="Chapter navigation"
+                aria-label={copy.chapterNavigation}
                 data-pagefind-ignore
               >
                 <a
-                  href={previous?.href ?? "/distml/"}
+                  href={previous?.href ?? overviewHref}
                   rel={previous ? "prev" : undefined}
                 >
-                  <span>← Previous</span>
-                  <strong>{previous?.data.title ?? "Course overview"}</strong>
+                  <span>← {copy.previous}</span>
+                  <strong>{previous?.data.title ?? copy.courseOverview}</strong>
                 </a>
                 {next ? (
                   <a href={next.href} rel="next" class="course-next">
-                    <span>Next →</span>
+                    <span>{copy.next} →</span>
                     <strong>{next.data.title}</strong>
                   </a>
                 ) : (
-                  <a href="/distml/" class="course-next">
-                    <span>Back to contents →</span>
+                  <a href={overviewHref} class="course-next">
+                    <span>{copy.backToContents} →</span>
                     <strong>{COURSE_TITLE}</strong>
                   </a>
                 )}
@@ -117,7 +156,7 @@ const part = COURSE_PARTS.find((entry) => entry.number === chapter?.data.part);
           }
         </main>
       </div>
-      {sections.length > 0 && <CoursePageContents sections={sections} />}
+      {sections.length > 0 && <CoursePageContents sections={sections} language={language} />}
     </div>
     <script>
       // Keep the current chapter visible even near the end of a long directory.
