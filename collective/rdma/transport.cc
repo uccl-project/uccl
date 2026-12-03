@@ -283,6 +283,7 @@ inline void RDMAEndpoint::initialize_resources(int total_num_engines) {
 
   channel_vec_.resize(total_num_engines);
   engine_vec_.resize(total_num_engines);
+  engine_th_vec_.resize(total_num_engines);
   engine_load_vec_.resize(total_num_engines);
   for (int i = 0; i < total_num_engines; i++) {
     engine_load_vec_[i] = std::make_unique<std::atomic<uint32_t>>(0);
@@ -692,8 +693,8 @@ void UcclRDMAEngine::handle_install_ctx_on_engine(Channel::CtrlMsg& ctrl_work) {
 }
 
 RDMAEndpoint::RDMAEndpoint(int num_engines_per_dev)
-    : num_engines_per_dev_(num_engines_per_dev),
-      stats_thread_([this]() { stats_thread_fn(); }) {
+    : num_engines_per_dev_(num_engines_per_dev) {
+  stats_thread_ = std::thread([this]() { stats_thread_fn(); });
 #ifndef DISABLE_CALL_ONCE_STATIC
   static std::once_flag flag_once;
   std::call_once(flag_once, [&]() {
@@ -719,14 +720,6 @@ RDMAEndpoint::RDMAEndpoint(int num_engines_per_dev)
   initialize_resources(total_num_engines);
 
   for (int i = 0; i < total_num_engines; i++) channel_vec_[i] = new Channel();
-
-  if constexpr (kReceiverCCA == RECEIVER_CCA_EQDS) {
-    // Receiver-driven congestion control per device.
-    for (int i = 0; i < get_num_devices(); i++) {
-      auto factory_dev = RDMAFactory::get_factory_dev(i);
-      eqds_[i] = new eqds::EQDS(i, factory_dev->link_bw);
-    }
-  }
 
   ib_relaxed_ordering_enabled_ = ncclIbRelaxedOrderingCapable();
   UCCL_LOG_EP << "IB relaxed ordering enabled: "
@@ -787,29 +780,36 @@ bool RDMAEndpoint::initialize_engine_by_dev(int dev,
     called = true;
     int start_engine_idx = dev * num_engines_per_dev_;
     int end_engine_idx = (dev + 1) * num_engines_per_dev_ - 1;
-    int numa_node = RDMAFactory::get_factory_dev(dev)->numa_node;
+    auto* factory_dev = RDMAFactory::get_factory_dev(dev);
+    int numa_node = factory_dev->numa_node;
 
     for (int engine_id = start_engine_idx; engine_id <= end_engine_idx;
          engine_id++) {
       int engine_cpu_id =
           ENGINE_CPU_START_LIST[dev] + engine_id % num_engines_per_dev_;
-      UcclRDMAEngine* engine_ptr;
-      {
-        std::lock_guard<std::mutex> lock(engine_map_mu_);
-        if (engine_id_to_engine_map_.find(engine_id) !=
-            engine_id_to_engine_map_.end()) {
-          UCCL_LOG_ENGINE << "Engine " << engine_id << " already exists.";
-          exit(EXIT_FAILURE);
-        }
-        engine_id_to_engine_map_[engine_id] = std::make_unique<UcclRDMAEngine>(
-            dev, engine_id, channel_vec_[engine_id], eqds_[dev]);
-
-        engine_ptr = engine_id_to_engine_map_[engine_id].get();
+      auto stop_pacer = [](eqds::EQDS* pacer) {
+        pacer->shutdown();
+        delete pacer;
+      };
+      std::unique_ptr<eqds::EQDS, decltype(stop_pacer)> new_pacer(nullptr,
+                                                                  stop_pacer);
+      std::scoped_lock lock(engine_map_mu_, engine_th_mu_);
+      auto [entry, inserted] = engine_id_to_engine_map_.try_emplace(engine_id);
+      if (!inserted) {
+        UCCL_LOG_ENGINE << "Engine " << engine_id << " already exists.";
+        exit(EXIT_FAILURE);
       }
-      {
-        std::lock_guard<std::mutex> lock(engine_th_mu_);
-        engine_th_vec_.emplace_back(std::make_unique<std::thread>(
-            [engine_ptr, engine_id, engine_cpu_id, numa_node]() {
+      try {
+        if constexpr (kReceiverCCA == RECEIVER_CCA_EQDS) {
+          if (!eqds_[dev]) {
+            new_pacer.reset(new eqds::EQDS(dev, factory_dev->link_bw));
+          }
+        }
+        auto engine = std::make_unique<UcclRDMAEngine>(
+            dev, engine_id, channel_vec_[engine_id],
+            new_pacer ? new_pacer.get() : eqds_[dev]);
+        engine_th_vec_[engine_id] = std::make_unique<std::thread>(
+            [engine_ptr = engine.get(), engine_id, engine_cpu_id, numa_node]() {
               if (ucclParamPIN_TO_NUMA()) {
                 UCCL_LOG_ENGINE << "[Engine#" << engine_id << "] "
                                 << "running on NUMA node " << numa_node;
@@ -823,8 +823,13 @@ bool RDMAEndpoint::initialize_engine_by_dev(int dev,
                 pin_thread_to_cpu(engine_cpu_id);
               }
               engine_ptr->run();
-            }));
+            });
+        entry->second = std::move(engine);
+      } catch (...) {
+        engine_id_to_engine_map_.erase(entry);
+        throw;
       }
+      if (new_pacer) eqds_[dev] = new_pacer.release();
     }
     if (enable_p2p_listen) {
       p2p_listen_ports_[dev] = create_listen_socket(&p2p_listen_fds_[dev]);
@@ -879,6 +884,16 @@ void UcclRDMAEngine::release() {
 }
 
 RDMAEndpoint::~RDMAEndpoint() {
+  {
+    std::lock_guard<std::mutex> lock(stats_mu_);
+    shutdown_ = true;
+    stats_cv_.notify_all();
+  }
+
+  if (stats_thread_.joinable()) {
+    stats_thread_.join();
+  }
+
   for (auto& [engine_id, engine] : engine_id_to_engine_map_) {
     engine->shutdown();
   }
@@ -893,16 +908,6 @@ RDMAEndpoint::~RDMAEndpoint() {
   }
 
   cleanup_resources();
-
-  {
-    std::lock_guard<std::mutex> lock(stats_mu_);
-    shutdown_ = true;
-    stats_cv_.notify_all();
-  }
-
-  if (stats_thread_.joinable()) {
-    stats_thread_.join();
-  }
 }
 
 PollCtx* RDMAEndpoint::install_flow_on_engine(uint32_t engine_idx,
@@ -1808,21 +1813,17 @@ void RDMAEndpoint::stats_thread_fn() {
       if (shutdown) break;
     }
 
-    if (engine_id_to_engine_map_.empty()) {
-      // No engines created yet, skip stats.
-      continue;
-    }
-    std::string s;
+#ifdef STATS
+    std::lock_guard<std::mutex> lock(engine_map_mu_);
     uint32_t eidx = 0;
     for (auto& [engine_id, engine] : engine_id_to_engine_map_) {
-#ifdef STATS
-      s = engine->status_to_string();
+      auto s = engine->status_to_string();
       if (!s.empty()) {
         std::cout << "[Engine#" << std::to_string(eidx++) << "]\n";
         std::cout << s;
       }
-#endif
     }
+#endif
   }
 }
 
