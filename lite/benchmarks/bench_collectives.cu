@@ -8,7 +8,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -131,13 +130,10 @@ struct Options {
   std::string mode = "nccl";
   std::string op = "all";
   std::string dtype = "fp32";
-  std::string writeManifest;
   size_t minBytes = 1024;
   size_t maxBytes = 256UL << 20;
   int warmup = 10;
   int iters = 20;
-  int manifestRanks = 4;
-  unsigned manifestFlags = 31;
   bool verify = true;
   bool csv = false;
   bool report = false;
@@ -190,12 +186,6 @@ Options parseArgs(int argc, char** argv) {
       opt.warmup = std::stoi(next("--warmup"));
     else if (a == "--iters")
       opt.iters = std::stoi(next("--iters"));
-    else if (a == "--ranks")
-      opt.manifestRanks = std::stoi(next("--ranks"));
-    else if (a == "--flags")
-      opt.manifestFlags = static_cast<unsigned>(std::stoul(next("--flags")));
-    else if (a == "--write-manifest")
-      opt.writeManifest = next("--write-manifest");
     else if (a == "--verify")
       opt.verify = true;
     else if (a == "--no-verify")
@@ -221,13 +211,7 @@ Options parseArgs(int argc, char** argv) {
              "(default: verify)\n"
           << "  --csv                   Print CSV rows\n"
           << "  --report                Print ucclLiteNcclReport JSON when "
-             "interposed\n"
-          << "  --write-manifest PATH   Write UCCL_LITE_AUTO_MANIFEST file and "
-             "exit\n"
-          << "  --ranks N               Rank count for --write-manifest "
-             "(default: 4)\n"
-          << "  --flags N               Flags for --write-manifest (default: "
-             "31)\n";
+             "interposed\n";
       std::exit(0);
     } else {
       throw std::invalid_argument("unknown argument: " + a);
@@ -241,37 +225,6 @@ Options parseArgs(int argc, char** argv) {
       opt.maxBytes > (1UL << 30))
     throw std::invalid_argument("invalid byte range (1..1073741824)");
   return opt;
-}
-
-void writeAutoManifest(Options const& opt) {
-  auto ops = parseOps(opt.op);
-  size_t elemBytes = opt.dtype == "fp32" ? 4 : 2;
-  struct Entry {
-    NetworkOperation op;
-    size_t count;
-    char const* layout;
-  };
-  std::vector<Entry> entries;
-  for (auto op : ops) {
-    size_t scale =
-        elemBytes * (op == NetworkOperation::AllReduce ? 1 : opt.manifestRanks);
-    for (size_t bytes = opt.minBytes; bytes <= opt.maxBytes; bytes *= 2) {
-      if (bytes % scale != 0) continue;
-      entries.push_back({op, bytes / scale,
-                         op == NetworkOperation::AllReduce ? "in" : "out"});
-      if (bytes > opt.maxBytes / 2) break;
-    }
-  }
-  std::ofstream out(opt.writeManifest);
-  if (!out)
-    throw std::runtime_error("cannot open manifest: " + opt.writeManifest);
-  out << "uccl-lite-auto-prepare-v1\n"
-      << "dtype " << (opt.dtype == "fp32" ? "float32" : "bfloat16") << "\n"
-      << "capacity " << opt.maxBytes << "\n"
-      << "flags " << opt.manifestFlags << "\n"
-      << "requests " << entries.size() << "\n";
-  for (auto const& e : entries)
-    out << opName(e.op) << ' ' << e.count << ' ' << e.layout << " 256\n";
 }
 
 template <typename T, typename Bits>
@@ -472,10 +425,6 @@ void runSuite(Options const& opt, int rank, int ranks, int device,
 int main(int argc, char** argv) {
   try {
     Options opt = parseArgs(argc, argv);
-    if (!opt.writeManifest.empty()) {
-      writeAutoManifest(opt);
-      return 0;
-    }
     MPI_Init(&argc, &argv);
     int rank = 0, ranks = 1, localRank = 0, localRanks = 1;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);

@@ -9,7 +9,7 @@ help:
 	  '  make nccl-prepared-api   Build libuccl_lite_nccl_prepared.so' \
 	  '  make nccl-prepared-abi   Build drop-in libuccl_lite_nccl_prepared_abi.so' \
 	  '  make bench               Build unified MPI benchmark (build/uccl_lite_bench)' \
-	  '  make cpu-checks          Build and run all 18 CPU unit checks' \
+	  '  make cpu-checks          Build and run all 17 CPU unit checks' \
 	  '  make gpu-checks          Build all GPU/MPI correctness checks' \
 	  '  make clean               Remove build directory' \
 	  'See docs/build.md for dependency variables (CUDA_HOME, CUDA_ARCH, MSCCLPP_HOME, NCCL_HOME).'

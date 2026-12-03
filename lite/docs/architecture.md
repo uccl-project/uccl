@@ -53,4 +53,5 @@ executors, exact-workload qualification, and NCCL integration into distinct laye
 - `libuccl_lite_nccl_prepared_abi.so` (`prepared_abi.h`) interposes standard
   `nccl*` symbols via `LD_PRELOAD`, coordinates single-node calls through a
   lock-free POSIX shared-memory agreement barrier (`local_agreement.hpp`), and
-  supports zero-code-change opt-in preparation via `UCCL_LITE_AUTO_INIT=1`.
+  supports dynamic serving via `UCCL_LITE_DROPIN=1`. Exact-workload qualification
+  is requested explicitly through `ucclLiteNcclPrepare()` or the session C API.

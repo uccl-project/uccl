@@ -24,14 +24,14 @@ If your MSCCL++ build requires host-memory registration support, apply
 - `make nccl-prepared-api`: builds `build/integration/libuccl_lite_nccl_prepared.so`.
 - `make nccl-prepared-abi`: builds `build/integration/libuccl_lite_nccl_prepared_abi.so`.
 - `make bench`: builds `build/uccl_lite_bench`.
-- `make cpu-checks`: builds and executes all 18 CPU unit checks (no GPUs required).
+- `make cpu-checks`: builds and executes all 17 CPU unit checks (no GPUs required).
 - `make gpu-checks`: builds all MPI/CUDA correctness executables under `build/`.
 - `make clean`: removes `build/`.
 
 ## Running Checks
 
 ```sh
-# 18 CPU checks (planner, topology, local agreement, auto-manifest)
+# 17 CPU checks (planner, topology, local agreement)
 make -j12 cpu-checks
 
 # Example GPU correctness checks (4 local GPUs)

@@ -7,9 +7,7 @@
 
 - `LD_PRELOAD=/abs/path/to/libuccl_lite_nccl_prepared_abi.so`: intercepts standard `nccl*` calls.
 - `UCCL_LITE_REAL_NCCL=/abs/path/to/libnccl.so.2`: real native NCCL shared library used as the baseline and fallback.
-- `UCCL_LITE_AUTO_INIT=1`: enables opt-in automatic workload preparation during `ncclCommInitRank*`.
-- `UCCL_LITE_AUTO_MANIFEST=/path/to/manifest`: exact list of collective shapes to qualify at communicator initialization.
-- `UCCL_LITE_DROPIN=1`: enables opt-in dynamic drop-in mode for serving engines (such as vLLM) with dynamic token batch sizes, mixed init/metadata dtypes (no manifest required). Prepared FP32 requests can retain peer acceleration in external CUDA Graphs.
+- `UCCL_LITE_DROPIN=1`: enables opt-in dynamic drop-in mode for serving engines (such as vLLM) with dynamic token batch sizes and mixed init/metadata dtypes. Peer resources are prepared lazily. Prepared FP32 requests can retain peer acceleration in external CUDA Graphs.
   - `UCCL_LITE_DROPIN_CAPACITY` (default `134217728`, 128 MiB): per-rank peer staging capacity in bytes (capped at 1 GiB).
   - `UCCL_LITE_DROPIN_MIN_BYTES` / `UCCL_LITE_DROPIN_MAX_BYTES` (default `4096` / capacity): accelerated message size window.
   - `UCCL_LITE_DROPIN_CAPTURE` (default `1`): enable ordered external capture for already-prepared FP32 peer calls up to 8 MiB complete size. BF16 capture, capture before peer warmup, and setting this flag to `0` retain a permanent native handoff. Unsupported shapes/operators in an otherwise supported FP32 capture use native NCCL within the same ordering chain.
@@ -19,36 +17,30 @@
 Always pass `LD_PRELOAD` to the rank processes (for example `mpirun -np N env LD_PRELOAD=... ./app`)
 rather than to the `mpirun` launcher itself.
 
-## Auto-Init Manifest Format
+## Explicit Preparation
 
-```text
-uccl-lite-auto-prepare-v1
-dtype float32
-capacity 268435456
-flags 31
-requests 3
-allreduce 256 in 256
-allgather 64 out 256
-reducescatter 64 out 256
-```
+Applications that need exact-workload qualification call `ucclLiteNcclPrepare()`
+after native communicator initialization. Distribute a shared ID obtained from
+`ucclLiteGetUniqueId()`, initialize `ucclLiteOptions`, and supply the ordered
+`ucclLiteRequest` list with each rank's exact layouts. Preparation is collective,
+requires idle execution outside groups/capture, and keeps the native communicator
+available as the baseline and fallback. See
+[`prepared_abi.h`](../integration/nccl_lite/prepared/prepared_abi.h) and the
+[explicit ABI check](../tests/nccl_mscclpp/prepared_abi.cu) for the contract and
+an executable example.
 
-- `dtype`: `float32`, `bfloat16`, or `float16`.
-- `capacity`: maximum complete message size in bytes (up to `1073741824`, 1 GiB).
-- `flags`: bitmask of `ucclLiteOptionFlags` (`prepared_api.h`; `31` enables peer, host, packet, network, and resource probing).
-- Each request line specifies `<op> <count> <in|out> <alignment>` (or explicit per-rank layouts with `ranks <N> ...`).
-  For `allreduce`, `count` is total elements; for `allgather` / `reducescatter`, `count` is per-rank elements.
-- You can generate a matching manifest automatically with:
-  ```sh
-  ./build/uccl_lite_bench --write-manifest /tmp/bench.manifest --ranks 4 --dtype fp32 --min-bytes 1024 --max-bytes 268435456
-  ```
+The session API (`ucclLiteAttach` / `ucclLitePrepare` / `ucclLiteEnqueue`) is also
+available. Automatic manifest-based preparation at communicator initialization
+has been removed. Loading the interposer alone leaves calls on native NCCL;
+use explicit preparation or enable dynamic drop-in mode.
 
 ## Fallback & Safety Guarantees
 
-- **Exact qualification**: Every manifest request is verified for numerical/bitwise
+- **Exact qualification**: Every explicitly prepared request is verified for numerical/bitwise
   correctness and timed against native NCCL using paired ABBA blocks. Requests where
   native NCCL is faster (for example large messages on single-socket PHB L4 or
   non-P2P dual-socket L4) remain on native NCCL with zero accelerated resource overhead.
-- **Manifest-mode native handoff**: Unsupported operations, mismatched layouts/dtypes, non-blocking
+- **Explicit-mode native handoff**: Unsupported operations, mismatched layouts/dtypes, non-blocking
   communicator init, NCCL groups, P2P sends/recvs, or external CUDA stream capture
   delegate cleanly to native NCCL.
 - **Diagnostics**: Call `ucclLiteNcclReport()` (or pass `--report` to `uccl_lite_bench`)
@@ -56,12 +48,11 @@ reducescatter 64 out 256
 
 ## PyTorch / vLLM Integration Notes
 
-- **Communicator warmup signatures**: Frameworks that run a dummy init collective
-  (for example, vLLM `PyNcclCommunicator.__init__` calls out-of-place FP32
-  `ncclAllReduce` with `count=1`) must include that signature in
-  `UCCL_LITE_AUTO_MANIFEST` (e.g. `allreduce 1 out 256`) so the warmup call
-  does not trigger terminal native handoff. Note that a single communicator binds
-  one dtype; passing an FP32 warmup on a BF16 communicator hands off to native NCCL.
+- **Communicator warmup signatures**: If using explicit preparation, include
+  framework initialization collectives in the request list when preparing
+  before warmup. Undeclared requests hand the communicator to native NCCL.
+  Dynamic drop-in forwards small or unsupported warmup calls without allocating
+  peer resources and initializes its peer executor on the first eligible call.
 - **Pre-warming lazy CUDA modules / allocator**: Large collectives (`>= 8 MiB`)
   use the MSCCL++ Copy-Engine proxy thread (`peer_ring_ce`). In PyTorch, warm up
   model kernels and caching allocator before launching asynchronous `>= 8 MiB`
@@ -135,3 +126,9 @@ The extended graph suite is built with `make nccl-dropin-graph-check`. Run
 `ag-rs`. It covers native/peer mixtures, two-stream captures, overlapping graph
 lifetimes, cloned graphs, ordered native groups, resource retention after
 communicator destruction, and process-exit cleanup.
+
+The native-initialization checks are built with `make nccl-init-check`. Run
+`mpirun -np 4 ./build/uccl_lite_nccl_init_check MODE` with `native`,
+`removed-option`, `group`, `nonblocking`, or `env-nonblocking`. They verify that
+plain native initialization and nonblocking communicators create no UCCL state,
+and obsolete automatic-preparation settings do not trigger preparation.

@@ -10,9 +10,8 @@ extern "C" {
 // Subsequent ordinary nccl* collectives may use qualified UCCL executors.
 // Unsupported collective requests, groups, capture and P2P transfer ownership
 // permanently to native NCCL. Do not mix this API with ucclLiteAttach on the
-// same comm. Opt-in UCCL_LITE_AUTO_INIT performs preparation at native
-// communicator initialization from UCCL_LITE_AUTO_MANIFEST; see
-// docs/prepared-nccl-abi.md for the collective deployment contract.
+// same comm. Call this entry point explicitly after native initialization;
+// see docs/prepared-nccl-abi.md for the collective deployment contract.
 ncclResult_t ucclLiteNcclPrepare(ncclComm_t comm, ucclLiteUniqueId const* id,
                                  ucclLiteOptions const* options,
                                  ucclLiteRequest const* requests, size_t count);

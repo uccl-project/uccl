@@ -1,5 +1,13 @@
 # Verified Cross-Machine Benchmark Results
 
+These are historical measurements of the recorded configurations. The
+manifest-based initialization commands below are retained as provenance; their
+tooling is available in the pre-removal revision `a7dfc788`, but no longer in
+the current tree. Performance reproduction requires the original measurement
+revision and dependencies. Current dynamic drop-in usage is documented in
+[README.md](../README.md) and has a different admission policy. These figures do
+not validate the removal or subsequent runtime changes.
+
 All numbers below were measured against native NCCL 2.28.9 with full output and
 guard-canary verification enabled. Unless noted otherwise, results use the
 unified MPI benchmark (`benchmarks/bench_collectives.cu`) with 10 warmups, 20
@@ -139,14 +147,14 @@ Evaluated on unmodified **vLLM 0.34.0** (PyTorch 2.14.0+cu130, FlashInfer 0.7.3 
 - **Acceleration coverage**: Verified in clean offline `vllm.LLM` execution of the same checkpoint: `[uccl-lite-dropin] stats ranks=8 dtype=bf16 eager=6482 captured=4710 native=9` (**4,710/4,710** CUDA-graph AllReduces across 19 piecewise + 11 full graphs x 157 ops/forward and **99.92%** of all TP calls accelerated; unused `ep:0` remained native with zero peer memory allocated).
 - **Numerical & output verification**: Exact BF16 tensor checks across all 17 GLM-5.3 shapes (`1..8192` tokens x `6144`, in-place and out-of-place, plus 5 multi-layer captured CUDA Graphs) measured `0.000000` max error on decode/graphs and `<= 0.000977` on prefill vs FP32 reference (vs `0.031250` for native NCCL 2.30.7), and an 8-prompt factual greedy probe matched **8/8** top-1 tokens.
 
-## Correctness Verification
+## Historical Correctness Verification
 
 Across all three hosts (`l48`, `l41`, `wxz-pro6000`), the refactored tree passed:
 
 - All **18/18 CPU checks** (`make cpu-checks`: 14 planner suites, `network_selection`, `topology`, `local_agreement`, `auto_manifest`).
 - Multi-GPU CUDA/MPI suites: `peer_graph_check` (4x L4 & 8x PRO 6000, FP32 & BF16, direct/routed/ring/path), `peer_tree_check` (FP32 path & BF16 star), `prepared_scalar_check`, `prepared_graph_check`, `prepared_runtime_shared_check`, `prepared_abi_bf16_check`, and `stream_lifetime_check`.
 
-## Reproduction Commands
+## Historical Manifest-Mode Commands (pre-removal)
 
 ```sh
 cd lite

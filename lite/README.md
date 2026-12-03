@@ -2,10 +2,10 @@
 
 UCCL Lite is a topology-driven GPU collective runtime and drop-in NCCL ABI
 interposer for PCIe-attached GPU servers (and multi-node RDMA/TCP fabrics).
-It inspects live PCIe/NUMA topology, selects peer-direct, host-staged, or
-network collective executors per exact workload shape, verifies correctness and
-beats native NCCL via paired ABBA timing before admitting acceleration, and
-falls back cleanly to native NCCL otherwise.
+The explicit prepared runtime inspects live PCIe/NUMA topology, verifies exact
+workload shapes, and admits executors only after paired comparison with native
+NCCL. Dynamic serving uses `UCCL_LITE_DROPIN=1` to initialize peer resources
+lazily and route supported requests without per-shape qualification.
 
 ## Key Components
 
@@ -19,12 +19,14 @@ falls back cleanly to native NCCL otherwise.
   - Passive PCIe/NUMA/NIC topology discovery and topology-aware ring/hypercube rank ordering (`peer_plan.cc`).
   - Evidence-based admission: every accelerated workload must pass output/guard verification and beat native NCCL by a clear non-overlapping margin.
 - **Drop-in NCCL ABI interposer** (`integration/nccl_lite/prepared/`):
-  - `libuccl_lite_nccl_prepared_abi.so` interposes standard `nccl*` calls via `LD_PRELOAD` with opt-in `UCCL_LITE_AUTO_INIT=1` and fast shared-memory local agreement (`local_agreement.hpp`).
+  - `libuccl_lite_nccl_prepared_abi.so` interposes standard `nccl*` calls via `LD_PRELOAD` with opt-in `UCCL_LITE_DROPIN=1` and fast shared-memory local agreement (`local_agreement.hpp`).
   - `libuccl_lite_nccl_prepared.so` provides an explicit C API (`prepared_api.h`) alongside native NCCL communicators.
 
-## Verified Cross-Machine Summary
+## Historical Cross-Machine Summary
 
-All results verified with full element-wise output and guard checks across
+These measurements describe their recorded source configurations; they do not
+validate later runtime changes or the removal of automatic preparation.
+All results were verified with full element-wise output and guard checks across
 AllReduce (in-place), AllGather, and ReduceScatter (see [benchmarks/results.md](benchmarks/results.md)
 for full tables, protocols, and reproduction commands):
 
@@ -54,12 +56,11 @@ mpirun -np 4 ./build/uccl_lite_bench --mode nccl --dtype fp32 --min-bytes 1024 -
 # Direct PeerStagedCollectives
 mpirun -np 4 ./build/uccl_lite_bench --mode core --dtype fp32 --min-bytes 1024 --max-bytes 268435456
 
-# Drop-in LD_PRELOAD interposition (generate matching auto-init manifest first)
-./build/uccl_lite_bench --write-manifest /tmp/bench.manifest --ranks 4 --dtype fp32 --min-bytes 1024 --max-bytes 268435456
+# Dynamic drop-in LD_PRELOAD interposition
 mpirun -np 4 env \
   LD_PRELOAD=$PWD/build/integration/libuccl_lite_nccl_prepared_abi.so \
   UCCL_LITE_REAL_NCCL=/path/to/libnccl.so.2 \
-  UCCL_LITE_AUTO_INIT=1 UCCL_LITE_AUTO_MANIFEST=/tmp/bench.manifest \
+  UCCL_LITE_DROPIN=1 UCCL_LITE_DROPIN_CAPACITY=268435456 \
   ./build/uccl_lite_bench --mode nccl --dtype fp32 --min-bytes 1024 --max-bytes 268435456 --report
 ```
 
@@ -67,5 +68,5 @@ mpirun -np 4 env \
 
 - [docs/build.md](docs/build.md) — build variables, targets, and test suites.
 - [docs/architecture.md](docs/architecture.md) — directory layout and execution stack.
-- [docs/prepared-nccl-abi.md](docs/prepared-nccl-abi.md) — drop-in NCCL ABI, auto-init manifest format, and fallback semantics.
+- [docs/prepared-nccl-abi.md](docs/prepared-nccl-abi.md) — dynamic drop-in, explicit preparation, and fallback semantics.
 - [benchmarks/results.md](benchmarks/results.md) — verified cross-machine benchmark results and reproduction steps.

@@ -1,10 +1,8 @@
-#include "auto_init.hpp"
 #include "capture_order.hpp"
 #include "native_fallback.hpp"
 #include "network_preflight.hpp"
 #include "prepared_abi.h"
 #include "qualification.cuh"
-#include "uccl_lite/bootstrap/control.hpp"
 #include "uccl_lite/bootstrap/local_agreement.hpp"
 #include "uccl_lite/collectives/peer_staged.hpp"
 #include "uccl_lite/local_plan.hpp"
@@ -154,8 +152,6 @@ struct Entry {
 struct State;
 std::mutex registryMutex;
 std::map<ncclComm_t, std::shared_ptr<State>> registry;
-std::map<ncclComm_t, std::string> automaticNotes;
-thread_local std::vector<integration::AutoInitRecord> pendingInitializations;
 std::atomic<bool> abortedPreparedProcess{false};
 std::shared_ptr<State> lookup(ncclComm_t comm) {
   std::lock_guard<std::mutex> lock(registryMutex);
@@ -748,7 +744,7 @@ void State::qualify() {
 
 // Opt-in dynamic drop-in mode (UCCL_LITE_DROPIN=1) for serving engines such as
 // vLLM whose workloads have dynamic token batch sizes, mixed init/metadata
-// dtypes, and CUDA Graph capture. Keeps strict UCCL_LITE_AUTO_INIT=1 unchanged.
+// dtypes, and CUDA Graph capture. Explicit preparation remains a separate API.
 bool dropinEnabled() {
   auto v = std::getenv("UCCL_LITE_DROPIN");
   return v && !std::strcmp(v, "1");
@@ -1310,11 +1306,7 @@ ncclResult_t point(ncclComm_t comm, cudaStream_t stream, F fallback) {
 }
 void forget(ncclComm_t comm, bool aborting) {
   auto state = lookup(comm);
-  if (!state) {
-    std::lock_guard<std::mutex> lock(registryMutex);
-    automaticNotes.erase(comm);
-    return;
-  }
+  if (!state) return;
   if (aborting) {
     state->aborted = true;
     bool active = state->preparing || !state->executors.empty();
@@ -1325,82 +1317,27 @@ void forget(ncclComm_t comm, bool aborting) {
   }
   std::lock_guard<std::mutex> lock(registryMutex);
   registry.erase(comm);
-  automaticNotes.erase(comm);
 }
-void automaticPrepare(std::vector<integration::AutoInitRecord> const& records) {
-  if (records.empty()) return;
-  integration::AutoInitApi functions{
-      api().get<decltype(&ncclCommCount)>("ncclCommCount"),
-      api().get<decltype(&ncclCommUserRank)>("ncclCommUserRank"),
-      api().get<decltype(&ncclCommCuDevice)>("ncclCommCuDevice"),
-      api().get<decltype(&ncclAllGather)>("ncclAllGather"),
-      api().get<decltype(&ncclGroupStart)>("ncclGroupStart"),
-      api().get<decltype(&ncclGroupEnd)>("ncclGroupEnd"),
-      &ucclLiteGetUniqueId,
-      &ucclLiteNcclPrepare,
-      [] {
-        std::lock_guard<std::mutex> lock(registryMutex);
-        if (abortedPreparedProcess) return false;
-        for (auto const& s : registry)
-          if (s.second->preparing || !s.second->executors.empty()) return false;
-        return true;
-      },
-      [](std::vector<integration::AutoInitCompletion> const& participants) {
-        std::vector<std::future<void>> pending;
-        for (auto participant : participants)
-          pending.push_back(std::async(std::launch::async, [participant] {
-            bootstrap::HostControl completion(
-                participant.root.c_str(), &participant.id,
-                sizeof(participant.id), participant.rank, participant.ranks,
-                120000);
-            int ready = 1;
-            std::vector<int> peers(participant.ranks);
-            completion.allGather(&ready, peers.data(), sizeof(ready));
-            for (auto peer : peers)
-              if (peer != 1)
-                throw std::runtime_error("invalid initialization completion");
-          }));
-        for (auto& result : pending) result.get();
-      },
-      {},
-      {}};
-  auto version = api().get<decltype(&ncclGetVersion)>("ncclGetVersion");
-  Dl_info native{};
-  if (!dladdr(reinterpret_cast<void*>(version), &native) || !native.dli_fname)
-    throw std::runtime_error(
-        "native library identity unavailable for automatic init");
-  functions.library = native.dli_fname;
-  functions.implementation =
-      artifactIdentity(reinterpret_cast<uintptr_t>(&automaticPrepare));
-  auto results = integration::prepareNativeInitializations(records, functions);
-  ncclResult_t status = ncclSuccess;
-  std::string reason;
-  for (auto const& r : results) {
-    std::lock_guard<std::mutex> lock(registryMutex);
-    automaticNotes[r.comm] = r.reason;
-    if (r.status != ncclSuccess) {
-      status = r.status;
-      reason = r.reason;
-    }
-  }
-  if (status != ncclSuccess) throw NativeError(status, reason.c_str());
+bool blockingInitialization(ncclConfig_t const* config) {
+  int blocking = NCCL_CONFIG_UNDEF_INT;
+  if (config &&
+      config->size >= offsetof(ncclConfig_t, blocking) + sizeof(blocking))
+    std::memcpy(&blocking,
+                reinterpret_cast<char const*>(config) +
+                    offsetof(ncclConfig_t, blocking),
+                sizeof(blocking));
+  if (auto env = std::getenv("NCCL_COMM_BLOCKING"))
+    if (!std::strcmp(env, "0") || !std::strcmp(env, "1"))
+      blocking = env[0] - '0';
+  return blocking != 0;
 }
 void initialized(ncclComm_t comm, ncclConfig_t const* config, bool grouped) {
-  if (dropinEnabled()) {
-    // Async communicators remain native; no blocking bootstrap is permitted.
-    if (!integration::autoInitRecord(comm, config, grouped).blocking) return;
-    if (grouped)
-      pendingDropinInitializations.push_back(comm);
-    else
-      registerDropin(comm, false);
-    return;
-  }
-  if (!integration::automaticInitEnabled() || !comm) return;
-  auto record = integration::autoInitRecord(comm, config, grouped);
+  // Async communicators remain native; no blocking bootstrap is permitted.
+  if (!comm || !dropinEnabled() || !blockingInitialization(config)) return;
   if (grouped)
-    pendingInitializations.push_back(std::move(record));
+    pendingDropinInitializations.push_back(comm);
   else
-    automaticPrepare({record});
+    registerDropin(comm, false);
 }
 }  // namespace
 
@@ -1618,13 +1555,7 @@ ncclResult_t ucclLiteNcclReport(ncclComm_t comm, char* buffer, size_t* bytes) {
   return boundary([&] {
     auto s = lookup(comm);
     auto d = lookupDropin(comm);
-    std::string note;
-    {
-      std::lock_guard<std::mutex> lock(registryMutex);
-      auto n = automaticNotes.find(comm);
-      if (n != automaticNotes.end()) note = n->second;
-    }
-    if ((!s && !d && note.empty()) || !bytes)
+    if ((!s && !d) || !bytes)
       throw std::invalid_argument("invalid ABI report arguments");
     std::ostringstream out;
     if (d) {
@@ -1635,11 +1566,6 @@ ncclResult_t ucclLiteNcclReport(ncclComm_t comm, char* buffer, size_t* bytes) {
           << ",\"accelerated_calls\":" << d->eagerCalls
           << ",\"captured_calls\":" << d->capturedCalls
           << ",\"native_calls\":" << d->nativeCalls << ",\"plans\":[]}";
-    } else if (!s) {
-      out << "{\"automatic_init\":true,\"native_owned\":true,\"accelerated_"
-             "resources\":false,\"init_status\":";
-      jsonString(out, note);
-      out << ",\"plans\":[]}";
     } else {
       out << std::setprecision(17)
           << "{\"native_owned\":" << (s->nativeAgreed ? "true" : "false")
@@ -1650,10 +1576,7 @@ ncclResult_t ucclLiteNcclReport(ncclComm_t comm, char* buffer, size_t* bytes) {
           << ",\"accelerated_calls\":" << s->acceleratedCalls
           << ",\"native_calls\":" << s->nativeCalls
           << ",\"prepared_native_calls\":" << s->preparedNativeCalls
-          << ",\"guard_calls\":" << s->guardCalls
-          << ",\"automatic_init\":" << (!note.empty() ? "true" : "false")
-          << ",\"init_status\":";
-      jsonString(out, note);
+          << ",\"guard_calls\":" << s->guardCalls;
       out << ",\"baseline_identity\":";
       jsonString(out, s->baseline.identity);
       out << ",\"abi_identity\":";
@@ -1858,11 +1781,6 @@ ncclResult_t ncclGroupEnd() {
       else
         pendingDropinInitializations.clear();
     }
-    if (user && !groupDepth && !pendingInitializations.empty()) {
-      auto pending = std::move(pendingInitializations);
-      pendingInitializations.clear();
-      if (result == ncclSuccess) automaticPrepare(pending);
-    }
     return result;
   });
 }
@@ -1875,7 +1793,6 @@ ncclResult_t ncclGroupSimulateEnd(ncclSimInfo_t* info) {
     auto result = fn(info);
     if (user && groupDepth) --groupDepth;
     if (user && !groupDepth) {
-      pendingInitializations.clear();
       pendingDropinInitializations.clear();
       pendingDropinCompletions.clear();
     }

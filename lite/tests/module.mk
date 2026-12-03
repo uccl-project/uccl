@@ -17,14 +17,13 @@ CPU_CHECK_BINS := \
 	$(BUILD)/uccl_lite_peer_gather_plan_check \
 	$(BUILD)/uccl_lite_network_selection_check \
 	$(BUILD)/uccl_lite_topology_check \
-	$(BUILD)/uccl_lite_local_agreement_check \
-	$(BUILD)/uccl_lite_auto_manifest_check
+	$(BUILD)/uccl_lite_local_agreement_check
 
 .PHONY: cpu-checks gpu-checks peer-graph-check peer-tree-check \
   prepared-local-check prepared-scalar-check prepared-graph-check \
   prepared-runtime-check prepared-network-check native-fallback-check \
   stream-lifetime-check nccl-prepared-api-check nccl-prepared-abi-check \
-  nccl-auto-init-check local-agreement-check
+  local-agreement-check
 
 cpu-checks: $(CPU_CHECK_BINS)
 	@for bin in $(CPU_CHECK_BINS); do echo "[RUN] $$bin"; $$bin || exit 1; done
@@ -33,7 +32,7 @@ gpu-checks: calibration-check direct-exchange-check peer-graph-check \
   peer-tree-check prepared-local-check prepared-scalar-check \
   prepared-graph-check prepared-runtime-check prepared-network-check \
   native-fallback-check stream-lifetime-check nccl-prepared-api-check \
-  nccl-prepared-abi-check nccl-auto-init-check \
+  nccl-prepared-abi-check \
   $(BUILD)/uccl_lite_network_profile_fixture \
   $(BUILD)/uccl_lite_network_prepare_rejection
 
@@ -44,9 +43,6 @@ local-agreement-check: $(BUILD)/uccl_lite_local_agreement_check
 	$(BUILD)/uccl_lite_local_agreement_check
 $(BUILD)/uccl_lite_local_agreement_check: tests/nccl_mscclpp/local_agreement.cc include/uccl_lite/bootstrap/local_agreement.hpp | $(BUILD)
 	$(CXX) -O2 -std=c++17 -pthread -Iinclude $< -o $@
-
-$(BUILD)/uccl_lite_auto_manifest_check: tests/nccl_mscclpp/auto_manifest.cc $(BUILD)/integration/auto_manifest.o
-	$(CXX) -O2 -std=c++17 -Iintegration/nccl_lite/prepared -I$(CUDA_HOME)/include -I$(NCCL_HOME)/include $^ -o $@
 
 peer-graph-check: $(BUILD)/uccl_lite_peer_graph_check
 $(BUILD)/uccl_lite_peer_graph_check: tests/collectives/peer_graph_check.cu $(BUILD)/collectives/peer_staged.o
@@ -105,11 +101,6 @@ $(BUILD)/uccl_lite_prepared_abi_check: tests/nccl_mscclpp/prepared_abi.cu $(BUIL
 $(BUILD)/uccl_lite_prepared_abi_bf16_check: tests/nccl_mscclpp/prepared_abi_bf16.cu $(BUILD)/integration/libuccl_lite_nccl_prepared_abi.so
 	$(NVCC) $(NVCC_FLAGS) -std=c++17 -Iintegration/nccl_lite/prepared -I$(NCCL_HOME)/include $(MPI_INC) $< -L$(BUILD)/integration -luccl_lite_nccl_prepared_abi -luccl_lite_nccl_prepared -L$(NCCL_HOME)/lib -lnccl -Xlinker=-rpath=$(abspath $(BUILD)/integration) -Xlinker=-rpath=$(NCCL_HOME)/lib $(MPI_LIB) -o $@
 
-nccl-auto-init-check: $(BUILD)/uccl_lite_auto_manifest_check $(BUILD)/uccl_lite_auto_init_check nccl-prepared-abi-check
-	$(BUILD)/uccl_lite_auto_manifest_check
-$(BUILD)/uccl_lite_auto_init_check: tests/nccl_mscclpp/auto_init.cu $(BUILD)/integration/libuccl_lite_nccl_prepared_abi.so
-	$(NVCC) $(NVCC_FLAGS) -std=c++17 -Iintegration/nccl_lite/prepared -I$(NCCL_HOME)/include $(MPI_INC) $< -L$(BUILD)/integration -luccl_lite_nccl_prepared_abi -L$(NCCL_HOME)/lib -lnccl -Xlinker=-rpath=$(abspath $(BUILD)/integration) -Xlinker=-rpath=$(NCCL_HOME)/lib $(MPI_LIB) -o $@
-
 $(BUILD)/uccl_lite_network_profile_fixture: tests/nccl_mscclpp/network_profile_fixture.cc $(PLANNER_STATIC) | $(BUILD)
 	$(CXX) -O2 -std=c++17 -Iinclude $< $(PLANNER_STATIC) -o $@
 
@@ -133,3 +124,10 @@ $(BUILD)/uccl_lite_dropin_graph_check: tests/nccl_mscclpp/dropin_graph.cu $(BUIL
 	$(NVCC) $(NVCC_FLAGS) -std=c++17 -Iintegration/nccl_lite/prepared -I$(NCCL_HOME)/include $(MPI_INC) $< -L$(BUILD)/integration -luccl_lite_nccl_prepared_abi -L$(NCCL_HOME)/lib -lnccl -Xlinker=-rpath=$(abspath $(BUILD)/integration) -Xlinker=-rpath=$(NCCL_HOME)/lib $(MPI_LIB) -o $@
 
 gpu-checks: nccl-dropin-graph-check
+
+.PHONY: nccl-init-check
+nccl-init-check: $(BUILD)/uccl_lite_nccl_init_check
+$(BUILD)/uccl_lite_nccl_init_check: tests/nccl_mscclpp/nccl_init.cu $(BUILD)/integration/libuccl_lite_nccl_prepared_abi.so
+	$(NVCC) $(NVCC_FLAGS) -std=c++17 -Iintegration/nccl_lite/prepared -I$(NCCL_HOME)/include $(MPI_INC) $< -L$(BUILD)/integration -luccl_lite_nccl_prepared_abi -L$(NCCL_HOME)/lib -lnccl -Xlinker=-rpath=$(abspath $(BUILD)/integration) -Xlinker=-rpath=$(NCCL_HOME)/lib $(MPI_LIB) -o $@
+
+gpu-checks: nccl-init-check

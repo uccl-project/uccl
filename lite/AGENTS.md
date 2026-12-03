@@ -10,7 +10,7 @@ make -j12 CUDA_HOME=/usr/local/cuda CUDA_ARCH=sm_89 \
   NCCL_HOME=/path/to/nccl cpu-checks all gpu-checks
 ```
 
-- `make cpu-checks`: builds and runs all 18 CPU-only unit tests (planner, topology, local agreement, auto-manifest).
+- `make cpu-checks`: builds and runs all 17 CPU-only unit tests (planner, topology, local agreement).
 - `make all`: builds `libuccl_lite_prepared.{a,so}`, `libuccl_lite_nccl_prepared.so`, `libuccl_lite_nccl_prepared_abi.so`, and `build/uccl_lite_bench`.
 - `make gpu-checks`: builds all MPI/CUDA correctness checks.
 
@@ -21,7 +21,7 @@ make -j12 CUDA_HOME=/usr/local/cuda CUDA_ARCH=sm_89 \
 - `src/planner/` & `src/topology/`: passive topology discovery, PCIe/NUMA ring/hypercube planning, and hardware/network calibration models.
 - `src/runtime/`: `PreparedLocalRuntime`, `PreparedNetworkRuntime`, `PreparedRuntime`, and paired ABBA qualification (`qualification.cuh`).
 - `src/multinode/`: multi-node hierarchical MSCCL++ collective backend.
-- `integration/nccl_lite/prepared/`: explicit C API (`prepared_api.*`) and drop-in `LD_PRELOAD` NCCL ABI interposer (`prepared_abi.*`, `auto_init.*`, `auto_manifest.*`, `native_fallback.*`).
+- `integration/nccl_lite/prepared/`: explicit C API (`prepared_api.*`) and drop-in `LD_PRELOAD` NCCL ABI interposer (`prepared_abi.*`, `native_fallback.*`).
 - `benchmarks/`: unified benchmark `bench_collectives.cu`, verified multi-machine report `results.md`, and PRO 6000 CSV data.
 - `tests/`: planner, topology, collective, and prepared API/ABI test suites.
 

@@ -150,7 +150,7 @@ int main(int argc, char** argv) {
   MPI_Comm_size(local, &localRanks);
   try {
     require(
-        argc == 3 || (argc == 4 && std::string(argv[3]) == "auto"),
+        argc == 3,
         "NATIVE_LIBRARY "
         "group|mixed-group|capture|p2p|layout|zero|reduction|simulate|eager|"
         "ordinary|fallback|managed");
@@ -208,55 +208,49 @@ int main(int argc, char** argv) {
       MPI_Bcast(&nativeId, sizeof(nativeId), MPI_BYTE, 0, MPI_COMM_WORLD);
       ncclComm_t comm;
       nccl(ncclCommInitRank(&comm, ranks, nativeId, rank));
-      if (argc != 4) {
-        ucclLiteUniqueId id;
-        if (!rank) nccl(ucclLiteGetUniqueId(&id));
-        MPI_Bcast(&id, sizeof(id), MPI_BYTE, 0, MPI_COMM_WORLD);
-        ucclLiteOptions options;
-        nccl(ucclLiteOptionsInit(&options));
-        options.nativeLibrary = argv[1];
-        options.configurationIdentity =
-            "prepared-ABI-check;test-fixture-if-native-shim";
-        options.capacityBytes = 1UL << 20;
-        options.dtype = ncclFloat32;
-        if (mode == "fallback") options.flags |= UCCL_LITE_FALLBACK_ONLY;
-        if (mode != "ordinary" && mode != "fallback")
-          options.flags &=
-              ~(UCCL_LITE_ALLOW_HOST | UCCL_LITE_ALLOW_PEER_PACKET);
-        std::vector<ucclLiteRankLayout> layouts(ranks, {0, 256});
-        ucclLiteRequest request{ucclLiteAllReduce, count, layouts.data(),
-                                size_t(ranks), 0};
-        std::vector<ucclLiteRequest> requests{request};
-        if (mode == "eager" || mode == "portfolio" || mode == "managed") {
-          auto ag = request;
-          ag.operation = ucclLiteAllGather;
-          requests.push_back(ag);
-          auto rs = request;
-          rs.operation = ucclLiteReduceScatter;
-          requests.push_back(rs);
-        }
-        if (mode == "portfolio") {
-          auto tail = request;
-          tail.count = 257;
-          requests.push_back(tail);
-        }
-        if (mode == "managed") {
-          for (auto operation :
-               {ucclLiteAllReduce, ucclLiteAllGather, ucclLiteReduceScatter}) {
-            auto fallback = request;
-            fallback.operation = operation;
-            fallback.count = 257;
-            fallback.fallbackOnly = 1;
-            requests.push_back(fallback);
-          }
-        }
-        nccl(ucclLiteNcclPrepare(comm, &id, &options, requests.data(),
-                                 requests.size()));
+      ucclLiteUniqueId id;
+      if (!rank) nccl(ucclLiteGetUniqueId(&id));
+      MPI_Bcast(&id, sizeof(id), MPI_BYTE, 0, MPI_COMM_WORLD);
+      ucclLiteOptions options;
+      nccl(ucclLiteOptionsInit(&options));
+      options.nativeLibrary = argv[1];
+      options.configurationIdentity =
+          "prepared-ABI-check;test-fixture-if-native-shim";
+      options.capacityBytes = 1UL << 20;
+      options.dtype = ncclFloat32;
+      if (mode == "fallback") options.flags |= UCCL_LITE_FALLBACK_ONLY;
+      if (mode != "ordinary" && mode != "fallback")
+        options.flags &= ~(UCCL_LITE_ALLOW_HOST | UCCL_LITE_ALLOW_PEER_PACKET);
+      std::vector<ucclLiteRankLayout> layouts(ranks, {0, 256});
+      ucclLiteRequest request{ucclLiteAllReduce, count, layouts.data(),
+                              size_t(ranks), 0};
+      std::vector<ucclLiteRequest> requests{request};
+      if (mode == "eager" || mode == "portfolio" || mode == "managed") {
+        auto ag = request;
+        ag.operation = ucclLiteAllGather;
+        requests.push_back(ag);
+        auto rs = request;
+        rs.operation = ucclLiteReduceScatter;
+        requests.push_back(rs);
       }
+      if (mode == "portfolio") {
+        auto tail = request;
+        tail.count = 257;
+        requests.push_back(tail);
+      }
+      if (mode == "managed") {
+        for (auto operation :
+             {ucclLiteAllReduce, ucclLiteAllGather, ucclLiteReduceScatter}) {
+          auto fallback = request;
+          fallback.operation = operation;
+          fallback.count = 257;
+          fallback.fallbackOnly = 1;
+          requests.push_back(fallback);
+        }
+      }
+      nccl(ucclLiteNcclPrepare(comm, &id, &options, requests.data(),
+                               requests.size()));
       auto first = report(comm);
-      if (argc == 4)
-        require(first.find("\"automatic_init\":true") != std::string::npos,
-                "initialization did not automatically prepare");
       if (!rank) std::cout << "PREPARED " << first << '\n';
       bool accelerated = first.find("\"admitted\":true") != std::string::npos;
       if (mode != "ordinary" && mode != "fallback")
