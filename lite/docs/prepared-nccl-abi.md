@@ -20,8 +20,8 @@ rather than to the `mpirun` launcher itself.
 ## Explicit Preparation
 
 Applications that need exact-workload qualification call `ucclLiteNcclPrepare()`
-after native communicator initialization. Distribute a shared ID obtained from
-`ucclLiteGetUniqueId()`, initialize `ucclLiteOptions`, and supply the ordered
+after creating a ready, blocking native communicator. Distribute a shared ID
+obtained from `ucclLiteGetUniqueId()`, initialize `ucclLiteOptions`, and supply the ordered
 `ucclLiteRequest` list with each rank's exact layouts. Preparation is collective,
 requires idle execution outside groups/capture, and keeps the native communicator
 available as the baseline and fallback. See
@@ -40,9 +40,12 @@ use explicit preparation or enable dynamic drop-in mode.
   correctness and timed against native NCCL using paired ABBA blocks. Requests where
   native NCCL is faster (for example large messages on single-socket PHB L4 or
   non-P2P dual-socket L4) remain on native NCCL with zero accelerated resource overhead.
-- **Explicit-mode native handoff**: Unsupported operations, mismatched layouts/dtypes, non-blocking
-  communicator init, NCCL groups, P2P sends/recvs, or external CUDA stream capture
-  delegate cleanly to native NCCL.
+- **Explicit-mode native handoff**: Unsupported operations, mismatched
+  layouts/dtypes, NCCL groups, P2P sends/recvs, or external CUDA stream capture
+  delegate cleanly to native NCCL. Explicit preparation requires a ready,
+  blocking communicator.
+- **Dynamic initialization**: DROPIN leaves nonblocking communicators on native
+  NCCL without creating peer resources or running a blocking bootstrap.
 - **Diagnostics**: Call `ucclLiteNcclReport()` (or pass `--report` to `uccl_lite_bench`)
   to inspect JSON admission counts, per-plan timings, and accelerated vs native call totals.
 

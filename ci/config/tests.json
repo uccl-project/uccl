@@ -4792,6 +4792,15 @@
       "setup": [
         "p2p"
       ]
+    },
+    {
+      "id": "lite.nccl.native_init",
+      "sources": [
+        "lite/tests/nccl_mscclpp/nccl_init.cu"
+      ],
+      "tier": "integration",
+      "enabled": false,
+      "reason": "Manual four-GPU MPI/CUDA regression built by make -C lite nccl-init-check. It covers native initialization, removed automatic-preparation settings, grouped initialization and nonblocking communicators. Standalone Lite MSCCL++/NCCL/MPI setup and validated launch commands are required before enabling it in CI."
     }
   ],
   "support": [
