@@ -2,13 +2,17 @@
 set -euo pipefail
 suite=${1:?suite required}
 name=${2:-}
-if [[ $CI_TARGET == cpu && ( $suite == scalar-cpu || $suite == sack-cpu ) ]]; then
+if [[ $CI_TARGET == cpu && ( $suite == scalar-cpu || $suite == sack-cpu || $suite == lite-cpu ) ]]; then
   sdk="$CI_DEPS/cpu-cuda-12.8/nvidia"
   export CUDA_HOME="$sdk/cuda_runtime"
   export CPATH="$sdk/cuda_nvcc/include:$sdk/cuda_cccl/include${CPATH:+:$CPATH}"
   export LD_LIBRARY_PATH="$CUDA_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 case $suite in
+  lite-cpu)
+    make -C lite -j"$CI_JOBS" BUILD=build/ci-cpu \
+      CUDA_HOME="$CUDA_HOME" cpu-checks
+    ;;
   sack-cpu)
     make -C collective/tests -j"$CI_JOBS" CUDA_HOME="$CUDA_HOME" test
     ;;
@@ -29,23 +33,6 @@ case $suite in
     CPATH="$CI_REPO/include${CPATH:+:$CPATH}" \
       make -C ep/bench/rb -j"$CI_JOBS" SM="$SM" "test_${name}_throughput"
     exec "ep/bench/rb/test_${name}_throughput"
-    ;;
-  lite-ep)
-    cd experimental/lite/lite-ep
-    export PYTHONPATH="$PWD"
-    export LITE_EP_TRANSPORT=uccl-no-gdr LITE_EP_NVLINK=0 EP_SUPPRESS_NCCL_CHECK=1
-    export DISABLE_SM90_FEATURES=1 NCCL_GIN_TYPE=2
-    export LD_LIBRARY_PATH="$NCCL_ROOT/lib:$LD_LIBRARY_PATH"
-    export LD_PRELOAD="$NCCL_ROOT/lib/libnccl.so.2"
-    args=(--num-processes 2)
-    case $name in
-      ep) args+=(--num-tokens=128 --hidden=7168 --num-topk=8 --num-experts=64 --test-first-only --do-handle-copy-modes=0 --expert-alignment-modes=128 --fp8-dispatch-modes=0 --num-bench-tests=2);;
-      barrier) args+=(--allow-hybrid-mode=0);;
-      engram) args+=(--num-entries=4096 --num-tokens=128);;
-      pp) args+=(--num-tokens=128 --num-sends=4 --num-stress-iterations=1);;
-      agrs) args+=(--num-stress-iterations=1);;
-    esac
-    exec python3 "tests/elastic/test_${name}.py" "${args[@]}"
     ;;
   scalar-cpu)
     family=${name%%.*}; binary=${name#*.}

@@ -47,6 +47,83 @@
       "command": "python3 -m unittest discover -s ci/tests -v && node --test ci/tests/test_github_comments.js"
     },
     {
+      "id": "lite.cpu",
+      "sources": [
+        "lite/tests/nccl_mscclpp/local_agreement.cc",
+        "lite/tests/planner/direct_plan_check.cc",
+        "lite/tests/planner/hardware_profile_check.cc",
+        "lite/tests/planner/local_plan_check.cc",
+        "lite/tests/planner/measured_network_plan_check.cc",
+        "lite/tests/planner/network_cache_check.cc",
+        "lite/tests/planner/network_group_check.cc",
+        "lite/tests/planner/network_plan_check.cc",
+        "lite/tests/planner/network_profile_check.cc",
+        "lite/tests/planner/network_selection_check.cc",
+        "lite/tests/planner/overlap_model_check.cc",
+        "lite/tests/planner/peer_gather_plan_check.cc",
+        "lite/tests/planner/peer_plan_check.cc",
+        "lite/tests/planner/peer_profile_check.cc",
+        "lite/tests/planner/peer_tree_plan_check.cc",
+        "lite/tests/planner/planner_check.cc",
+        "lite/tests/topology/discovery_check.cc"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "lite/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 300,
+      "command": "bash ci/suites.sh lite-cpu",
+      "setup": [
+        "cpu-cuda-headers"
+      ]
+    },
+    {
+      "id": "lite.gpu.correctness",
+      "sources": [
+        "lite/tests/collectives/direct_exchange_check.cu",
+        "lite/tests/collectives/native_fallback_check.cu",
+        "lite/tests/collectives/peer_graph_check.cu",
+        "lite/tests/collectives/peer_ll_consistency_check.cu",
+        "lite/tests/collectives/peer_tree_check.cu",
+        "lite/tests/collectives/prepared_graph_check.cu",
+        "lite/tests/collectives/prepared_local_check.cu",
+        "lite/tests/collectives/prepared_network_check.cu",
+        "lite/tests/collectives/prepared_runtime_check.cu",
+        "lite/tests/collectives/prepared_scalar_check.cu",
+        "lite/tests/collectives/stream_lifetime_check.cu",
+        "lite/tests/nccl_mscclpp/dropin.cu",
+        "lite/tests/nccl_mscclpp/dropin_graph.cu",
+        "lite/tests/nccl_mscclpp/network_prepare_rejection.cc",
+        "lite/tests/nccl_mscclpp/prepared_abi.cu",
+        "lite/tests/nccl_mscclpp/prepared_abi_bf16.cu",
+        "lite/tests/nccl_mscclpp/prepared_abi_c.c",
+        "lite/tests/nccl_mscclpp/prepared_api.cu",
+        "lite/tests/nccl_mscclpp/prepared_api_c.c",
+        "lite/tests/topology/calibration_check.cu"
+      ],
+      "tier": "integration",
+      "enabled": false,
+      "reason": "Manual MPI/CUDA correctness checks built by make -C lite gpu-checks. CI needs standalone Lite MSCCL++/NCCL/MPI setup and validated single-node and two-node launch commands before enabling this suite."
+    },
+    {
+      "id": "lite.bench.collectives",
+      "sources": [
+        "lite/benchmarks/bench_collectives.cu"
+      ],
+      "tier": "performance",
+      "enabled": false,
+      "reason": "Manual benchmark built by make -C lite bench. CI needs standalone Lite GPU setup, topology-specific launch parameters and a reviewed performance baseline."
+    },
+    {
       "id": "p2p.cpu.backend_build",
       "sources": [
         "p2p/tests/test_backend_build.py"
@@ -2596,181 +2673,6 @@
       "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
     },
     {
-      "id": "lite.ep.ep",
-      "sources": [
-        "experimental/lite/lite-ep/tests/elastic/test_ep.py"
-      ],
-      "tier": "integration",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "paths": [
-        "experimental/lite/**"
-      ],
-      "requires": [
-        "cuda"
-      ],
-      "nodes": 1,
-      "gpus": 2,
-      "timeout": 900,
-      "command": "bash ci/suites.sh lite-ep ep",
-      "setup": [
-        "lite-ep"
-      ],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.ep.agrs",
-      "sources": [
-        "experimental/lite/lite-ep/tests/elastic/test_agrs.py"
-      ],
-      "tier": "integration",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "paths": [
-        "experimental/lite/**"
-      ],
-      "requires": [
-        "cuda"
-      ],
-      "nodes": 1,
-      "gpus": 2,
-      "timeout": 900,
-      "command": "bash ci/suites.sh lite-ep agrs",
-      "setup": [
-        "lite-ep"
-      ],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.ep.barrier",
-      "sources": [
-        "experimental/lite/lite-ep/tests/elastic/test_barrier.py"
-      ],
-      "tier": "integration",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "paths": [
-        "experimental/lite/**"
-      ],
-      "requires": [
-        "cuda"
-      ],
-      "nodes": 1,
-      "gpus": 2,
-      "timeout": 900,
-      "command": "bash ci/suites.sh lite-ep barrier",
-      "setup": [
-        "lite-ep"
-      ],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.ep.engram",
-      "sources": [
-        "experimental/lite/lite-ep/tests/elastic/test_engram.py"
-      ],
-      "tier": "integration",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "paths": [
-        "experimental/lite/**"
-      ],
-      "requires": [
-        "cuda"
-      ],
-      "nodes": 1,
-      "gpus": 2,
-      "timeout": 900,
-      "command": "bash ci/suites.sh lite-ep engram",
-      "setup": [
-        "lite-ep"
-      ],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.ep.pp",
-      "sources": [
-        "experimental/lite/lite-ep/tests/elastic/test_pp.py"
-      ],
-      "tier": "integration",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "paths": [
-        "experimental/lite/**"
-      ],
-      "requires": [
-        "cuda"
-      ],
-      "nodes": 1,
-      "gpus": 2,
-      "timeout": 900,
-      "command": "bash ci/suites.sh lite-ep pp",
-      "setup": [
-        "lite-ep"
-      ],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.ep.gate",
-      "sources": [
-        "experimental/lite/lite-ep/tests/utils/test_gate.py"
-      ],
-      "tier": "integration",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "paths": [
-        "experimental/lite/**"
-      ],
-      "requires": [
-        "cuda"
-      ],
-      "nodes": 1,
-      "gpus": 1,
-      "timeout": 900,
-      "command": "cd experimental/lite/lite-ep; PYTHONPATH=\"$PWD\" python3 tests/utils/test_gate.py",
-      "setup": [
-        "lite-ep"
-      ],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.ep.full_path",
-      "sources": [
-        "experimental/lite/lite-ep/tests/elastic/run_full_path_bench.py"
-      ],
-      "tier": "integration",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "paths": [
-        "experimental/lite/**"
-      ],
-      "requires": [
-        "cuda"
-      ],
-      "nodes": 1,
-      "gpus": 2,
-      "timeout": 900,
-      "command": "cd experimental/lite/lite-ep; PYTHONPATH=\"$PWD\" python3 tests/elastic/run_full_path_bench.py --transport nogdr --num-processes=2 --validate-only",
-      "setup": [
-        "lite-ep"
-      ],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
       "id": "disabled.collective.afxdp.ebpf-afxdp-test.c",
       "sources": [
         "collective/afxdp/ebpf_afxdp_test.c"
@@ -3543,125 +3445,6 @@
       "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
     },
     {
-      "id": "lite.ep.batched_gpu_to_cpu_bench",
-      "sources": [
-        "experimental/lite/lite-ep/tests/batched_gpu_to_cpu_bench.cu"
-      ],
-      "tier": "performance",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "paths": [
-        "experimental/lite/**"
-      ],
-      "requires": [
-        "cuda"
-      ],
-      "nodes": 1,
-      "gpus": 1,
-      "timeout": 300,
-      "command": "make -C experimental/lite/lite-ep/tests batched_gpu_to_cpu_bench CUDAFLAGS=\"-arch=sm_$SM\" && experimental/lite/lite-ep/tests/batched_gpu_to_cpu_bench",
-      "setup": [],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.ep.bench_decode_latency",
-      "sources": [
-        "experimental/lite/lite-ep/tests/elastic/bench_decode_latency.py"
-      ],
-      "tier": "performance",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "paths": [
-        "experimental/lite/**"
-      ],
-      "requires": [
-        "cuda"
-      ],
-      "nodes": 1,
-      "gpus": 2,
-      "timeout": 900,
-      "command": "cd experimental/lite/lite-ep; PYTHONPATH=\"$PWD\" python3 tests/elastic/bench_decode_latency.py --num-processes=2",
-      "setup": [
-        "lite-ep"
-      ],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.ep.bench_nccl_a2a",
-      "sources": [
-        "experimental/lite/lite-ep/tests/elastic/bench_nccl_a2a.py"
-      ],
-      "tier": "performance",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "paths": [
-        "experimental/lite/**"
-      ],
-      "requires": [
-        "cuda"
-      ],
-      "nodes": 1,
-      "gpus": 2,
-      "timeout": 900,
-      "command": "cd experimental/lite/lite-ep; PYTHONPATH=\"$PWD\" python3 tests/elastic/bench_nccl_a2a.py --num-processes=2",
-      "setup": [
-        "lite-ep"
-      ],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.ep.gpu_to_cpu_bench",
-      "sources": [
-        "experimental/lite/lite-ep/tests/gpu_to_cpu_bench.cu"
-      ],
-      "tier": "performance",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "paths": [
-        "experimental/lite/**"
-      ],
-      "requires": [
-        "cuda"
-      ],
-      "nodes": 1,
-      "gpus": 1,
-      "timeout": 300,
-      "command": "make -C experimental/lite/lite-ep/tests gpu_to_cpu_bench CUDAFLAGS=\"-arch=sm_$SM\" && experimental/lite/lite-ep/tests/gpu_to_cpu_bench",
-      "setup": [],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.ep.pcie_bench",
-      "sources": [
-        "experimental/lite/lite-ep/tests/pcie_bench.cu"
-      ],
-      "tier": "performance",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "paths": [
-        "experimental/lite/**"
-      ],
-      "requires": [
-        "cuda"
-      ],
-      "nodes": 1,
-      "gpus": 1,
-      "timeout": 300,
-      "command": "make -C experimental/lite/lite-ep/tests pcie_bench CUDAFLAGS=\"-arch=sm_$SM\" && experimental/lite/lite-ep/tests/pcie_bench",
-      "setup": [],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
       "id": "disabled.experimental.misc.run-nccl-test.sh",
       "sources": [
         "experimental/misc/run_nccl_test.sh"
@@ -4105,188 +3888,6 @@
       "paths": [
         "experimental/uccl_gin/**",
         "thirdparty/nccl-ep/**"
-      ],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.collective.staged",
-      "sources": [
-        "experimental/lite/lite-collective/scripts/benchmark_uccl_staged.py"
-      ],
-      "command": "bash ci/torchrun.sh experimental/lite/lite-collective/scripts/benchmark_uccl_staged.py --sizes=1048576 --iters=2 --warmup-iters=1",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "setup": [
-        "p2p"
-      ],
-      "tier": "performance",
-      "nodes": 2,
-      "gpus": 1,
-      "timeout": 15,
-      "requires": [
-        "cuda"
-      ],
-      "paths": [
-        "experimental/lite/lite-collective/**",
-        "p2p/**"
-      ],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.collective.staged_multiconn",
-      "sources": [
-        "experimental/lite/lite-collective/scripts/benchmark_uccl_staged_multiconn.py"
-      ],
-      "command": "bash ci/torchrun.sh experimental/lite/lite-collective/scripts/benchmark_uccl_staged_multiconn.py --sizes=1048576 --iters=2 --warmup-iters=1",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "setup": [
-        "p2p"
-      ],
-      "tier": "performance",
-      "nodes": 2,
-      "gpus": 1,
-      "timeout": 15,
-      "requires": [
-        "cuda"
-      ],
-      "paths": [
-        "experimental/lite/lite-collective/**",
-        "p2p/**"
-      ],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.collective.staged_kernelcopy",
-      "sources": [
-        "experimental/lite/lite-collective/scripts/benchmark_uccl_staged_kernelcopy.py"
-      ],
-      "command": "bash ci/torchrun.sh experimental/lite/lite-collective/scripts/benchmark_uccl_staged_kernelcopy.py --sizes=1048576 --iters=2 --warmup-iters=1",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "setup": [
-        "p2p"
-      ],
-      "tier": "performance",
-      "nodes": 2,
-      "gpus": 1,
-      "timeout": 15,
-      "requires": [
-        "cuda"
-      ],
-      "paths": [
-        "experimental/lite/lite-collective/**",
-        "p2p/**"
-      ],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.collective.staged_dualnuma",
-      "sources": [
-        "experimental/lite/lite-collective/scripts/benchmark_uccl_staged_dualnuma.py"
-      ],
-      "command": "bash ci/torchrun.sh experimental/lite/lite-collective/scripts/benchmark_uccl_staged_dualnuma.py --sizes=1048576 --iters=2 --warmup-iters=1",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "setup": [
-        "p2p"
-      ],
-      "tier": "performance",
-      "nodes": 2,
-      "gpus": 1,
-      "timeout": 15,
-      "requires": [
-        "cuda"
-      ],
-      "paths": [
-        "experimental/lite/lite-collective/**",
-        "p2p/**"
-      ],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.collective.staged_singlegpu_dualnuma",
-      "sources": [
-        "experimental/lite/lite-collective/scripts/benchmark_uccl_staged_singlegpu_dualnuma.py"
-      ],
-      "command": "bash ci/torchrun.sh experimental/lite/lite-collective/scripts/benchmark_uccl_staged_singlegpu_dualnuma.py --sizes=1048576 --iters=2 --warmup-iters=1",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "setup": [
-        "p2p"
-      ],
-      "tier": "performance",
-      "nodes": 2,
-      "gpus": 1,
-      "timeout": 15,
-      "requires": [
-        "cuda"
-      ],
-      "paths": [
-        "experimental/lite/lite-collective/**",
-        "p2p/**"
-      ],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.collective.build",
-      "sources": [
-        "experimental/lite/lite-collective/Makefile"
-      ],
-      "command": "test -s experimental/lite/lite-collective/nccl/build/libmscclpp_nccl.so",
-      "enabled": false,
-      "targets": [
-        "l4",
-        "gb10"
-      ],
-      "setup": [
-        "lite-collective"
-      ],
-      "tier": "build",
-      "nodes": 1,
-      "gpus": 1,
-      "timeout": 300,
-      "requires": [
-        "cuda"
-      ],
-      "paths": [
-        "experimental/lite/lite-collective/**"
-      ],
-      "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
-    },
-    {
-      "id": "lite.collective.sendrecv",
-      "sources": [
-        "experimental/lite/lite-collective/scripts/run-nccl-tests.sh"
-      ],
-      "command": "export MSCCLPP_NCCL_LIB_PATH=\"$NCCL_ROOT/lib/libnccl.so.2\"\nmkdir -p \"$CI_REPO/.ci-lite-sdk\"\nln -sf \"$CI_REPO/experimental/lite/lite-collective/nccl/build/libmscclpp_nccl.so\" \"$CI_REPO/.ci-lite-sdk/libnccl.so.2\"\nLD_LIBRARY_PATH=\"$CI_REPO/.ci-lite-sdk:$LD_LIBRARY_PATH\" .ci-nccl-tests/build/sendrecv_perf -g 2 -b 8 -e 1M -n 2 -w 1 -c 1",
-      "enabled": false,
-      "targets": [
-        "l4"
-      ],
-      "setup": [
-        "lite-collective",
-        "nccl-tests"
-      ],
-      "tier": "integration",
-      "nodes": 1,
-      "gpus": 2,
-      "timeout": 15,
-      "requires": [
-        "cuda"
-      ],
-      "paths": [
-        "experimental/lite/lite-collective/scripts/**"
       ],
       "reason": "Excluded from CI scope: collective/examples/ and experimental/ tests are not run."
     },
@@ -4835,6 +4436,24 @@
         "ep/src/bench_kernel.cu"
       ],
       "reason": "Kernel implementation linked by registered benchmarks; not a standalone test entry point."
+    },
+    {
+      "sources": [
+        "lite/tests/nccl_mscclpp/delayed_native.cc"
+      ],
+      "reason": "Shared-library fixture loaded by the Lite prepared ABI correctness checks; not a standalone test."
+    },
+    {
+      "sources": [
+        "lite/tests/nccl_mscclpp/network_profile_fixture.cc"
+      ],
+      "reason": "Generates modified calibration profiles for the Lite network rejection checks; not a standalone test."
+    },
+    {
+      "sources": [
+        "lite/benchmarks/plot_simplified_results.py"
+      ],
+      "reason": "Offline renderer of pinned historical Lite measurements and provenance; generates documentation figures rather than running a collective test or benchmark."
     }
   ]
 }

@@ -75,15 +75,6 @@ case $component in
       EXTRA_DEVFLAGS=-DNCCL_GIN_GDAKI_ENABLE=0 all coop-tests adapter-tests \
       compile-fail adapter-compile-fail ht-tests model-tests perf-controls
     ;;
-  lite-ep)
-    bash ci/setup.sh nccl-headers
-    make -C experimental/lite/lite-ep -j"$CI_JOBS" SM="$SM" PYTHON=python3 \
-      NCCL_ROOT="$NCCL_ROOT" EP_JIT_CACHE_DIR="$EP_JIT_CACHE_DIR" TORCH_NVSHMEM_STUB=
-    ;;
-  lite-collective)
-    make -C experimental/lite/lite-collective -j"$CI_JOBS" CUDA_ARCH="$SM"
-    make -C experimental/lite/lite-collective/nccl -j"$CI_JOBS" CUDA_ARCH="$SM"
-    ;;
   nccl-tests)
     bash ci/setup.sh nccl-headers
     bash ci/fetch.sh nccl-tests "$CI_REPO/.ci-nccl-tests"

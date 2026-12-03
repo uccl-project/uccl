@@ -824,6 +824,18 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "gpus must be a nonnegative"):
             catalog.validate(self.catalog, self.targets)
 
+    def test_standalone_lite_changes_select_cpu_checks(self):
+        registry, targets = catalog.read_catalog()
+        selected = catalog.plan(
+            registry,
+            targets,
+            changed=["lite/src/planner/peer_plan.cc"],
+            target_names=["cpu"],
+        )
+        self.assertEqual(
+            selected["include"], [{"target": "cpu", "tests": ["lite.cpu"]}]
+        )
+
     def test_cpu_suites_cannot_be_assigned_to_lab_targets(self):
         self.catalog["tests"][0]["targets"] = ["gpu"]
         self.catalog["tests"][0]["requires"] = []
