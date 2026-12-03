@@ -5,6 +5,9 @@
 #include <vector>
 
 namespace uccl_lite {
+namespace integration {
+struct PeerCapture;
+}
 struct PeerGraphCall {
   NetworkOperation operation = NetworkOperation::AllReduce;
   void const* input = nullptr;
@@ -53,6 +56,8 @@ class PeerStagedCollectives {
   bool idle() const;
 
  private:
+  // The ABI frontend owns the graph/eager event chain and graph resource lease.
+  friend struct integration::PeerCapture;
   class Impl;
   std::unique_ptr<Impl> impl_;
   void validate(PeerGraphCall const& call) const;

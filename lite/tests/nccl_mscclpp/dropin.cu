@@ -186,10 +186,17 @@ void run(int rank, int ranks, std::string const& mode) {
         verify(scratch[0], ranks * ranks * sum);
       }
       auto text = report(comm);
-      require(statistic(text, "accelerated_calls") == 2 &&
-                  statistic(text, "captured_calls") == 0 &&
-                  text.find("\"native_owned\":true") != std::string::npos,
-              "capture did not hand off communicator to native NCCL");
+      if constexpr (sizeof(T) == 4) {
+        require(statistic(text, "accelerated_calls") == 5 &&
+                    statistic(text, "captured_calls") == 1 &&
+                    text.find("\"native_owned\":false") != std::string::npos,
+                "FP32 graph/eager calls did not retain ordered acceleration");
+      } else {
+        require(statistic(text, "accelerated_calls") == 2 &&
+                    statistic(text, "captured_calls") == 0 &&
+                    text.find("\"native_owned\":true") != std::string::npos,
+                "BF16 capture did not retain native handoff");
+      }
       check(cudaGraphExecDestroy(executable));
       check(cudaGraphDestroy(graph));
     } else if (mode == "groups" || mode == "group-first") {

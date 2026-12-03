@@ -9,10 +9,10 @@
 - `UCCL_LITE_REAL_NCCL=/abs/path/to/libnccl.so.2`: real native NCCL shared library used as the baseline and fallback.
 - `UCCL_LITE_AUTO_INIT=1`: enables opt-in automatic workload preparation during `ncclCommInitRank*`.
 - `UCCL_LITE_AUTO_MANIFEST=/path/to/manifest`: exact list of collective shapes to qualify at communicator initialization.
-- `UCCL_LITE_DROPIN=1`: enables opt-in dynamic drop-in mode for serving engines (such as vLLM) with dynamic token batch sizes, mixed init/metadata dtypes (no manifest required). CUDA Graphs retain native NCCL execution.
+- `UCCL_LITE_DROPIN=1`: enables opt-in dynamic drop-in mode for serving engines (such as vLLM) with dynamic token batch sizes, mixed init/metadata dtypes (no manifest required). Prepared FP32 requests can retain peer acceleration in external CUDA Graphs.
   - `UCCL_LITE_DROPIN_CAPACITY` (default `134217728`, 128 MiB): per-rank peer staging capacity in bytes (capped at 1 GiB).
   - `UCCL_LITE_DROPIN_MIN_BYTES` / `UCCL_LITE_DROPIN_MAX_BYTES` (default `4096` / capacity): accelerated message size window.
-  - `UCCL_LITE_DROPIN_CAPTURE`: no longer enables peer capture. External capture collectively hands the communicator to native NCCL, including subsequent eager calls, so graph launches participate in NCCL stream ordering.
+  - `UCCL_LITE_DROPIN_CAPTURE` (default `1`): enable ordered external capture for already-prepared FP32 peer calls up to 8 MiB complete size. BF16 capture, capture before peer warmup, and setting this flag to `0` retain a permanent native handoff. Unsupported shapes/operators in an otherwise supported FP32 capture use native NCCL within the same ordering chain.
   - `UCCL_LITE_DROPIN_SYNC_CE` (default `1`): synchronize the stream after `> 8 MiB` Copy-Engine ring collectives so lazy PyTorch `cudaMalloc`/`cuModuleLoad` calls do not contend with the MSCCL++ `ProxyService` thread.
   - `UCCL_LITE_DROPIN_OPS` (default `ar,ag,rs`): comma-separated subset of collectives to accelerate.
 
@@ -48,7 +48,7 @@ reducescatter 64 out 256
   correctness and timed against native NCCL using paired ABBA blocks. Requests where
   native NCCL is faster (for example large messages on single-socket PHB L4 or
   non-P2P dual-socket L4) remain on native NCCL with zero accelerated resource overhead.
-- **Native handoff**: Unsupported operations, mismatched layouts/dtypes, non-blocking
+- **Manifest-mode native handoff**: Unsupported operations, mismatched layouts/dtypes, non-blocking
   communicator init, NCCL groups, P2P sends/recvs, or external CUDA stream capture
   delegate cleanly to native NCCL.
 - **Diagnostics**: Call `ucclLiteNcclReport()` (or pass `--report` to `uccl_lite_bench`)
@@ -86,15 +86,30 @@ reducescatter 64 out 256
   Every nonempty collective agrees its route across ranks before dispatch.
   Eager native fallbacks (such as a different dtype, size, or reduction operator)
   record completion events before later peer calls, including across streams.
-  A group on any rank, external capture, or a preceding P2P call hands the
-  communicator to native NCCL permanently. Captured work and subsequent eager
-  calls then share NCCL's graph/stream ordering; peer kernels are not inserted
-  into externally owned graphs. The direct runtime's owned `prepareGraph` /
+  A group on any rank or a preceding P2P call hands future API calls to native
+  NCCL permanently. Previously captured peer graphs remain ordered with that
+  native work; a grouped completion is published only after `ncclGroupEnd` has
+  actually enqueued the work. The direct runtime's owned `prepareGraph` /
   `launchGraph` interface remains available.
 
-  The historical graph-accelerated vLLM measurements were recorded before this
-  correctness fix. They do not measure the native graph handoff or the per-call
-  routing agreement introduced here; serving performance needs remeasurement.
+  Prepared FP32 capture uses a shared CUDA completion event, one external wait
+  at each graph's root, and one private completion-publication leaf. Captured
+  collectives are chained through graph dependencies, including across streams;
+  the leaf is extended to cover the latest collective rather than publishing an
+  event after every call. Each replay therefore waits for prior communicator
+  work and publishes completion for later graphs or eager calls. Native calls
+  within the capture participate in the same chain. All ranks must capture and
+  launch corresponding collective sequences, as required by NCCL.
+
+  CUDA user objects retain peer memory and the completion event for graphs,
+  executable graphs, and clones. CUDA callbacks queue resource reclamation for
+  a later application-thread ABI entry; process exit also drains outstanding
+  graph work before MSCCL++ teardown. Native NCCL graphs retain their own
+  communicator lifetime requirements.
+
+  The historical graph-accelerated vLLM measurements predate these ordering and
+  routing changes. Local FP32 graph microbenchmarks do not validate historical
+  eight-GPU serving throughput; end-to-end performance still needs remeasurement.
 
 ## Regression Checks
 
@@ -113,3 +128,10 @@ mpirun -np 2 ./build/uccl_lite_dropin_check multi-local fp32
 
 The drop-in check also supports `p2p` and `policy`; all modes accept both
 `fp32` and `bf16`. It asserts full outputs/guards and diagnostic routing counts.
+
+The extended graph suite is built with `make nccl-dropin-graph-check`. Run
+`mpirun -np 4 ./build/uccl_lite_dropin_graph_check MODE`, where `MODE` is `mixed`,
+`two`, `concurrent`, `group`, `group-single`, `lifetime`, `exit`, `early`, `reclaim`, or
+`ag-rs`. It covers native/peer mixtures, two-stream captures, overlapping graph
+lifetimes, cloned graphs, ordered native groups, resource retention after
+communicator destruction, and process-exit cleanup.

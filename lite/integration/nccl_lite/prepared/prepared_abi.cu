@@ -1,4 +1,5 @@
 #include "auto_init.hpp"
+#include "capture_order.hpp"
 #include "native_fallback.hpp"
 #include "network_preflight.hpp"
 #include "prepared_abi.h"
@@ -30,6 +31,16 @@
 #include <unistd.h>
 
 extern char** environ;
+
+namespace uccl_lite::integration {
+struct PeerCapture {
+  static void enqueue(PeerStagedCollectives& peer, PeerGraphCall const& call,
+                      cudaStream_t stream) {
+    peer.validate(call);
+    peer.submit(call, stream);
+  }
+};
+}  // namespace uccl_lite::integration
 
 namespace {
 using namespace uccl_lite;
@@ -96,6 +107,7 @@ template <class F>
 ncclResult_t boundary(F f) noexcept {
   try {
     lastError.clear();
+    if (!internalDepth) integration::releaseCapturedResources();
     return f();
   } catch (NativeError const& e) {
     lastError = e.what();
@@ -754,29 +766,33 @@ bool dropinEnvBool(char const* name, bool fallback) {
   return !std::strcmp(v, "1");
 }
 void registerDropinExitHook();
-struct DropinComm {
+struct DropinComm;
+void deferDropinCompletion(std::shared_ptr<DropinComm> state,
+                           cudaStream_t stream);
+struct DropinComm : std::enable_shared_from_this<DropinComm> {
   ncclComm_t comm = nullptr;
   int rank = 0, ranks = 0, device = 0;
   size_t capacity = 128UL << 20;
   size_t minBytes = 4UL << 10;
   size_t maxBytes = 128UL << 20;
-  bool syncCe = true;
+  bool syncCe = true, allowCapture = true;
   bool allowAr = true, allowAg = true, allowRs = true;
   bool attempted = false, disabled = false, localNative = false;
   ncclDataType_t ncclType = ncclBfloat16;
   ScalarType scalar = ScalarType::BFloat16;
-  std::unique_ptr<PeerStagedCollectives> peer;
+  std::shared_ptr<PeerStagedCollectives> peer;
   std::unique_ptr<bootstrap::LocalAgreement> agreement;
-  std::unique_ptr<Event> completion;
+  std::shared_ptr<Event> completion;
   bool recorded = false;
   NetworkId peerId{};
   std::vector<int> devices;
-  uint64_t sequence = 0, eagerCalls = 0, nativeCalls = 0;
+  uint64_t sequence = 0, eagerCalls = 0, capturedCalls = 0, nativeCalls = 0;
+  integration::CaptureOrder captureOrder;
   std::mutex mu;
   struct Vote {
     uint64_t sequence = 0;
     size_t count = 0;
-    int op = 0, dtype = 0, eligible = 0, terminal = 0;
+    int op = 0, dtype = 0, eligible = 0, terminal = 0, captured = 0;
   };
 
   DropinComm(ncclComm_t c, int r, int n, int dev)
@@ -787,6 +803,7 @@ struct DropinComm {
     maxBytes = std::min(capacity,
                         dropinEnvSize("UCCL_LITE_DROPIN_MAX_BYTES", capacity));
     syncCe = dropinEnvBool("UCCL_LITE_DROPIN_SYNC_CE", true);
+    allowCapture = dropinEnvBool("UCCL_LITE_DROPIN_CAPTURE", true);
     if (auto ops = std::getenv("UCCL_LITE_DROPIN_OPS")) {
       std::string s(ops);
       allowAr = s.find("ar") != std::string::npos;
@@ -801,9 +818,10 @@ struct DropinComm {
     if (rank == 0 && (eagerCalls || nativeCalls)) {
       std::fprintf(stderr,
                    "[uccl-lite-dropin] stats ranks=%d dtype=%s eager=%llu "
-                   "captured=0 native=%llu\n",
+                   "captured=%llu native=%llu\n",
                    ranks, ncclType == ncclFloat32 ? "fp32" : "bf16",
                    static_cast<unsigned long long>(eagerCalls),
+                   static_cast<unsigned long long>(capturedCalls),
                    static_cast<unsigned long long>(nativeCalls));
       std::fflush(stderr);
     }
@@ -830,7 +848,8 @@ struct DropinComm {
     local.rank = rank;
     local.pid = getpid();
     local.grouped = grouped;
-    local.ops = int(allowAr) | (int(allowAg) << 1) | (int(allowRs) << 2);
+    local.ops = int(allowAr) | (int(allowAg) << 1) | (int(allowRs) << 2) |
+                (int(allowCapture) << 3);
     local.syncCe = syncCe;
     local.capacity = capacity;
     local.minBytes = minBytes;
@@ -905,7 +924,7 @@ struct DropinComm {
         if (rank)
           agreement = bootstrap::LocalAgreement::attach(peers[0].name, rank,
                                                         ranks, sizeof(Vote));
-        completion = std::make_unique<Event>(device);
+        completion = std::make_shared<Event>(device);
         mapping.identity = agreement->identity();
         mapping.ready = 1;
       } catch (...) {
@@ -956,7 +975,7 @@ struct DropinComm {
       cudaCheck(cudaStreamSynchronize(stream));
       auto topology = inspectTopology(devices);
       auto plan = selectPeerGatherPlan(topology, capacity);
-      peer = std::make_unique<PeerStagedCollectives>(
+      peer = std::make_shared<PeerStagedCollectives>(
           peerId, rank, device, ranks, capacity, scalar, plan);
     } catch (...) {
       ready = false;
@@ -979,21 +998,60 @@ struct DropinComm {
     if (!rank) {
       std::fprintf(stderr,
                    "[uccl-lite-dropin] ready ranks=%d dtype=%s capacity=%zuMiB "
-                   "range=[%zuB..%zuMiB] capture=0 sync_ce=%d\n",
+                   "range=[%zuB..%zuMiB] capture=fp32 sync_ce=%d\n",
                    ranks, dtype == ncclFloat32 ? "fp32" : "bf16",
                    capacity >> 20, minBytes, maxBytes >> 20, int(syncCe));
       std::fflush(stderr);
     }
   }
   void wait(cudaStream_t stream, cudaStreamCaptureStatus capture) {
-    if (recorded)
-      cudaCheck(cudaStreamWaitEvent(
-          stream, completion->event,
-          capture == cudaStreamCaptureStatusNone ? 0 : cudaEventWaitExternal));
+    if (!completion) return;
+    if (capture == cudaStreamCaptureStatusNone) {
+      if (recorded)
+        cudaCheck(cudaStreamWaitEvent(stream, completion->event, 0));
+      return;
+    }
+    using Resources = std::pair<std::shared_ptr<PeerStagedCollectives>,
+                                std::shared_ptr<Event>>;
+    std::shared_ptr<void> resources;
+    if (capture != cudaStreamCaptureStatusNone)
+      resources = std::make_shared<Resources>(peer, completion);
+    captureOrder.before(stream, completion->event, recorded,
+                        std::move(resources));
   }
-  void record(cudaStream_t stream) {
-    cudaCheck(cudaEventRecord(completion->event, stream));
+  void record(cudaStream_t stream,
+              cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone) {
+    if (!completion) return;
+    if (capture == cudaStreamCaptureStatusNone)
+      cudaCheck(cudaEventRecord(completion->event, stream));
+    else
+      captureOrder.after(stream, completion->event);
     recorded = true;
+  }
+  void nativeCompletion(cudaStream_t stream, ncclResult_t result,
+                        cudaStreamCaptureStatus capture) {
+    if (result != ncclSuccess) {
+      localNative = true;
+      return;
+    }
+    if (!completion) return;
+    if (groupDepth)
+      deferDropinCompletion(shared_from_this(), stream);
+    else
+      record(stream, capture);
+  }
+  template <class F>
+  ncclResult_t point(cudaStream_t stream, F fallback) {
+    std::lock_guard<std::mutex> lock(mu);
+    cudaStreamCaptureStatus capture;
+    cudaCheck(cudaStreamIsCapturing(stream, &capture));
+    localNative = true;
+    wait(stream, capture);
+    ++nativeCalls;
+    Internal scope;
+    auto result = fallback();
+    nativeCompletion(stream, result, capture);
+    return result;
   }
   template <class F>
   ncclResult_t dispatch(int op, void const* in, void* out, size_t count,
@@ -1017,20 +1075,25 @@ struct DropinComm {
                       reinterpret_cast<uintptr_t>(in) % scalarBytes == 0 &&
                       reinterpret_cast<uintptr_t>(out) % scalarBytes == 0 &&
                       (!attempted || (peer && dtype == ncclType));
-      Vote local{sequence++,
-                 count,
-                 op,
-                 int(dtype),
-                 int(eligible),
-                 int(localNative || groupDepth ||
-                     capture != cudaStreamCaptureStatusNone)};
+      bool graphSupported = allowCapture && peer && dtype == ncclFloat32;
+      if (capture != cudaStreamCaptureStatusNone)
+        eligible &= graphSupported && count <= (8UL << 20) / scale;
+      Vote local{
+          sequence++,
+          count,
+          op,
+          int(dtype),
+          int(eligible),
+          int(localNative || groupDepth ||
+              (capture != cudaStreamCaptureStatusNone && !graphSupported)),
+          int(capture != cudaStreamCaptureStatusNone)};
       std::array<Vote, 32> votes{};
       agreement->allGather(&local, votes.data());
       accelerate = true;
       for (int r = 0; r < ranks; ++r) {
         auto const& v = votes[r];
         if (v.sequence != local.sequence || v.count != count || v.op != op ||
-            v.dtype != int(dtype))
+            v.dtype != int(dtype) || v.captured != local.captured)
           throw std::invalid_argument("dropin collective metadata mismatch");
         accelerate &= bool(v.eligible);
         disabled |= bool(v.terminal);
@@ -1044,6 +1107,13 @@ struct DropinComm {
     wait(stream, capture);
     if (accelerate && !attempted) lazyInit(dtype, stream);
     if (accelerate && peer && !disabled) {
+      if (capture != cudaStreamCaptureStatusNone) {
+        integration::PeerCapture::enqueue(
+            *peer, {NetworkOperation(op), in, out, count}, stream);
+        record(stream, capture);
+        ++capturedCalls;
+        return ncclSuccess;
+      }
       peer->enqueue(NetworkOperation(op), in, out, count, stream);
       record(stream);
       if (syncCe && count * (dtype == ncclFloat32 ? 4 : 2) *
@@ -1056,18 +1126,57 @@ struct DropinComm {
     ++nativeCalls;
     Internal scope;
     auto result = fallback();
-    // Groups defer native enqueue until GroupEnd; captured native work runs
-    // later at graph launch. Both modes permanently hand off on every rank,
-    // leaving this event frozen at the final eager peer/native completion.
-    if (!disabled && count) {
-      if (result == ncclSuccess)
-        record(stream);
-      else
-        localNative = true;
-    }
+    // Existing peer graphs can still replay after a native handoff. Keep the
+    // shared event current; grouped native work is recorded after GroupEnd.
+    if (count) nativeCompletion(stream, result, capture);
     return result;
   }
 };
+struct DropinGroupCompletion {
+  std::shared_ptr<DropinComm> state;
+  std::vector<cudaStream_t> streams;
+};
+thread_local std::vector<DropinGroupCompletion> pendingDropinCompletions;
+void deferDropinCompletion(std::shared_ptr<DropinComm> state,
+                           cudaStream_t stream) {
+  for (auto& pending : pendingDropinCompletions)
+    if (pending.state == state) {
+      if (std::find(pending.streams.begin(), pending.streams.end(), stream) ==
+          pending.streams.end())
+        pending.streams.push_back(stream);
+      return;
+    }
+  pendingDropinCompletions.push_back({std::move(state), {stream}});
+}
+void finishDropinGroup(ncclResult_t result) {
+  auto pending = std::move(pendingDropinCompletions);
+  pendingDropinCompletions.clear();
+  int previous;
+  cudaCheck(cudaGetDevice(&previous));
+  struct Restore {
+    int device;
+    ~Restore() { cudaSetDevice(device); }
+  } restore{previous};
+  for (auto& p : pending) {
+    auto& state = *p.state;
+    std::lock_guard<std::mutex> lock(state.mu);
+    if (result != ncclSuccess) {
+      state.localNative = true;
+      continue;
+    }
+    cudaCheck(cudaSetDevice(state.device));
+    // Join all grouped streams before publishing one communicator completion.
+    auto stream = p.streams.front();
+    for (size_t i = 1; i < p.streams.size(); ++i) {
+      Event done(state.device);
+      cudaCheck(cudaEventRecord(done.event, p.streams[i]));
+      cudaCheck(cudaStreamWaitEvent(stream, done.event, 0));
+    }
+    cudaStreamCaptureStatus capture;
+    cudaCheck(cudaStreamIsCapturing(stream, &capture));
+    state.record(stream, capture);
+  }
+}
 std::map<ncclComm_t, std::shared_ptr<DropinComm>>& dropinRegistry() {
   // Intentionally leaked at process exit: Python/vLLM workers often exit
   // without calling ncclCommDestroy, after CUDA runtime teardown has started.
@@ -1093,6 +1202,7 @@ void registerDropinExitHook() {
         } catch (...) {
         }
       }
+      integration::releaseCapturedResourcesAtExit();
     });
     return true;
   }();
@@ -1187,14 +1297,7 @@ template <class F>
 ncclResult_t point(ncclComm_t comm, cudaStream_t stream, F fallback) {
   return boundary([&] {
     if (!internalDepth) {
-      if (auto d = lookupDropin(comm)) {
-        std::lock_guard<std::mutex> lock(d->mu);
-        cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
-        cudaCheck(cudaStreamIsCapturing(stream, &cap));
-        d->localNative = true;
-        d->wait(stream, cap);
-        ++d->nativeCalls;
-      }
+      if (auto d = lookupDropin(comm)) return d->point(stream, fallback);
       if (auto state = lookup(comm)) {
         if (state->preparing) throw std::logic_error("ABI preparation active");
         state->beforeNative(stream);
@@ -1530,8 +1633,8 @@ ncclResult_t ucclLiteNcclReport(ncclComm_t comm, char* buffer, size_t* bytes) {
           << (d->disabled ? "true" : "false")
           << ",\"accelerated_resources\":" << (d->peer ? "true" : "false")
           << ",\"accelerated_calls\":" << d->eagerCalls
-          << ",\"captured_calls\":0,\"native_calls\":" << d->nativeCalls
-          << ",\"plans\":[]}";
+          << ",\"captured_calls\":" << d->capturedCalls
+          << ",\"native_calls\":" << d->nativeCalls << ",\"plans\":[]}";
     } else if (!s) {
       out << "{\"automatic_init\":true,\"native_owned\":true,\"accelerated_"
              "resources\":false,\"init_status\":";
@@ -1747,6 +1850,8 @@ ncclResult_t ncclGroupEnd() {
       result = fn();
     }
     if (user && groupDepth) --groupDepth;
+    if (user && !groupDepth && !pendingDropinCompletions.empty())
+      finishDropinGroup(result);
     if (user && !groupDepth && !pendingDropinInitializations.empty()) {
       if (result == ncclSuccess)
         completeDropinInitializations();
@@ -1772,6 +1877,7 @@ ncclResult_t ncclGroupSimulateEnd(ncclSimInfo_t* info) {
     if (user && !groupDepth) {
       pendingInitializations.clear();
       pendingDropinInitializations.clear();
+      pendingDropinCompletions.clear();
     }
     return result;
   });

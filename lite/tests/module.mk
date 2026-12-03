@@ -126,3 +126,10 @@ $(BUILD)/uccl_lite_dropin_check: tests/nccl_mscclpp/dropin.cu $(BUILD)/integrati
 	$(NVCC) $(NVCC_FLAGS) -std=c++17 -Iintegration/nccl_lite/prepared -I$(NCCL_HOME)/include $(MPI_INC) $< -L$(BUILD)/integration -luccl_lite_nccl_prepared_abi -L$(NCCL_HOME)/lib -lnccl -Xlinker=-rpath=$(abspath $(BUILD)/integration) -Xlinker=-rpath=$(NCCL_HOME)/lib $(MPI_LIB) -o $@
 
 gpu-checks: peer-ll-consistency-check nccl-dropin-check
+
+.PHONY: nccl-dropin-graph-check
+nccl-dropin-graph-check: $(BUILD)/uccl_lite_dropin_graph_check
+$(BUILD)/uccl_lite_dropin_graph_check: tests/nccl_mscclpp/dropin_graph.cu $(BUILD)/integration/libuccl_lite_nccl_prepared_abi.so
+	$(NVCC) $(NVCC_FLAGS) -std=c++17 -Iintegration/nccl_lite/prepared -I$(NCCL_HOME)/include $(MPI_INC) $< -L$(BUILD)/integration -luccl_lite_nccl_prepared_abi -L$(NCCL_HOME)/lib -lnccl -Xlinker=-rpath=$(abspath $(BUILD)/integration) -Xlinker=-rpath=$(NCCL_HOME)/lib $(MPI_LIB) -o $@
+
+gpu-checks: nccl-dropin-graph-check
