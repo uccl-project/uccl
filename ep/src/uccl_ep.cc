@@ -316,6 +316,10 @@ std::tuple<nb::object, bool> allocate_rdma_buffer_dlpack(
     CUDA_CHECK(cudaMallocHost(&ptr, alloc_bytes));
     std::memset(ptr, 0, alloc_bytes);
     is_host_allocated = true;
+    fprintf(stderr,
+            "[RDMA] Using pinned host memory for host-staged RDMA "
+            "(device=%d, addr=%p, bytes=%zu)\n",
+            device_index, ptr, alloc_bytes);
   }
 #endif
 
