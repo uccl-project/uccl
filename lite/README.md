@@ -24,6 +24,9 @@ lazily and route supported requests without per-shape qualification.
 
 ## Historical Cross-Machine Summary
 
+Start with the [simplified performance report](benchmarks/simplified-results.md)
+for three focused figures covering collectives, real serving and BF16 workloads.
+
 These measurements describe their recorded source configurations; they do not
 validate later runtime changes or the removal of automatic preparation.
 All results were verified with full element-wise output and guard checks across
@@ -69,4 +72,5 @@ mpirun -np 4 env \
 - [docs/build.md](docs/build.md) — build variables, targets, and test suites.
 - [docs/architecture.md](docs/architecture.md) — directory layout and execution stack.
 - [docs/prepared-nccl-abi.md](docs/prepared-nccl-abi.md) — dynamic drop-in, explicit preparation, and fallback semantics.
+- [benchmarks/simplified-results.md](benchmarks/simplified-results.md) — selected performance figures and measurement notes.
 - [benchmarks/results.md](benchmarks/results.md) — verified cross-machine benchmark results and reproduction steps.

@@ -1,5 +1,8 @@
 # Verified Cross-Machine Benchmark Results
 
+For three focused figures and concise measurement notes, see the
+[simplified performance report](simplified-results.md).
+
 These are historical measurements of the recorded configurations. The
 manifest-based initialization commands below are retained as provenance; their
 tooling is available in the pre-removal revision `a7dfc788`, but no longer in
