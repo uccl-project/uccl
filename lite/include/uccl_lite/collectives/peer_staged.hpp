@@ -40,10 +40,6 @@ class PeerStagedCollectives {
   void prepare();
   void enqueue(NetworkOperation op, void const* input, void* output,
                size_t count, cudaStream_t stream);
-  // Submit directly onto an externally capturing CUDA stream (for pure-device
-  // kernels <= 8 MiB such as peer_ll/peer_direct_sm/peer_ring_sm).
-  void enqueueCapture(NetworkOperation op, void const* input, void* output,
-                      size_t count, cudaStream_t stream);
   // Collective, idle preparation of fixed caller-owned bindings. Input/output
   // storage must remain valid until releaseGraph. The same operation/count
   // sequence is required on every rank; local pointers/aliases may differ.

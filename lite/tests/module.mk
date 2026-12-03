@@ -115,3 +115,14 @@ $(BUILD)/uccl_lite_network_profile_fixture: tests/nccl_mscclpp/network_profile_f
 
 $(BUILD)/uccl_lite_network_prepare_rejection: tests/nccl_mscclpp/network_prepare_rejection.cc | $(BUILD)
 	$(MPICXX) -O2 -std=c++17 -I$(CUDA_HOME)/include -I$(NCCL_HOME)/include $< -L$(CUDA_HOME)/lib64 -lcudart -Wl,-rpath,$(CUDA_HOME)/lib64 -L$(NCCL_HOME)/lib -lnccl -Wl,-rpath,$(NCCL_HOME)/lib -o $@
+
+.PHONY: peer-ll-consistency-check nccl-dropin-check
+peer-ll-consistency-check: $(BUILD)/uccl_lite_peer_ll_consistency_check
+$(BUILD)/uccl_lite_peer_ll_consistency_check: tests/collectives/peer_ll_consistency_check.cu $(BUILD)/collectives/peer_staged.o
+	$(NVCC) $(NVCC_FLAGS) -std=c++17 -Iinclude $(MPI_INC) $< $(BUILD)/collectives/peer_staged.o $(MPI_LIB) $(IB_LIB) -o $@
+
+nccl-dropin-check: $(BUILD)/uccl_lite_dropin_check
+$(BUILD)/uccl_lite_dropin_check: tests/nccl_mscclpp/dropin.cu $(BUILD)/integration/libuccl_lite_nccl_prepared_abi.so
+	$(NVCC) $(NVCC_FLAGS) -std=c++17 -Iintegration/nccl_lite/prepared -I$(NCCL_HOME)/include $(MPI_INC) $< -L$(BUILD)/integration -luccl_lite_nccl_prepared_abi -L$(NCCL_HOME)/lib -lnccl -Xlinker=-rpath=$(abspath $(BUILD)/integration) -Xlinker=-rpath=$(NCCL_HOME)/lib $(MPI_LIB) -o $@
+
+gpu-checks: peer-ll-consistency-check nccl-dropin-check

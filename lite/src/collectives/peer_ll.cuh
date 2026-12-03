@@ -367,16 +367,34 @@ __global__ void __launch_bounds__(Threads)
                                 : 0;
       uint2 localVal =
           loadPairGuarded<Aligned8>(input, localBaseOff, element, count);
-      float sum0 = __uint_as_float(localVal.x);
-      float sum1 = __uint_as_float(localVal.y);
-      int source = rank;
+      float sum0 = 0.0f, sum1 = 0.0f;
+      if constexpr (Operation == NetworkOperation::AllReduce) {
+        // Every replica must use the same floating-point reduction order.
+        // Starting from the local rank produces different answers on inputs
+        // with cancellation, even though all ranks receive the same values.
 #pragma unroll 1
-      for (int delta = 1; delta < ranks; ++delta) {
-        if (--source < 0) source = ranks - 1;
-        uint2 value = localPkts[size_t(source) * bucket.rowPackets + pair].read(
-            generation, -1);
-        sum0 += __uint_as_float(value.x);
-        sum1 += __uint_as_float(value.y);
+        for (int source = 0; source < ranks; ++source) {
+          uint2 value =
+              source == rank
+                  ? localVal
+                  : localPkts[size_t(source) * bucket.rowPackets + pair].read(
+                        generation, -1);
+          sum0 += __uint_as_float(value.x);
+          sum1 += __uint_as_float(value.y);
+        }
+      } else {
+        sum0 = __uint_as_float(localVal.x);
+        sum1 = __uint_as_float(localVal.y);
+        int source = rank;
+#pragma unroll 1
+        for (int delta = 1; delta < ranks; ++delta) {
+          if (--source < 0) source = ranks - 1;
+          uint2 value =
+              localPkts[size_t(source) * bucket.rowPackets + pair].read(
+                  generation, -1);
+          sum0 += __uint_as_float(value.x);
+          sum1 += __uint_as_float(value.y);
+        }
       }
       storePairGuarded<Aligned8>(
           output, 0, element, count,

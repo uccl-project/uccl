@@ -9,10 +9,10 @@
 - `UCCL_LITE_REAL_NCCL=/abs/path/to/libnccl.so.2`: real native NCCL shared library used as the baseline and fallback.
 - `UCCL_LITE_AUTO_INIT=1`: enables opt-in automatic workload preparation during `ncclCommInitRank*`.
 - `UCCL_LITE_AUTO_MANIFEST=/path/to/manifest`: exact list of collective shapes to qualify at communicator initialization.
-- `UCCL_LITE_DROPIN=1`: enables opt-in dynamic drop-in mode for serving engines (such as vLLM) with dynamic token batch sizes, mixed init/metadata dtypes, and CUDA Graph capture (no manifest required).
+- `UCCL_LITE_DROPIN=1`: enables opt-in dynamic drop-in mode for serving engines (such as vLLM) with dynamic token batch sizes, mixed init/metadata dtypes (no manifest required). CUDA Graphs retain native NCCL execution.
   - `UCCL_LITE_DROPIN_CAPACITY` (default `134217728`, 128 MiB): per-rank peer staging capacity in bytes (capped at 1 GiB).
   - `UCCL_LITE_DROPIN_MIN_BYTES` / `UCCL_LITE_DROPIN_MAX_BYTES` (default `4096` / capacity): accelerated message size window.
-  - `UCCL_LITE_DROPIN_CAPTURE` (default `1`): capture pure-GPU peer kernels (`<= 8 MiB`) directly into external CUDA Graphs via `PeerStagedCollectives::enqueueCapture`.
+  - `UCCL_LITE_DROPIN_CAPTURE`: no longer enables peer capture. External capture collectively hands the communicator to native NCCL, including subsequent eager calls, so graph launches participate in NCCL stream ordering.
   - `UCCL_LITE_DROPIN_SYNC_CE` (default `1`): synchronize the stream after `> 8 MiB` Copy-Engine ring collectives so lazy PyTorch `cudaMalloc`/`cuModuleLoad` calls do not contend with the MSCCL++ `ProxyService` thread.
   - `UCCL_LITE_DROPIN_OPS` (default `ar,ag,rs`): comma-separated subset of collectives to accelerate.
 
@@ -76,10 +76,40 @@ reducescatter 64 out 256
   UCCL_LITE_DROPIN=1 \
   vllm serve /path/to/model --tensor-parallel-size 8
   ```
-  `DropinComm` lazily initializes `PeerStagedCollectives` on the first eligible
-  `>= 4 KiB` BF16/FP32 collective (leaving unused communicators such as `ep:0`
-  untouched), forwards mismatched-dtype or out-of-range metadata calls to native
-  NCCL without permanently retiring the communicator, captures `<= 8 MiB`
-  decode collectives into vLLM's CUDA Graphs, and retires cleanly via a
-  LIFO `atexit` hook even if worker processes exit without calling
-  `ncclCommDestroy`.
+  Registration exchanges placement/policy metadata and establishes a CPU
+  agreement channel. Grouped initialization, multiple ranks per process,
+  differing policies, missing shared-memory access, or non-P2P placement retain
+  native ownership without allocating peer staging or starting proxy workers.
+  `PeerStagedCollectives` is still initialized lazily on the first eligible
+  `>= 4 KiB` BF16/FP32 collective.
+
+  Every nonempty collective agrees its route across ranks before dispatch.
+  Eager native fallbacks (such as a different dtype, size, or reduction operator)
+  record completion events before later peer calls, including across streams.
+  A group on any rank, external capture, or a preceding P2P call hands the
+  communicator to native NCCL permanently. Captured work and subsequent eager
+  calls then share NCCL's graph/stream ordering; peer kernels are not inserted
+  into externally owned graphs. The direct runtime's owned `prepareGraph` /
+  `launchGraph` interface remains available.
+
+  The historical graph-accelerated vLLM measurements were recorded before this
+  correctness fix. They do not measure the native graph handoff or the per-call
+  routing agreement introduced here; serving performance needs remeasurement.
+
+## Regression Checks
+
+Build with `make peer-ll-consistency-check nccl-dropin-check`, then run on the
+four-GPU P2P topology (set `UCCL_LITE_REAL_NCCL` to your native library):
+
+```sh
+mpirun -np 4 ./build/uccl_lite_peer_ll_consistency_check
+mpirun -np 4 ./build/uccl_lite_dropin_check streams fp32
+mpirun -np 4 ./build/uccl_lite_dropin_check capture bf16
+mpirun -np 4 ./build/uccl_lite_dropin_check groups fp32
+mpirun -np 4 ./build/uccl_lite_dropin_check group-first bf16
+mpirun -np 4 ./build/uccl_lite_dropin_check mixed-init fp32
+mpirun -np 2 ./build/uccl_lite_dropin_check multi-local fp32
+```
+
+The drop-in check also supports `p2p` and `policy`; all modes accept both
+`fp32` and `bf16`. It asserts full outputs/guards and diagnostic routing counts.

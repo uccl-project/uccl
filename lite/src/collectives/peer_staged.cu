@@ -646,13 +646,6 @@ void PeerStagedCollectives::enqueue(NetworkOperation op, void const* input,
   submit(call, stream);
   record(stream);
 }
-void PeerStagedCollectives::enqueueCapture(NetworkOperation op,
-                                           void const* input, void* output,
-                                           size_t count, cudaStream_t stream) {
-  PeerGraphCall call{op, input, output, count};
-  validate(call);
-  submit(call, stream);
-}
 void PeerStagedCollectives::validate(PeerGraphCall const& call) const {
   auto [op, input, output, count] = call;
   auto& s = *impl_;
