@@ -277,12 +277,13 @@ __global__ void __launch_bounds__(kNumThreads, 1)
       reinterpret_cast<uint64_t*>(tma_buffer + half_hidden_bytes);
   uint32_t tma_phase = 0;
   if (lane_id == 0) {
-    mbarrier_init(tma_mbarrier, 1);
-    fence_view_async_shared();
-    fence_barrier_init();
+    // Check before `mbarrier_init` writes past the end of the slot
     EP_DEVICE_ASSERT(hidden_int4 % 2 == 0 and
                      half_hidden_bytes + sizeof(uint64_t) <=
                          kNumTMABytesPerWarp);
+    mbarrier_init(tma_mbarrier, 1);
+    fence_view_async_shared();
+    fence_barrier_init();
   }
   __syncwarp();
 #endif
@@ -618,6 +619,13 @@ void dispatch(void* recv_x, float* recv_x_scales, int* recv_src_idx,
   // Make sure never OOB
   EP_HOST_ASSERT(static_cast<int64_t>(num_scales) * scale_hidden_stride <
                  std::numeric_limits<int>::max());
+#ifndef DISABLE_SM90_FEATURES
+  // The receiver TMA-loads half a token into a per-warp shared memory slot,
+  // followed by an 8-byte mbarrier (e.g. BF16 hidden <= 8176)
+  EP_HOST_ASSERT(hidden_int4 % 2 == 0 and
+                 (hidden_int4 / 2) * sizeof(int4) + sizeof(uint64_t) <=
+                     kNumTMABytesPerWarp);
+#endif
 #define DISPATCH_LAUNCH_CASE(ranks)                                          \
   {                                                                          \
     auto kernel =                                                            \
