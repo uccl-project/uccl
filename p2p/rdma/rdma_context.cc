@@ -343,18 +343,17 @@ bool RdmaContext::contains_range(uintptr_t outer_addr, size_t outer_size,
 RdmaContext::RegistrationMode RdmaContext::get_registration_mode(
     void* addr) const {
   bool is_gpu = is_gpu_pointer(addr);
-  // Intel RDMA NICs use DMA-BUF for GPU memory registration. Other NICs can
-  // opt in, e.g. hosts without nvidia_peermem where ibv_reg_mr on device
-  // memory fails with EFAULT.
+  // Opt in to DMA-BUF with UCCL_P2P_RDMA_DMABUF=1, e.g. on hosts without
+  // nvidia_peermem where ibv_reg_mr on device memory fails with EFAULT.
   static bool const force_dmabuf = [] {
     char const* env = std::getenv("UCCL_P2P_RDMA_DMABUF");
     return env != nullptr && std::strcmp(env, "1") == 0;
   }();
-  bool use_dmabuf = (is_intel_vendor(vendor_id_) || force_dmabuf) && is_gpu;
+  bool use_dmabuf = force_dmabuf && is_gpu;
   if (use_dmabuf) {
     UCCL_LOG(INFO, UCCL_RDMA)
-        << "GPU memory detected on irdma NIC (vendor=0x" << std::hex
-        << vendor_id_ << std::dec << "), using DMA-BUF registration";
+        << "GPU memory detected on NIC (vendor=0x" << std::hex << vendor_id_
+        << std::dec << "), using DMA-BUF registration";
   }
   return {is_gpu, use_dmabuf};
 }

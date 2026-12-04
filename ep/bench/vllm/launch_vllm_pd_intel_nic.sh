@@ -162,6 +162,7 @@ export VLLM_ENGINE_READY_TIMEOUT_S=3600
 export NCCL_IB_HCA="irdma-mkp0:1"
 export UCCL_IB_HCA="irdma-mkp0:1"
 export UCCL_P2P_RDMA_DEV="irdma-mkp0"
+export UCCL_P2P_RDMA_DMABUF=1
 
 # Network interface for Intel NICs
 export GLOO_SOCKET_IFNAME=eno0
