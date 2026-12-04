@@ -142,8 +142,9 @@ class CxiEndpoint {
   bool fabric_initialized_ = false;
   bool mr_match_events_ = true;  // set from FI_CXI_MR_MATCH_EVENTS
   std::atomic<bool> stop_accept_{false};
-  std::atomic<int32_t> next_send_peer_id_{0};
-  std::atomic<int32_t> next_recv_peer_id_{0};
+  // One counter for connected and accepted peers: both share peers_ and
+  // peer_oob_conn_keys_, so their ids must not overlap.
+  std::atomic<int32_t> next_peer_id_{0};
   std::atomic<int64_t> next_request_id_{0};
 
   fi_info* info_ = nullptr;
@@ -158,8 +159,8 @@ class CxiEndpoint {
   std::shared_ptr<EpollServer> oob_server_;
 
   mutable std::shared_mutex peer_mutex_;
-  std::unordered_map<uint64_t, Peer> peers_;
-  mutable std::shared_mutex peer_oob_conn_keys_mutex_;
+  std::unordered_map<uint64_t, Peer> peers_;            // NIC address per peer
+  mutable std::shared_mutex peer_oob_conn_keys_mutex_;  // TCP key per peer
   std::unordered_map<uint64_t, std::string> peer_oob_conn_keys_;
 
   mutable std::shared_mutex accepted_meta_mutex_;
