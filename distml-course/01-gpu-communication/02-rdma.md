@@ -23,7 +23,7 @@ In my experience, as I pursue extreme performance, the additional level of abstr
 There are three sets of concepts in RDMA programming:
 
 * QP (Queue Pair) and CQ (Completion Queue): the process abstractions for posting work on a connection and checking its completion.
-* WQE (Work Queue Element) and CQE (Completion Queue Entry): the descriptors used to submit verbs and check the execution status of the submitted verbs.
+* WQE (Work Queue Entry) and CQE (Completion Queue Entry): the descriptors used to submit verbs and check the execution status of the submitted verbs.
 * Verbs: the communication primitives/operations issued on the QP. There are roughly five operations: `send`, `recv`, `read`, `write`, and atomics.
 
 Of course, there are tons of connection setup concepts like PD (protection domain), `RTR` (ready to receive), `RTS` (ready to send), AH (address handle), LID (local identifier), GRH (global routing header), QP number, etc., but with long-lived connections and buffers, most of these are only needed once during setup. Therefore, we will skim them whenever needed; you can easily check how they work using other online materials. 
