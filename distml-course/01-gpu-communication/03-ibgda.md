@@ -15,7 +15,7 @@ It was originally integrated into the NVSHMEM product to build a global shared m
 Since then, IBGDA, as well as the GPU-initiated communication enabled by it, has been going viral because of its great flexibility and high performance in handling irregular non-collective workloads.
 
 For example, in EP, only after the GPU kernel finishes the router computation will you know which token gets dispatched to which set of GPU ranks. This routing information is dynamic and resides in GPU memory, while NCCL requires static on-host input; with IBGDA, you can just let the GPU kernel RDMA write the tokens based on the dynamic on-GPU routing information.
-This chapter will cover IBGDA's mechanism, then talk about a variant of IBGDA through a host proxy thread, measure their performance, and briefly talk about EFAGDA from AWS.
+This chapter will cover IBGDA's mechanism, then talk about a variant of IBGDA through a host proxy thread, measure their performance, and briefly talk about EFA-GDA from AWS.
 
 ## IBGDA mechanism
 
