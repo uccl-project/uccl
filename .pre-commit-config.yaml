@@ -12,8 +12,8 @@ repos:
         entry: bash scripts/clang-format.sh
         additional_dependencies: [clang-format==14.0.6]
         types: [file]
-        files: ^(collective|ep|experimental|p2p|include)/.*\.(cpp|cxx|cc|h|hpp|cu|cuh)$
-        exclude: ^(collective/afxdp/lib/|experimental/lite/lite-collective/thirdparty/)
+        files: ^(collective|ep|experimental|lite|p2p|include)/.*\.(cpp|cxx|cc|h|hpp|cu|cuh)$
+        exclude: ^collective/afxdp/lib/
       - id: black
         name: Black (Python)
         language: python

@@ -31,40 +31,52 @@ excluded explicitly. Host-staged GB10 EP/NIXL remains enabled.
 
 ## Current coverage
 
-**185 registered suites: 90 enabled, 95 disabled.** Enabled entries comprise
-74 default-tier suites and 16 opt-in performance benchmarks. These are suite
+**186 registered suites: 101 enabled, 85 disabled.** Enabled entries comprise
+85 default-tier suites and 16 opt-in performance benchmarks. These are suite
 counts, not individual test cases; enabled does not mean passing.
 
 | Enabled family | Entries | What it checks |
 |---|---:|---|
 | `ci.*` | 1 | Selection, inventory, process cleanup and performance comparisons |
-| `p2p.*` | 42 | CPU APIs, registration, IPC, RDMA, compression, notifications and benchmarks |
-| `ep.*` | 22 | Compatibility, synchronization, communication, Triton packing and benchmarks |
+| `p2p.*` | 49 | CPU APIs, registration, IPC, RDMA, compression, notifications and benchmarks |
+| `ep.*` | 24 | Compatibility, synchronization, communication, Triton packing and benchmarks |
+| `lite.cpu` | 1 | 17 planner, topology and bootstrap agreement CPU checks |
 | `mccl.cpu.*` | 4 | MUSA plugin CPU fixtures; no GPU execution |
 | `collective.*` | 14 | Protocols, congestion control, RDMA transport and CUDA utilities |
 | `nixl.*` | 4 | Local IPC and two-node RDMA/NCCL transfers |
 | `build.apptainer_flags` | 1 | GPU-option handling with mocks |
-| `util.*` | 2 | GPU topology and runtime utilities |
+| `util.*` | 3 | GPU topology and runtime utilities |
 
 Full selection before changed-file filtering:
 
 | Target | Default (`cpu,build,integration`) | Opt-in `performance` |
 |---|---:|---:|
-| `cpu` | 34 | 0 |
-| `l4` | 32 | 8 |
-| `gh200` | 32 | 16 |
-| `gb10` | 21 | 6 |
+| `cpu` | 41 | 0 |
+| `l4` | 35 | 8 |
+| `gh200` | 36 | 16 |
+| `gb10` | 23 | 6 |
 
-Target counts overlap. All 34 CPU suites run on GitHub. Seven protocol suites
+Target counts overlap. All 41 CPU suites run on GitHub. Seven protocol suites
 install pinned CUDA headers/runtime for compilation, without requiring a GPU or
 driver. No standalone build-tier entries are enabled.
 
-All 62 entries under `collective/examples/` and `experimental/` are disabled, including
-GIN fixtures built through the experimental tree. The remaining 33 exclusions
+All 41 entries under `collective/examples/` and `experimental/` are disabled, including
+GIN fixtures built through the experimental tree. The remaining 44 exclusions
 cover unavailable devices, unsupported configurations and opted-out fixtures.
 Every exclusion has a reason. Disabled tests cannot be forced with `--tests`.
 Vendored tests are not automatically enrolled; experimental C++/CUDA formatting
 remains checked.
+
+Standalone Lite replaces the deleted `experimental/lite/` inventory.
+`lite.cpu` installs the existing pinned CUDA header/runtime packages, then runs
+`make -C lite BUILD=build/ci-cpu cpu-checks`; it needs no GPU, driver, MPI,
+MSCCL++ or NCCL installation. Its 17 binaries are built and executed, not just
+compiled. `lite.gpu.correctness`, `lite.nccl.native_init` and
+`lite.bench.collectives` are explicitly disabled until CI has standalone Lite
+dependency setup, validated GPU launch commands and, for the benchmark, a
+reviewed baseline. The delayed-NCCL and calibration-profile
+fixtures and the offline historical-figure renderer are registered as support
+sources. No previously enabled suite was disabled by this inventory migration.
 
 Use `catalog.py list` for the inventory or `catalog.py plan --full` for the
 current default selection. [Latest results](reports/latest.csv) include suite timings and performance.
