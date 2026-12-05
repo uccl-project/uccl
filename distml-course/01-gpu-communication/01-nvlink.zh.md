@@ -115,7 +115,7 @@ Write tile 2, increment ready.    →   Wait for ready == 2, then read tile 2.
 
 * **[LL8](https://github.com/microsoft/mscclpp/blob/feda3385954a1558cbfb1afd6356bcd744bbce8c/include/mscclpp/packet_device.hpp)** 把一个4字节的数据和一个4字节的编号打包进一个对齐的8字节的传输包。这个编号也叫*epoch*。GPU 1一次load就能同时读到两个字段，因此即使数据没有变化，也能区分`(42, 1)`和`(42, 2)`。
 * **[LL128](https://github.com/NVIDIA/nccl/blob/master/src/device/prims_ll128.h)** 在一个128字节的数据块（line）中，用一个8字节的epoch来标记120字节的数据。GPU 1会等到epoch符合预期，再使用这个数据块。这要求GPU 1看到新标记时，前面的120字节的数据也已经全部可见。NVLink的最小传输单元至少为128字节，因此可以满足这一条件。
-* **Sentinel[^9]** 是一种预留值，用来表示“空”。如果数据都是正整数，就可以把0留作sentinel：接收端读取并使用每个非零值后，再把对应位置重置为0。以上三种方式仍然需要应答机制，或者通过调度保证GPU 0不会覆盖尚未读取的数据。
+* **Sentinel[^9]** 是一种预留值，用来表示“空”。如果数据都是正整数，就可以把0留作sentinel：接收端读取并使用每个非零值后，再把对应槽位重置为0。以上三种方式仍然需要应答机制，或者通过调度保证GPU 0不会覆盖尚未读取的数据。
 
 下表展示了我们的实测结果。2块GB300上各运行一个warp，双方每次发送**120字节**数据，相当于一个LL128数据块的有效载荷，或30个LL8传送包。GPU 1收到完整消息后再回复。Round-trip time（RTT）包含轮询、payload检查和sentinel重置的时间，但不包含kernel启动。两项GB300 benchmark都先预热256次，再运行五组测试，每组8,192次round trip，最后取五组平均值的中位数。[四种协议的CUDA benchmark](/distml/01-gpu-communication/code/01-sync.cu) · [测试结果](/distml/01-gpu-communication/code/01-sync.csv)
 
@@ -124,7 +124,7 @@ Write tile 2, increment ready.    →   Wait for ready == 2, then read tile 2.
 | Release/acquire counter | **8.30 µs** | `ready`达到当前tile的编号。 | 一个独立signal可以覆盖整个tile。 |
 | LL8 | **3.06 µs** | 一次load同时返回4字节的数据和它的4字节的epoch。 | 每个数值到达后都能立即使用，但传输包只有一半空间存放数据。 |
 | LL128 | **3.42 µs** | 一个8字节epoch把120字节的数据标记为完成。 | 传输包的93.75%用于存放数据，但通信路径必须保证数据先于标记或与标记同时可见。 |
-| Sentinel | **4.86 µs** | 对应位置从“空”变成合法值。 | 不需要标记字节，但必须预留一种比特模式，并在使用后重置每个位置。 |
+| Sentinel | **4.86 µs** | 对应槽位从“空”变成合法值。 | 不需要标记字节，但必须预留一种比特模式，并在使用后重置每个槽位。 |
 
 ## 小结
 
