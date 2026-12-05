@@ -117,7 +117,7 @@ Write tile 2, increment ready.    →   Wait for ready == 2, then read tile 2.
 * **[LL128](https://github.com/NVIDIA/nccl/blob/master/src/device/prims_ll128.h)** 在一个128字节的数据块（line）中，用一个8字节的epoch来标记120字节的数据。GPU 1会等到epoch符合预期，再使用这个数据块。这要求GPU 1看到新标记时，前面的120字节的数据也已经全部可见。NVLink的最小传输单元至少为128字节，因此可以满足这一条件。
 * **Sentinel[^9]** 是一种预留值，用来表示“空”。如果数据都是正整数，就可以把0留作sentinel：接收端读取并使用每个非零值后，再把对应位置重置为0。以上三种方式仍然需要应答机制，或者通过调度保证GPU 0不会覆盖尚未读取的数据。
 
-下表展示了我们的实测结果。2块GB300上各运行一个warp，双方每次发送**120字节**数据，相当于一个LL128数据块的有效载荷，或30个LL8传送包。GPU 1收到完整消息后再回复。Round-trip time（RTT）包含轮询、有效载荷检查和sentinel重置的时间，但不包含kernel启动。两项GB300 benchmark都先预热256次，再运行五组测试，每组8,192次round trip，最后取五组平均值的中位数。[四种协议的CUDA benchmark](/distml/01-gpu-communication/code/01-sync.cu) · [测试结果](/distml/01-gpu-communication/code/01-sync.csv)
+下表展示了我们的实测结果。2块GB300上各运行一个warp，双方每次发送**120字节**数据，相当于一个LL128数据块的有效载荷，或30个LL8传送包。GPU 1收到完整消息后再回复。Round-trip time（RTT）包含轮询、payload检查和sentinel重置的时间，但不包含kernel启动。两项GB300 benchmark都先预热256次，再运行五组测试，每组8,192次round trip，最后取五组平均值的中位数。[四种协议的CUDA benchmark](/distml/01-gpu-communication/code/01-sync.cu) · [测试结果](/distml/01-gpu-communication/code/01-sync.csv)
 
 | 方法 | 实测RTT | GPU 1如何判断数据已经到达 | 优缺点 |
 | --- | ---: | --- | --- |
