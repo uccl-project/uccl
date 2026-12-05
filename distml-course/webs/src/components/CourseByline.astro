@@ -8,6 +8,15 @@ interface Props {
 }
 
 const { author, completed, language = "en" } = Astro.props;
+const authorLinks = new Map([
+  ["Yang Zhou", "https://yangzhou1997.github.io/"],
+  ["UCCL", "https://github.com/uccl-project/uccl"],
+  ["Zhiying Xu", "https://xuzhiying9510.github.io/"],
+]);
+const authorParts = author.split(/(Yang Zhou|UCCL|Zhiying Xu)/).map((text) => ({
+  text,
+  href: authorLinks.get(text),
+}));
 const formattedDate = completed
   ? new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
       month: language === "zh" ? "long" : "short",
@@ -18,5 +27,5 @@ const formattedDate = completed
 ---
 
 <p class="course-byline">
-  {language === "zh" ? "作者：" : "By "}{author}{completed && <> · <time datetime={completed}>{formattedDate}</time></>}
+  {language === "zh" ? "作者：" : "By "}{authorParts.map(({ text, href }) => href ? <a href={href}>{text}</a> : text)}{completed && <> · <time datetime={completed}>{formattedDate}</time></>}
 </p>

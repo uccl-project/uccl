@@ -241,6 +241,12 @@ html {
   font-size: 0.9375rem;
   line-height: 1.6;
 }
+.distml-course .course-byline a,
+.distml-course .course-byline a:hover {
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+}
 .course-lead {
   color: var(--course-muted);
   font-size: 1.2rem;
