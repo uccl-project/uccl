@@ -190,8 +190,8 @@ def _install_fake_empty(monkeypatch):
 def _cached_intranode_handle():
     return (
         _FakeTensor((2, 2)),
-        _FakeTensor((2, 2)),
-        _FakeTensor((2, 2)),
+        _FakeTensor((2, 1)),  # (ranks, channels): _FakeConfig has one channel
+        _FakeTensor((2, 1)),
         2,
         _FakeTensor((2,)),
         _FakeTensor((3, 2)),
