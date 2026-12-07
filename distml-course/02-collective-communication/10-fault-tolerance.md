@@ -18,3 +18,5 @@ We will cover:
 * **Communicator recovery:** Rebuilding the communicator after a rank failure and resuming communication.
 
 Stay tuned for the full chapter!
+
+<video class="block mx-auto" src="/distml/media/remy.mp4" autoplay loop muted playsinline width="480" aria-label="Remy animation"></video>

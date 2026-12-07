@@ -121,7 +121,7 @@ NCCL是怎样处理这个问题的呢？它会通过多种方式触发一次PCIe
 
 ## 实际性能
 
-最后，我们来看一些RDMA实测数据。在做性能优化时，对这些数据有个基本认识会很有帮助。测试使用两台机器，每台各有一块GH200 GPU，使用`mlx5_0`端口1上的一个RC QP，以及一块400 Gb/s的NVIDIA CX7 InfiniBand网卡，实际启用的MTU为4096字节。我们运行[perftest](https://github.com/linux-rdma/perftest)，两端都使用CUDA显存buffer（`--use_cuda=0`），并把每个进程绑定到一个CPU核心上。[测试脚本](/distml/01-gpu-communication/code/02-bench.py)
+最后，我们来看一些RDMA实测数据。在做性能优化时，对这些数据有个基本认识会很有帮助。测试使用两台机器，每台各有一块GH200 GPU，使用`mlx5_0`端口1上的一个RC QP，以及一块400 Gb/s的NVIDIA CX7 InfiniBand网卡，实际启用的MTU为4096字节。我们运行[perftest](https://github.com/linux-rdma/perftest)，两端都使用CUDA显存buffer（`--use_cuda=0`），并把每个进程绑定到一个CPU核心上。[测试脚本](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/02-bench.py)
 
 **带宽与在途数据量的关系（每次write完成后再提交下一次write）：**
 
@@ -129,12 +129,12 @@ NCCL是怎样处理这个问题的呢？它会通过多种方式触发一次PCIe
   <img class="course-diagram" src="/distml/01-gpu-communication/images/02-bandwidth.png" width="3200" height="1472" loading="lazy" decoding="async" alt="GPU-to-GPU bandwidth with one outstanding RDMA write rises from 8.96 Gb/s at 4 KiB to 368.26 Gb/s at 4 MiB and 387.59 Gb/s at 1 GiB." />
 </a>
 
-* 在没有拥塞的网络中，消息越大，通常越容易获得更高的带宽，直到消息足够大、能够用满链路为止。运行`ib_write_bw -q 1 -t 1 -l 1 -Q 1 -I 0`时，发送端会等每次write完成后，再提交下一次write。因此，图中横轴的在途数据量，就等于单次write的大小。4 KiB消息的带宽为9.0 Gb/s，256 KiB时为158.9 Gb/s，4 MiB时达到368.3 Gb/s。单次写入1 GiB（1,073,741,824字节）时，我们测得387.59 Gb/s。[原始测试数据](/distml/01-gpu-communication/code/02-bandwidth.csv)还记录了每个数据点的迭代次数。
+* 在没有拥塞的网络中，消息越大，通常越容易获得更高的带宽，直到消息足够大、能够用满链路为止。运行`ib_write_bw -q 1 -t 1 -l 1 -Q 1 -I 0`时，发送端会等每次write完成后，再提交下一次write。因此，图中横轴的在途数据量，就等于单次write的大小。4 KiB消息的带宽为9.0 Gb/s，256 KiB时为158.9 Gb/s，4 MiB时达到368.3 Gb/s。单次写入1 GiB（1,073,741,824字节）时，我们测得387.59 Gb/s。[原始测试数据](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/02-bandwidth.csv)还记录了每个数据点的迭代次数。
 * BDP（Bandwidth-Delay Product，带宽时延积）可以帮我们粗略估算：要让链路一直有数据可传、达到线速，需要保持多少数据正在传输中。在400 Gb/s带宽下，每1微秒的往返时延，对应50 KB在途数据。可以用一次大的write，也可以用多次小的write凑够这个数据量，前提是CPU提交请求的速度足够快。
 
 **时延：** RDMA数据包经过的交换机跳数越多，小消息的时延就越高。我们的测试环境使用4 KiB MTU。根据eRPC的NSDI论文[^erpc]，在ConnectX-5以太网上，一次32字节请求与回复的往返时延中位数为2.3 µs，每经过一次交换机的三层转发，大约增加300 ns。对于长距离传输，两块RDMA网卡之间的物理距离和光在光纤中的传播速度决定了传播时延，单向每公里大约为5 µs。
 
-在两台GH200机器上，我们针对不同消息大小运行`ib_write_lat --write_with_imm --use_cuda=0 -I 0 -n 10000`[^perftest-latency]。这里使用`write-with-immediate`，因为perftest在使用CUDA buffer进行这项时延测试时要求这样做。一块网卡先向对方GPU显存写入数据，对方看到接收CQE后，再发起一次同样大小的write，把数据写回来。工具把这个往返时延除以二，作为单次write的时延估计值，其中也包含主机轮询和提交请求所花的时间。[测试结果](/distml/01-gpu-communication/code/02-latency.csv)
+在两台GH200机器上，我们针对不同消息大小运行`ib_write_lat --write_with_imm --use_cuda=0 -I 0 -n 10000`[^perftest-latency]。这里使用`write-with-immediate`，因为perftest在使用CUDA buffer进行这项时延测试时要求这样做。一块网卡先向对方GPU显存写入数据，对方看到接收CQE后，再发起一次同样大小的write，把数据写回来。工具把这个往返时延除以二，作为单次write的时延估计值，其中也包含主机轮询和提交请求所花的时间。[测试结果](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/02-latency.csv)
 
 | 写入大小 | RTT/2中位数（µs） | RTT/2的p99（µs） |
 | --- | ---: | ---: |
@@ -150,7 +150,7 @@ NCCL是怎样处理这个问题的呢？它会通过多种方式触发一次PCIe
 | 1 | 32 | 4.42 |
 | 32 | 32 | 18.36 |
 
-每一行都是[三次测试](/distml/01-gpu-communication/code/02-posting.csv)结果的中位数。每次使用`ib_write_bw --use_old_post_send -s 8 -t 128 -I 0 --use_cuda=0`执行100万次write。在CQE生成频率相同的情况下，把请求串起来批量提交，速率提高到了原来的4.1倍。这里测量的是每秒**完成**的write数量，由同一个thread负责提交和轮询，因此结果不仅取决于CPU提交请求的速度，也包含网卡和网络传输的影响。
+每一行都是[三次测试](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/02-posting.csv)结果的中位数。每次使用`ib_write_bw --use_old_post_send -s 8 -t 128 -I 0 --use_cuda=0`执行100万次write。在CQE生成频率相同的情况下，把请求串起来批量提交，速率提高到了原来的4.1倍。这里测量的是每秒**完成**的write数量，由同一个thread负责提交和轮询，因此结果不仅取决于CPU提交请求的速度，也包含网卡和网络传输的影响。
 
 **进阶技巧：**
 

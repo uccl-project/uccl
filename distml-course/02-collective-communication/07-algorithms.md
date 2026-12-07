@@ -18,5 +18,8 @@ We will cover:
 * **All-to-all algorithms:** Scheduling exchanges between every pair of ranks.
 * **Topology-aware scheduling:** Mapping communication onto the available GPU and network links.
 * **Communication cost models:** Comparing latency, transferred bytes, and bandwidth requirements.
+* **Bottleneck analysis:** Identifying whether NVLink or RDMA limits collective throughput from link capacity and communication volume.
 
 Stay tuned for the full chapter!
+
+<video class="block mx-auto" src="/distml/media/remy.mp4" autoplay loop muted playsinline width="480" aria-label="Remy animation"></video>

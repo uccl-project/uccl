@@ -136,7 +136,7 @@ CPU proxy让GPU仍然可以发起通信，同时把控制网卡的工作交给CP
 
 结果表明，UCCL-EP的FIFO在GH200上取得了最高吞吐量。更重要的是，一个设计良好的FIFO队列，每秒可以处理几千万到几亿次操作，足以支撑实际应用中的RDMA verb提交速率。
 例如，在DeepSeek V3的EP场景中，token大小为7 KB，要用满400 Gb/s带宽，需要每秒提交714万次verb。即使每次写入一个7 KB的token后，都额外提交一次atomics来通知接收端，也只需要每秒提交1,428万次verb，就能达到线速。
-[CSV数据](/distml/01-gpu-communication/code/03-fifo.csv)和[测试代码](/distml/01-gpu-communication/code/03-fifo-bench.cu)提供了每次运行的结果和验证代码。
+[CSV数据](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/03-fifo.csv)和[测试代码](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/03-fifo-bench.cu)提供了每次运行的结果和验证代码。
 
 ## 实际性能
 
@@ -160,7 +160,7 @@ IBGDA的实际网络性能究竟如何？这既取决于指令传递路径，也
 * <u>CTA模式：</u>每个CTA内部的warp共享一个QP。使用256个warp时，共有32个CTA和32个QP。
 * <u>Warp（exclusive）模式：</u>每个warp使用独立的QP，因此256个warp对应256个QP。由于只有lane 0提交请求，这里采用的是独占模式，而不是整个warp协作执行。
 
-Proxy路径通过批量提交，把请求提交和完成通知处理的开销分摊到多次write上。每种方案都使用4个绑定到CPU核心的thread和4个QP，每次`ibv_post_send`最多提交32次write，每个QP最多有256次尚未完成的write。每批最后一次write会请求完成通知。这里有意让各条曲线使用不同数量的QP，因为我们比较的是不同配置，而不是相同资源配额下的性能。[CSV数据](/distml/01-gpu-communication/code/03-network.csv)和[CUDA测试代码](/distml/01-gpu-communication/code/03-network-kernel.cu)提供了测试结果和实现。
+Proxy路径通过批量提交，把请求提交和完成通知处理的开销分摊到多次write上。每种方案都使用4个绑定到CPU核心的thread和4个QP，每次`ibv_post_send`最多提交32次write，每个QP最多有256次尚未完成的write。每批最后一次write会请求完成通知。这里有意让各条曲线使用不同数量的QP，因为我们比较的是不同配置，而不是相同资源配额下的性能。[CSV数据](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/03-network.csv)和[CUDA测试代码](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/03-network-kernel.cu)提供了测试结果和实现。
 
 <a href="/distml/01-gpu-communication/images/03-message-rate.png" aria-label="Open the message-rate figure at full resolution">
   <img class="course-diagram" src="/distml/01-gpu-communication/images/03-message-rate.png" width="3200" height="1472" loading="lazy" decoding="async" alt="Completed eight-byte RDMA writes per second versus producer warps, comparing GPU-wide, CTA-shared, and dedicated-warp QPs with two four-thread CPU proxy designs. Every path uses up to eight warps per CTA and one posting lane per warp." />

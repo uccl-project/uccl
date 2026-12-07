@@ -14,8 +14,12 @@ type: overview
 例如，GPT-6 Astra[^1]在约10万块NVIDIA NVL72 GB300 GPU上进行训练；Kimi K3[^2]在16个NVIDIA DGX Spark上部署推理。
 
 <div class="figure-pair">
-  <img src="/distml/00-overview/images/00-pretraining-gpus.png" alt="Jensen Huang reports that GPT-6 Astra trained on roughly 100,000 NVIDIA Grace Blackwell GPUs." width="400"/>
-  <img src="/distml/00-overview/images/00-serving-gpus.png" alt="llmwish.open reports serving Kimi K3 on 16 NVIDIA GB10 systems and shows the DGX Spark setup." width="400"/>
+  <a href="/distml/00-overview/images/00-pretraining-gpus.png" aria-label="查看训练 GPU 截图原图">
+    <img src="/distml/00-overview/images/00-pretraining-gpus.png" alt="Jensen Huang reports that GPT-6 Astra trained on roughly 100,000 NVIDIA Grace Blackwell GPUs." width="400"/>
+  </a>
+  <a href="/distml/00-overview/images/00-serving-gpus.png" aria-label="查看推理 GPU 截图原图">
+    <img src="/distml/00-overview/images/00-serving-gpus.png" alt="llmwish.open reports serving Kimi K3 on 16 NVIDIA GB10 systems and shows the DGX Spark setup." width="400"/>
+  </a>
 </div>
 
 分布式机器学习系统显然已成为了LLM infra的核心部分。然而，十年前课堂上学到的计算机网络知识，距离今天真正需要搭建的LLM infra，已经出现了巨大的缺口。本课程的目的，就在于补上这块缺口。这个课有三个特点：1）总结了UCCL通信系统开发者多年的一线经验；2）展示了许多实践技巧，这些已经在工业界得到验证，却很少见于公开资料；3）在讲概念的同时，还提供了代码，并尽可能用代码解释问题。如果你在准备头部AI Lab的面试，或者想深入研究LLM infra，又或者单纯喂给你的coding agent，这门课程都会有所帮助。根据分布式机器学习系统的难点出发，我们把课程分成五个部分：

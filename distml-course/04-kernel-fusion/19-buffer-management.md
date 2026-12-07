@@ -17,3 +17,5 @@ We will cover:
 * **Double buffering:** Letting communication fill one buffer while computation consumes the other, with signals to make reuse safe.
 
 Stay tuned for the full chapter!
+
+<video class="block mx-auto" src="/distml/media/remy.mp4" autoplay loop muted playsinline width="480" aria-label="Remy animation"></video>

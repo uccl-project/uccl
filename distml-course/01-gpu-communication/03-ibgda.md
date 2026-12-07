@@ -127,7 +127,7 @@ All three designs use one, two, or four CPU proxies. NCCL and UCCL-EP have one F
 
 The results show that the UCCL-EP FIFO achieves the highest throughput on GH200; but more importantly, a well-designed FIFO queue can sustain dozens to hundreds of Mops/s, fast enough to sustain the RDMA verb issuing rate in practice. 
 For example, in the DeepSeek V3 EP scenario, 400Gb/s bandwidth with 7KB tokens requires a 7.14 Mops/s verb issuing rate; even if we use an atomic verb for each 7KB token write for notification, it only requires a 14.28 Mops/s verb issuing rate to saturate the line rate. 
-The [CSV](/distml/01-gpu-communication/code/03-fifo.csv) and [benchmark](/distml/01-gpu-communication/code/03-fifo-bench.cu) provide the per-run results and validation code.
+The [CSV](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/03-fifo.csv) and [benchmark](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/03-fifo-bench.cu) provide the per-run results and validation code.
 
 ## Practical performance numbers
 
@@ -150,7 +150,7 @@ All four paths approach link bandwidth for large messages, while their control c
 * <u>CTA mode:</u> Warps within each CTA share a QP. At 256 warps, there are 32 CTAs and 32 QPs.
 * <u>Warp (exclusive) mode:</u> Each warp has a dedicated QP, giving 256 QPs at 256 warps. Only lane 0 posts, so this uses exclusive ownership, not cooperative warp execution.
 
-The proxy paths use batching to spread posting and completion costs across writes. Each has four pinned CPU threads and four QPs, with up to 32 writes per `ibv_post_send` and 256 outstanding writes per QP. The last write in each batch is signaled. QP counts intentionally differ across the curves; this compares configurations rather than equal resource budgets. The [CSV](/distml/01-gpu-communication/code/03-network.csv) and [CUDA benchmark](/distml/01-gpu-communication/code/03-network-kernel.cu) contain the measurements and implementation.
+The proxy paths use batching to spread posting and completion costs across writes. Each has four pinned CPU threads and four QPs, with up to 32 writes per `ibv_post_send` and 256 outstanding writes per QP. The last write in each batch is signaled. QP counts intentionally differ across the curves; this compares configurations rather than equal resource budgets. The [CSV](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/03-network.csv) and [CUDA benchmark](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/03-network-kernel.cu) contain the measurements and implementation.
 
 <a href="/distml/01-gpu-communication/images/03-message-rate.png" aria-label="Open the message-rate figure at full resolution">
   <img class="course-diagram" src="/distml/01-gpu-communication/images/03-message-rate.png" width="3200" height="1472" loading="lazy" decoding="async" alt="Completed eight-byte RDMA writes per second versus producer warps, comparing GPU-wide, CTA-shared, and dedicated-warp QPs with two four-thread CPU proxy designs. Every path uses up to eight warps per CTA and one posting lane per warp." />
