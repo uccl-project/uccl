@@ -127,7 +127,7 @@ Internally, the RDMA NIC hardware has a packet acknowledgment mechanism that let
 
 ## Practical performance numbers
 
-Finally, let's look at some real RDMA performance numbers that are very useful in performance engineering. Here, we used one GH200 GPU on each of two machines, one RC QP on `mlx5_0` port 1, and a 400 Gb/s NVIDIA CX7 InfiniBand NIC with an active MTU of 4096 bytes. We ran [perftest](https://github.com/linux-rdma/perftest) with CUDA device buffers on both ends (`--use_cuda=0`) and pinned each process to a CPU core. [Benchmark runner](/distml/01-gpu-communication/code/02-bench.py)
+Finally, let's look at some real RDMA performance numbers that are very useful in performance engineering. Here, we used one GH200 GPU on each of two machines, one RC QP on `mlx5_0` port 1, and a 400 Gb/s NVIDIA CX7 InfiniBand NIC with an active MTU of 4096 bytes. We ran [perftest](https://github.com/linux-rdma/perftest) with CUDA device buffers on both ends (`--use_cuda=0`) and pinned each process to a CPU core. [Benchmark runner](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/02-bench.py)
 
 **Achievable bandwidth vs. inflight bytes (one outstanding write):**
 
@@ -135,12 +135,12 @@ Finally, let's look at some real RDMA performance numbers that are very useful i
   <img class="course-diagram" src="/distml/01-gpu-communication/images/02-bandwidth.png" width="3200" height="1472" loading="lazy" decoding="async" alt="GPU-to-GPU bandwidth with one outstanding RDMA write rises from 8.96 Gb/s at 4 KiB to 368.26 Gb/s at 4 MiB and 387.59 Gb/s at 1 GiB." />
 </a>
 
-* In a congestion-free network, the achievable bandwidth usually depends on the message size until the message is large enough to saturate the link. With `ib_write_bw -q 1 -t 1 -l 1 -Q 1 -I 0`, the sender waits for each write to complete before posting the next one. The inflight bytes on the x-axis therefore equal the size of one write. We got 9.0 Gb/s at 4 KiB, 158.9 Gb/s at 256 KiB, and 368.3 Gb/s at 4 MiB. With a single 1 GiB (1,073,741,824 bytes) write, we got 387.59 Gb/s. The [underlying measurements](/distml/01-gpu-communication/code/02-bandwidth.csv) include the iteration count for each point.
+* In a congestion-free network, the achievable bandwidth usually depends on the message size until the message is large enough to saturate the link. With `ib_write_bw -q 1 -t 1 -l 1 -Q 1 -I 0`, the sender waits for each write to complete before posting the next one. The inflight bytes on the x-axis therefore equal the size of one write. We got 9.0 Gb/s at 4 KiB, 158.9 Gb/s at 256 KiB, and 368.3 Gb/s at 4 MiB. With a single 1 GiB (1,073,741,824 bytes) write, we got 387.59 Gb/s. The [underlying measurements](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/02-bandwidth.csv) include the iteration count for each point.
 * BDP (bandwidth-delay product) is a back-of-the-envelope approximation telling you how many bytes you need in flight to keep the link busy, thus achieving line rate. At 400 Gb/s, every microsecond of round-trip time corresponds to 50 KB in flight. You can cover that with one large write or many small ones, provided the CPU can post them fast enough.
 
 **Latency:** Small-message latency will increase with the number of switch hops the RDMA packet traverses. In our testbed, the RDMA link used a 4 KiB MTU. According to the eRPC NSDI paper [^erpc], a 32-byte request and reply took 2.3 µs at the median on ConnectX-5 Ethernet, and the switch added about 300 ns each time a layer-3 packet crossed it. Note that for long distances, the physical distance between the two RDMA NICs and the speed of light in fiber determine the propagation latency, which is about 5 µs/km one way.
 
-On the two GH200s, we ran `ib_write_lat --write_with_imm --use_cuda=0 -I 0 -n 10000` [^perftest-latency] at each size. We used `write-with-immediate` because perftest requires it for this latency test with CUDA buffers. One NIC writes to the peer's GPU memory. When the peer sees the receive CQE, it posts a `write` of the same size back. The tool divides the ping-pong round-trip time by two to estimate the latency of one write. That estimate includes the time the hosts spend polling and posting. [Results](/distml/01-gpu-communication/code/02-latency.csv)
+On the two GH200s, we ran `ib_write_lat --write_with_imm --use_cuda=0 -I 0 -n 10000` [^perftest-latency] at each size. We used `write-with-immediate` because perftest requires it for this latency test with CUDA buffers. One NIC writes to the peer's GPU memory. When the peer sees the receive CQE, it posts a `write` of the same size back. The tool divides the ping-pong round-trip time by two to estimate the latency of one write. That estimate includes the time the hosts spend polling and posting. [Results](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/02-latency.csv)
 
 | Write size | Median RTT/2 (µs) | p99 RTT/2 (µs) |
 | --- | ---: | ---: |
@@ -156,7 +156,7 @@ On the two GH200s, we ran `ib_write_lat --write_with_imm --use_cuda=0 -I 0 -n 10
 | 1 | 32 | 4.42 |
 | 32 | 32 | 18.36 |
 
-Each row is the median of [three runs](/distml/01-gpu-communication/code/02-posting.csv) of one million writes with `ib_write_bw --use_old_post_send -s 8 -t 128 -I 0 --use_cuda=0`. With the same CQ moderation, chaining the requests gave us 4.1× the rate. These are completed writes per second with one thread both posting and polling, so the number includes the work of the NIC and the fabric too.
+Each row is the median of [three runs](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/02-posting.csv) of one million writes with `ib_write_bw --use_old_post_send -s 8 -t 128 -I 0 --use_cuda=0`. With the same CQ moderation, chaining the requests gave us 4.1× the rate. These are completed writes per second with one thread both posting and polling, so the number includes the work of the NIC and the fabric too.
 
 **Advanced techniques:**
 

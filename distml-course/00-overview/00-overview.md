@@ -14,8 +14,12 @@ In these workloads, multiple GPUs or accelerators interconnected via communicati
 Examples include training GPT-6 Astra [^1] on ~100K NVIDIA NVL72 GB300 GPUs and serving Kimi K3 [^2] on 16 NVIDIA DGX Spark systems.
 
 <div class="figure-pair">
-  <img src="/distml/00-overview/images/00-pretraining-gpus.png" alt="Jensen Huang reports that GPT-6 Astra trained on roughly 100,000 NVIDIA Grace Blackwell GPUs." width="400"/>
-  <img src="/distml/00-overview/images/00-serving-gpus.png" alt="llmwish.open reports serving Kimi K3 on 16 NVIDIA GB10 systems and shows the DGX Spark setup." width="400"/>
+  <a href="/distml/00-overview/images/00-pretraining-gpus.png" aria-label="Open the training GPU screenshot at full resolution">
+    <img src="/distml/00-overview/images/00-pretraining-gpus.png" alt="Jensen Huang reports that GPT-6 Astra trained on roughly 100,000 NVIDIA Grace Blackwell GPUs." width="400"/>
+  </a>
+  <a href="/distml/00-overview/images/00-serving-gpus.png" aria-label="Open the serving GPU screenshot at full resolution">
+    <img src="/distml/00-overview/images/00-serving-gpus.png" alt="llmwish.open reports serving Kimi K3 on 16 NVIDIA GB10 systems and shows the DGX Spark setup." width="400"/>
+  </a>
 </div>
 
 Distributed ML is apparently becoming one of the most critical pieces of efficient LLM infrastructure.

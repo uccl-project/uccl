@@ -18,3 +18,5 @@ We will cover:
 * **e2e example: impl & optimization:** Implementing and profiling a baseline, tuning overlap and resource allocation, and measuring end-to-end performance.
 
 Stay tuned for the full chapter!
+
+<video class="block mx-auto" src="/distml/media/remy.mp4" autoplay loop muted playsinline width="480" aria-label="Remy animation"></video>

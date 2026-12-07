@@ -19,3 +19,5 @@ We will cover:
 * **Performance measurement:** Comparing available results and the configurations behind them.
 
 Stay tuned for the full chapter!
+
+<video class="block mx-auto" src="/distml/media/remy.mp4" autoplay loop muted playsinline width="480" aria-label="Remy animation"></video>

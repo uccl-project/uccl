@@ -17,7 +17,7 @@ Scale-up域的目标，是用尽可能高的带宽连接几块到几十块GPU。
 * AMD的八卡MI300X平台[^2]使用直连的Infinity Fabric。GPU A与GPU B之间的单向带宽最高为64 GB/s；它还可以同时与其他七块GPU通信，总带宽达到7 × 64 = 448 GB/s。
 * AMD新的[Helios](https://www.amd.com/en/products/rackscale-solutions/helios.html)平台则使用基于以太网交换机的UALink网络。
 
-![](/distml/01-gpu-communication/images/01-topologies.png)
+[![NVIDIA DGX H100 与 AMD MI300X 的 Scale-up 拓扑。](/distml/01-gpu-communication/images/01-topologies.png)](/distml/01-gpu-communication/images/01-topologies.png)
 
 GPU可以通过Scale-up域读写其他GPU的显存，就像读写本地显存一样。下表列出了不同代际GPU的Scale-up域的数据，表中的Scale-up带宽是单块GPU的收发带宽总和。以NVIDIA GB300的NVLink 5为例[^3]，每块GPU的双向带宽是1.8 TB/s，也就是每个方向900 GB/s。它共有18条NVLink，每条双向带宽为100 GB/s。因此，从GPU 0向GPU 1传输数据时，理论上限是900 GB/s。
 
@@ -86,10 +86,12 @@ for (int j = 0; j < 8; ++j)
   dst[base + j * blockDim.x + threadIdx.x] = value[j];
 ```
 
-那传输数据的kernel究竟应该使用多少个SM呢？答案取决于具体的GPU种类。下面以GB300为例：我们通过NVLink 5（双向带宽1.8 TB/s），把256 MiB的数据从一块GPU的显存发送到另一块GPU的显存。测试使用发送端stream上的CUDA event计时，并把每个SM限制为只能驻留一个block。因此，启动16个block，就等于让传输数据的kernel使用16个SM。每个数据点都来自预热后的5组测试，每组执行8次copy，图中取5组结果的中位数。每种配置完成后，我们都会检查接收端的数据是否正确。[CUDA benchmark](/distml/01-gpu-communication/code/01-bench.cu) · [测试结果](/distml/01-gpu-communication/code/01-bandwidth.csv)
+那传输数据的kernel究竟应该使用多少个SM呢？答案取决于具体的GPU种类。下面以GB300为例：我们通过NVLink 5（双向带宽1.8 TB/s），把256 MiB的数据从一块GPU的显存发送到另一块GPU的显存。测试使用发送端stream上的CUDA event计时，并把每个SM限制为只能驻留一个block。因此，启动16个block，就等于让传输数据的kernel使用16个SM。每个数据点都来自预热后的5组测试，每组执行8次copy，图中取5组结果的中位数。每种配置完成后，我们都会检查接收端的数据是否正确。[CUDA benchmark](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/01-bench.cu) · [测试结果](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/01-bandwidth.csv)
 
 <p align="center">
-  <img src="/distml/01-gpu-communication/images/01-gb300-bandwidth.png" alt="One-way bandwidth between two GB300 GPUs. Register and TMA copies both reach about 700 GB/s at 16 SMs and plateau. The copy engine reaches 768 GB/s." width="760"/>
+  <a href="/distml/01-gpu-communication/images/01-gb300-bandwidth.png" aria-label="查看 GB300 带宽图原图">
+    <img src="/distml/01-gpu-communication/images/01-gb300-bandwidth.png" alt="One-way bandwidth between two GB300 GPUs. Register and TMA copies both reach about 700 GB/s at 16 SMs and plateau. The copy engine reaches 768 GB/s." width="760"/>
+  </a>
 </p>
 
 先看16个SM时的结果。寄存器传输达到**697 GB/s**，TMA达到**699 GB/s**。继续把SM数量增加到152，两条曲线最终也只到大约706 GB/s。也就是说，只使用16个SM，就可以把另外136个SM留给计算。如果可以从Host端提交整个传输任务，那么虚线所示的Copy Engine可以在不占用Copy Kernel SM的情况下达到**768 GB/s**。三种方式都没有达到链路单向900 GB/s的理论带宽，这是因为packet header也会占用链路带宽，而Copy Engine使用的packet header比另外两种copy方式更小。
@@ -117,7 +119,7 @@ Write tile 2, increment ready.    →   Wait for ready == 2, then read tile 2.
 * **[LL128](https://github.com/NVIDIA/nccl/blob/master/src/device/prims_ll128.h)** 在一个128字节的数据块（line）中，用一个8字节的epoch来标记120字节的数据。GPU 1会等到epoch符合预期，再使用这个数据块。这要求GPU 1看到新标记时，前面的120字节的数据也已经全部可见。NVLink的最小传输单元至少为128字节，因此可以满足这一条件。
 * **Sentinel[^9]** 是一种预留值，用来表示“空”。如果数据都是正整数，就可以把0留作sentinel：接收端读取并使用每个非零值后，再把对应槽位重置为0。以上三种方式仍然需要应答机制，或者通过调度保证GPU 0不会覆盖尚未读取的数据。
 
-下表展示了我们的实测结果。2块GB300上各运行一个warp，双方每次发送**120字节**数据，相当于一个LL128数据块的有效载荷，或30个LL8传送包。GPU 1收到完整消息后再回复。Round-trip time（RTT）包含轮询、payload检查和sentinel重置的时间，但不包含kernel启动。两项GB300 benchmark都先预热256次，再运行五组测试，每组8,192次round trip，最后取五组平均值的中位数。[四种协议的CUDA benchmark](/distml/01-gpu-communication/code/01-sync.cu) · [测试结果](/distml/01-gpu-communication/code/01-sync.csv)
+下表展示了我们的实测结果。2块GB300上各运行一个warp，双方每次发送**120字节**数据，相当于一个LL128数据块的有效载荷，或30个LL8传送包。GPU 1收到完整消息后再回复。Round-trip time（RTT）包含轮询、payload检查和sentinel重置的时间，但不包含kernel启动。两项GB300 benchmark都先预热256次，再运行五组测试，每组8,192次round trip，最后取五组平均值的中位数。[四种协议的CUDA benchmark](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/01-sync.cu) · [测试结果](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/01-sync.csv)
 
 | 方法 | 实测RTT | GPU 1如何判断数据已经到达 | 优缺点 |
 | --- | ---: | --- | --- |

@@ -12,8 +12,9 @@ const authorLinks = new Map([
   ["Yang Zhou", "https://yangzhou1997.github.io/"],
   ["UCCL", "https://github.com/uccl-project/uccl"],
   ["Zhiying Xu", "https://xuzhiying9510.github.io/"],
+  ["Yulong Tang", "https://github.com/yultang"],
 ]);
-const authorParts = author.split(/(Yang Zhou|UCCL|Zhiying Xu)/).map((text) => ({
+const authorParts = author.split(/(Yang Zhou|UCCL|Zhiying Xu|Yulong Tang)/).map((text) => ({
   text,
   href: authorLinks.get(text),
 }));
