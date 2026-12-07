@@ -19,3 +19,5 @@ We will cover:
 * **Worked example and experiments:** Implementing a training step and measuring memory and communication costs.
 
 Stay tuned for the full chapter!
+
+<video class="block mx-auto" src="/distml/media/remy.mp4" autoplay loop muted playsinline width="480" aria-label="Remy animation"></video>

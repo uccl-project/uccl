@@ -16,7 +16,7 @@ The GPU scale-up domain aims to connect dozens of GPUs with as much bandwidth as
 * AMD's eight-GPU MI300X platform [^2] uses direct Infinity Fabric links. GPU A can talk to GPU B at up to 64 GB/s in one direction, and it can talk to all seven peers at the same time for a total of 7 × 64 = 448 GB/s.
 * AMD's newer [Helios](https://www.amd.com/en/products/rackscale-solutions/helios.html) platform uses a switched UALink-over-Ethernet fabric.
 
-![](/distml/01-gpu-communication/images/01-topologies.png)
+[![NVIDIA DGX H100 and AMD MI300X scale-up topologies.](/distml/01-gpu-communication/images/01-topologies.png)](/distml/01-gpu-communication/images/01-topologies.png)
 
 GPUs can read and write peer memory over the scale-up fabric just as they read and write their local memory. The table below shows the scale-up domain specs for different generations of GPUs. Note that the scale-up bandwidth figures in the table are per GPU, with read and write bandwidth combined. Take NVIDIA GB300 NVLink 5 [^3] as an example. It has 1.8 TB/s of bidirectional bandwidth per GPU, or 900 GB/s per direction. There are 18 links at 100 GB/s each, counting both directions. A copy from GPU 0 to GPU 1 therefore has a 900 GB/s ceiling.
 
@@ -88,10 +88,12 @@ for (int j = 0; j < 8; ++j)
   dst[base + j * blockDim.x + threadIdx.x] = value[j];
 ```
 
-So how many SMs should we give the copy kernel? This depends on the specific GPU generation. Let's try a 256 MiB push from HBM on one GB300 GPU to HBM on another over NVLink 5 (1.8 TB/s bidirectional bandwidth). We timed copies with CUDA events on the sender's stream and limited each SM to one resident block, so launching 16 blocks gave the copy kernel 16 SMs. Each point below is the median of five batches of eight copies after warm-up. We checked the destination after every configuration. [CUDA benchmark](/distml/01-gpu-communication/code/01-bench.cu) · [Results](/distml/01-gpu-communication/code/01-bandwidth.csv)
+So how many SMs should we give the copy kernel? This depends on the specific GPU generation. Let's try a 256 MiB push from HBM on one GB300 GPU to HBM on another over NVLink 5 (1.8 TB/s bidirectional bandwidth). We timed copies with CUDA events on the sender's stream and limited each SM to one resident block, so launching 16 blocks gave the copy kernel 16 SMs. Each point below is the median of five batches of eight copies after warm-up. We checked the destination after every configuration. [CUDA benchmark](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/01-bench.cu) · [Results](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/01-bandwidth.csv)
 
 <p align="center">
-  <img src="/distml/01-gpu-communication/images/01-gb300-bandwidth.png" alt="One-way bandwidth between two GB300 GPUs. Register and TMA copies both reach about 700 GB/s at 16 SMs and plateau. The copy engine reaches 768 GB/s." width="760"/>
+  <a href="/distml/01-gpu-communication/images/01-gb300-bandwidth.png" aria-label="Open the GB300 bandwidth figure at full resolution">
+    <img src="/distml/01-gpu-communication/images/01-gb300-bandwidth.png" alt="One-way bandwidth between two GB300 GPUs. Register and TMA copies both reach about 700 GB/s at 16 SMs and plateau. The copy engine reaches 768 GB/s." width="760"/>
+  </a>
 </p>
 
 Let's start at 16 SMs. The register copy delivers **697 GB/s**, and TMA delivers **699 GB/s**. Now follow both curves all the way to 152 SMs. They end around 706 GB/s. At 16 SMs, we can leave the other 136 available for compute. If we can submit the whole transfer from the host, we can reach **768 GB/s** on the dashed line with zero copy-kernel SMs. All three fall short of the 900 GB/s one-way link rate. This is because packet headers take up wire bandwidth, while the copy engine has smaller packet headers than the other two copy mechanisms.
@@ -119,7 +121,7 @@ A counter works well when we need the whole tile. For smaller messages, we can m
 * **[LL128](https://github.com/NVIDIA/nccl/blob/master/src/device/prims_ll128.h)** uses one 8-byte epoch flag for 120 bytes of data in a 128-byte line. GPU 1 waits for the expected epoch before consuming the line. This relies on the link making all 120 data bytes visible by the time GPU 1 sees the new flag. This works because NVLink transmits data in units of at least 128 bytes.
 * A **sentinel** [^9] is a value reserved to mean “empty.” For positive integers, we can reserve zero, consume each nonzero value, and reset the slot to zero. All three still need an acknowledgement or a schedule that prevents GPU 0 from overwriting unread data.
 
-The following table shows the round-trip times we measured with one warp running on each GB300 as we sent **120 bytes each way** (one LL128 line or 30 LL8 packets). GPU 1 received the full message before replying. Round-trip time (RTT) includes polling, payload checks, and sentinel resets, and excludes kernel launches. Both GB300 benchmarks report the median of five run averages, each over 8,192 round trips after 256 warm-ups. [CUDA benchmark for all four protocols](/distml/01-gpu-communication/code/01-sync.cu) · [Results](/distml/01-gpu-communication/code/01-sync.csv)
+The following table shows the round-trip times we measured with one warp running on each GB300 as we sent **120 bytes each way** (one LL128 line or 30 LL8 packets). GPU 1 received the full message before replying. Round-trip time (RTT) includes polling, payload checks, and sentinel resets, and excludes kernel launches. Both GB300 benchmarks report the median of five run averages, each over 8,192 round trips after 256 warm-ups. [CUDA benchmark for all four protocols](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/01-sync.cu) · [Results](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/01-sync.csv)
 
 | Approach | Measured RTT | How GPU 1 detects arrival | Tradeoff |
 | --- | ---: | --- | --- |

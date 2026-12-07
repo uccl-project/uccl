@@ -18,6 +18,8 @@ We will cover:
 
 Stay tuned for the full chapter!
 
+<video class="block mx-auto" src="/distml/media/remy.mp4" autoplay loop muted playsinline width="480" aria-label="Remy animation"></video>
+
 ## References
 
 [^1]: NVIDIA. *CUDA Programming Guide*, “Virtual Memory Management,” multicast barrier example. <https://docs.nvidia.com/cuda/archive/13.4.2/cuda-programming-guide/04-special-topics/virtual-memory-management.html>
