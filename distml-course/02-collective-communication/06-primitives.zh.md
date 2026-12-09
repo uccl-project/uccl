@@ -1,7 +1,7 @@
 ---
 slug: zh/collective-communication/primitives
 title: "集合通信原语"
-author: "Yang Zhou 与 UCCL 社区"
+author: "Yang Zhou 与 UCCL 社区 · 翻译：William X. Zheng"
 completed: "2026-12"
 description: ""
 language: zh
