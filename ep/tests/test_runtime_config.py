@@ -47,6 +47,7 @@ def load_buffer_config_methods():
         "_validated_env_configs",
         "get_dispatch_config",
         "get_combine_config",
+        "set_num_sms",
     }
     buffer.body = [
         node
@@ -65,7 +66,8 @@ def load_buffer_config_methods():
         namespace,
     )
     result = namespace["Buffer"]
-    result.num_sms = result._DEFAULT_NUM_SMS = 20
+    result.num_sms = 20
+    result._num_sms_explicit = False
     return result
 
 
@@ -135,36 +137,42 @@ class RuntimeConfigTest(unittest.TestCase):
         tuned = (24, 16, 512, 6, 128)
         generic = ((20, 24, 256, 6, 128), (20, 9, 256, 6, 128))
         override = {"UCCL_EP_COMBINE_CONFIG": "20,8,256,6,128"}
+        # (name, torch.version.cuda, GPU, argument of set_num_sms or None, env, want)
         cases = [
-            ("sm120", "13.0", fake_gpu(12), 20, {}, (tuned, tuned)),
-            ("sm90", "13.0", fake_gpu(9), 20, {}, generic),
-            ("rocm", None, fake_gpu(12), 20, {}, generic),
-            ("too few SMs", "13.0", fake_gpu(12, 20), 20, {}, generic),
+            ("sm120", "13.0", fake_gpu(12), None, {}, (tuned, tuned)),
+            ("sm90", "13.0", fake_gpu(9), None, {}, generic),
+            ("rocm", None, fake_gpu(12), None, {}, generic),
+            ("too few SMs", "13.0", fake_gpu(12, 20), None, {}, generic),
             (
-                "set_num_sms",
+                "set_num_sms(32)",
                 "13.0",
                 fake_gpu(12),
                 32,
                 {},
                 ((32, 24, 256, 6, 128), (32, 9, 256, 6, 128)),
             ),
+            # An explicit 20 is the same number as the default, but not the same choice.
+            ("set_num_sms(20)", "13.0", fake_gpu(12), 20, {}, generic),
             (
                 "env override",
                 "13.0",
                 fake_gpu(12),
-                20,
+                None,
                 override,
                 (generic[0], (20, 8, 256, 6, 128)),
             ),
         ]
-        for name, cuda_version, gpu, num_sms, env, expected in cases:
+        for name, cuda_version, gpu, set_sms, env, expected in cases:
             with (
                 self.subTest(name),
                 patch.dict(os.environ, env, clear=True),
                 patch.object(torch_stub.version, "cuda", cuda_version),
                 patch.object(torch_stub, "cuda", gpu),
-                patch.object(Buffer, "num_sms", num_sms),
+                patch.object(Buffer, "num_sms", 20),
+                patch.object(Buffer, "_num_sms_explicit", False),
             ):
+                if set_sms is not None:
+                    Buffer.set_num_sms(set_sms)
                 values = (
                     Buffer.get_dispatch_config(4).values,
                     Buffer.get_combine_config(4).values,

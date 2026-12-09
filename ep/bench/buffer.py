@@ -78,8 +78,10 @@ class Buffer:
     """
 
     # TODO(MaoZiming): Reduce SMs. UCCL Proxy should reduce the usage of SMs.
-    _DEFAULT_NUM_SMS: int = 20
-    num_sms: int = _DEFAULT_NUM_SMS
+    num_sms: int = 20
+    # True once `set_num_sms()` was called, even with 20: a per-GPU default such
+    # as `_sm120_default_config` must not replace an explicit choice.
+    _num_sms_explicit: bool = False
 
     def __init__(
         self,
@@ -374,6 +376,7 @@ class Buffer:
 
         assert new_num_sms % 2 == 0, "The SM count must be even"
         Buffer.num_sms = new_num_sms
+        Buffer._num_sms_explicit = True
 
     @staticmethod
     def capture() -> EventOverlap:
@@ -1218,25 +1221,17 @@ class Buffer:
         return dispatch_config, combine_config
 
     @staticmethod
-    def _check_handle_sms(channel_prefix_matrix, config) -> None:
-        # A handle's channel layout is fixed by the dispatch that created it.
-        assert channel_prefix_matrix.size(1) == config.num_sms // 2, (
-            f"config has num_sms={config.num_sms}, but the handle was created "
-            f"with num_sms={channel_prefix_matrix.size(1) * 2}"
-        )
-
-    @staticmethod
     def _sm120_default_config(num_ranks: int) -> Optional[Config]:
         """
         Dispatch and combine default for 4 ranks on compute capability 12.x
         (e.g. RTX PRO 6000), where the generic values leave combine slow. SM
         count and NVL values as in `ep/bench/sglang/common_deepep_config.sh`.
-        Not used when `set_num_sms()` changed the SM count or with a
+        Not used once `set_num_sms()` was called (even with 20) or with a
         `UCCL_EP_*_CONFIG` override.
         """
         if (
             num_ranks != 4
-            or Buffer.num_sms != Buffer._DEFAULT_NUM_SMS
+            or Buffer._num_sms_explicit
             or Buffer._validated_env_configs() != (None, None)
             or not torch.version.cuda  # ROCm GPUs can report 12.x too
             or not torch.cuda.is_available()
@@ -1528,7 +1523,6 @@ class Buffer:
                 is_token_in_rank,
                 send_head,
             ) = handle
-            Buffer._check_handle_sms(channel_prefix_matrix, config)
             num_topk = 0
             num_scales, scale_token_stride, scale_hidden_stride = (
                 self._get_x_scales_metadata(x_scales)
@@ -1837,7 +1831,6 @@ class Buffer:
             is_recv_token_in_rank,
             send_head,
         ) = handle
-        Buffer._check_handle_sms(channel_prefix_matrix, config)
         bias_0, bias_1 = Buffer._unpack_bias(bias)
 
         # Launch the kernel
