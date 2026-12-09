@@ -36,13 +36,15 @@ auto const ready = reinterpret_cast<musaEvent_t>(1);
 template <class F>
 void rejects(F f) {
   bool caught = false;
-  int const transfers = fake::transfers;
+  // Per-rank count: a rejected call must not post any send or recv. The global
+  // transfer count can change concurrently when other ranks match operations.
+  int const transfers = int(fake::posted_ops);
   try {
     f();
   } catch (std::exception const&) {
     caught = true;
   }
-  assert(caught && fake::transfers == transfers);
+  assert(caught && int(fake::posted_ops) == transfers);
 }
 
 void run_rank(int rank, int ranks) {
