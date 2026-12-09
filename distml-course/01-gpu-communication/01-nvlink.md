@@ -75,7 +75,7 @@ Now we can pass `peer_inbox` to a kernel on GPU 0. Let's cast it to the tile's e
 
 * If the tile starts in HBM, the thread also needs to load the data. Here's the **register copy** from our benchmark, with `src` on GPU 0 and `dst` on GPU 1. Read the first loop from the perspective of two neighboring lanes. At the same `j`, they load adjacent 16-byte vectors. Now follow just one lane through all eight iterations. It can issue eight independent loads before the second loop needs any of the results. That's how we keep more bytes in flight.
 * If our GEMM already has a whole tile in shared memory, we can use the **Tensor Memory Accelerator (TMA)**. One thread can issue a bulk store from shared memory to `peer_inbox`, leaving the other threads free to work. A consumer can do the reverse with a TMA load from peer memory into its local shared memory.
-* For a whole contiguous tensor already sitting in HBM, we can also ask the **copy engine (DMA)** to do the work without using any SMs. From the host, we enqueue `cudaMemcpyPeerAsync(dst, 1, src, 0, bytes, stream)`, which leaves the SMs available for our GEMM. Usually, only the host can invoke the DMA engine, but CUDA 13.5 [^8] (November 4, 2026) supports invoking it from a device kernel.
+* For a whole contiguous tensor already sitting in HBM, we can also ask the **copy engine (DMA)** to do the work without using any SMs. From the host, we enqueue `cudaMemcpyPeerAsync(dst, 1, src, 0, bytes, stream)` [^8], which leaves the SMs available for our GEMM. Directly invoking this DMA engine from a device kernel is not available yet. Given how widely DMA engines are used and their ability to save SM resources, we believe this capability will become available soon.
 
 ```cpp
 // src and dst are uint4 pointers. base indexes a full block-sized tile.
@@ -143,5 +143,5 @@ The scale-up domain is what makes GPU communication distinct from traditional CP
 [^5]: Scott Guthrie. *Maia 200: The AI accelerator built for inference*. Official Microsoft Blog, January 26, 2026. <https://blogs.microsoft.com/blog/2026/01/26/maia-200-the-ai-accelerator-built-for-inference/>
 [^6]: NVIDIA. *CUDA Programming Guide*, “Interprocess Communication.” <https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/inter-process-communication.html>
 [^7]: Stuart Sul, Dylan Lim, Benjamin Spector, and Chris Ré. *One Kernel for All Your GPUs*. Hazy Research, September 22, 2025. <https://hazyresearch.stanford.edu/blog/2025-09-22-pgl>
-[^8]: Jonathan Bentz. *NVIDIA CUDA 13.5 Brings NVIDIA Vera Rubin GA Support*. NVIDIA Technical Blog, November 4, 2026. <https://developer.nvidia.com/blog/nvidia-cuda-13-5-brings-nvidia-vera-rubin-ga-support/>
+[^8]: NVIDIA. *CUDA Runtime API: cudaMemcpyPeerAsync*. <https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__MEMORY.html>
 [^9]: Siyuan Shen et al. *Every Microsecond Matters: Achieving Near Speed-of-Light Latency in GPU Collectives*. arXiv:2607.16100, 2026, §IV. <https://arxiv.org/pdf/2607.16100>
