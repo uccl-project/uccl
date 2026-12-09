@@ -73,7 +73,7 @@ cudaIpcOpenMemHandle(&peer_inbox, received, cudaIpcMemLazyEnablePeerAccess);
 
 * 如果tile最初位于显存中，thread还需要先把数据读取进来。下面这段代码是一个**寄存器传输**的例子：`src`位于GPU 0，`dst`位于GPU 1。先看第一个循环中两个相邻的lane。在相同的`j`下，它们会读取相邻的16-byte vector。然后只看其中一个lane，在第二个循环使用读取结果之前，它就在第一个循环中发起了八个相互独立的读取。这样可以让更多数据同时在链路上传送。
 * 如果矩阵乘法kernel已经把整个tile放在shared memory中，可以使用**Tensor Memory Accelerator（TMA）**。只需要一个thread，就能从shared memory发起到`peer_inbox`的批量存储，而剩下的thread可以用于计算任务。接收端也可以反过来使用TMA读取，把发送端的数据读入本地shared memory。
-* 如果完整且连续的tensor已经位于显存中，还可以让**Copy Engine（DMA）** 完成传输，不占用任何SM。Host端只需要执行`cudaMemcpyPeerAsync(dst, 1, src, 0, bytes, stream)` [^8]，把任务放进队列，SM就可以继续执行矩阵乘法。目前，从Device Kernel中直接调用这个DMA Engine的功能尚未公开提供。考虑到DMA Engine的广泛使用，以及它能够节省SM资源的优势，我相信这个功能很快就会开放。
+* 如果完整且连续的tensor已经位于显存中，还可以让**Copy Engine（DMA）** 完成传输，不占用任何SM。Host端只需要执行`cudaMemcpyPeerAsync(dst, 1, src, 0, bytes, stream)` [^8]，把任务放进队列，SM就可以继续执行矩阵乘法。目前，从Device Kernel中直接调用这个DMA Engine的功能尚不可用。考虑到DMA Engine的广泛使用，以及它能够节省SM资源的优势，我们相信很快就能使用这个功能。
 
 ```cpp
 // src and dst are uint4 pointers. base indexes a full block-sized tile.
