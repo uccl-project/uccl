@@ -2726,7 +2726,14 @@ bool RDMAContext::try_retransmit_chunk(SubUcclFlow* subflow,
   retr_wr.next = nullptr;
 
   int ret = ibv_post_send(lossy_qpw->qp, &retr_wr, &bad_wr);
-  UCCL_DCHECK(ret == 0) << ret;
+  if (ret) {
+    // The send queue is full (ENOMEM): retransmissions share the data path QP
+    // with regular sends. Give the header and descriptor back and let the
+    // callers retry when the flow timer fires again, as for lack of credits.
+    io_ctx_->push_cqe_desc(cqe_desc);
+    io_ctx_->push_retr_hdr(retr_hdr);
+    return false;
+  }
 
   UCCL_LOG_IO << "successfully retransmit chunk for QP#"
               << std::distance(dp_qps_.begin(), dp_qps_.begin() + wr_ex->qpidx)

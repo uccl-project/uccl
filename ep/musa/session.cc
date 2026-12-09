@@ -134,9 +134,13 @@ struct Session::Impl {
                           send_counts[rank] * hidden * sizeof(float),
                           musaMemcpyDeviceToDevice, stream),
           "self copy");
-    net(mcclGroupStart(), "group start");
+    // One group per peer. MCCL 2.30.4 (MUSA) hangs when a single group holds
+    // send/recv with several peers and more than one channel is used; grouping
+    // only the operations of one pair keeps each exchange self-contained.
     for (int peer = 0; peer < ranks; ++peer) {
       if (peer == rank) continue;
+      if (!recv_counts[peer] && !send_counts[peer]) continue;
+      net(mcclGroupStart(), "group start");
       if (recv_counts[peer])
         net(mcclRecv(recv + recv_offsets[peer] * hidden,
                      recv_counts[peer] * hidden, mcclFloat, peer, comm, stream),
@@ -145,8 +149,8 @@ struct Session::Impl {
         net(mcclSend(send + send_offsets[peer] * hidden,
                      send_counts[peer] * hidden, mcclFloat, peer, comm, stream),
             "send");
+      net(mcclGroupEnd(), "group end");
     }
-    net(mcclGroupEnd(), "group end");
   }
 };
 

@@ -150,17 +150,29 @@ int main(int argc, char** argv) {
                        musaMemcpyDeviceToHost));
       for (size_t t = 0; t < tokens; ++t)
         for (size_t h = 0; h < hidden; ++h) {
-          double expected = 0;
+          double expected = 0, magnitude = 0;
+          size_t terms = 0;
           for (size_t lane = 0; lane < topk; ++lane) {
             size_t const i = t * topk + lane;
-            if (indices[i] != -1)
-              expected += double(weights[i]) *
-                          ((indices[i] + 1) * double(input[t * hidden + h]) -
-                           indices[i]);
+            if (indices[i] != -1) {
+              double const term =
+                  double(weights[i]) *
+                  ((indices[i] + 1) * double(input[t * hidden + h]) -
+                   indices[i]);
+              expected += term;
+              magnitude += std::abs(term);
+              ++terms;
+            }
           }
           if (!test::matches(output[t * hidden + h], expected,
-                             iteration % 2 == 0))
+                             iteration % 2 == 0, magnitude, terms)) {
+            std::fprintf(stderr,
+                         "EPORC rank=%d iter=%zu token=%zu hidden=%zu got=%.9g "
+                         "want=%.9g terms=%zu sum_abs=%.9g\n",
+                         rank, iteration, t, h, output[t * hidden + h],
+                         expected, terms, magnitude);
             throw std::runtime_error("affine oracle mismatch");
+          }
         }
       if (iteration == 0)
         rejects([&] {
