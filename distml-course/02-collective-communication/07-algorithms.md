@@ -9,7 +9,10 @@ order: 2
 
 ## Introduction
 
-A collective specifies the result, but its algorithm determines how data moves between GPUs. This chapter will compare communication schedules and explain how message size and hardware topology affect the choice of algorithm.
+Collective primitives specify how to call these collective communication operations, while collective algorithms determine how data moves between GPUs. 
+Because of the high complexity of GPU server topology (as shown in the [topology chapter](/distml/gpu-communication/topology/)), collective algorithms 
+
+This chapter will compare communication schedules and explain how message size and hardware topology affect the choice of algorithm.
 
 We will cover:
 
