@@ -73,7 +73,7 @@ cudaIpcOpenMemHandle(&peer_inbox, received, cudaIpcMemLazyEnablePeerAccess);
 
 * 如果tile最初位于显存中，thread还需要先把数据读取进来。下面这段代码是一个**寄存器传输**的例子：`src`位于GPU 0，`dst`位于GPU 1。先看第一个循环中两个相邻的lane。在相同的`j`下，它们会读取相邻的16-byte vector。然后只看其中一个lane，在第二个循环使用读取结果之前，它就在第一个循环中发起了八个相互独立的读取。这样可以让更多数据同时在链路上传送。
 * 如果矩阵乘法kernel已经把整个tile放在shared memory中，可以使用**Tensor Memory Accelerator（TMA）**。只需要一个thread，就能从shared memory发起到`peer_inbox`的批量存储，而剩下的thread可以用于计算任务。接收端也可以反过来使用TMA读取，把发送端的数据读入本地shared memory。
-* 如果完整且连续的tensor已经位于显存中，还可以让**Copy Engine（DMA）** 完成传输，不占用任何SM。Host端只需要执行`cudaMemcpyPeerAsync(dst, 1, src, 0, bytes, stream)`，把任务放进队列，SM就可以继续执行矩阵乘法。通常只有Host能调用DMA Engine，但CUDA 13.5[^8]（2026年11月4日）已经支持从Device Kernel中调用它。
+* 如果完整且连续的tensor已经位于显存中，还可以让**Copy Engine（DMA）** 完成传输，不占用任何SM。Host端只需要执行`cudaMemcpyPeerAsync(dst, 1, src, 0, bytes, stream)` [^8]，把任务放进队列，SM就可以继续执行矩阵乘法。目前，从Device Kernel中直接调用这个DMA Engine的功能尚未公开提供。考虑到DMA Engine的广泛使用，以及它能够节省SM资源的优势，我相信这个功能很快就会开放。
 
 ```cpp
 // src and dst are uint4 pointers. base indexes a full block-sized tile.
@@ -141,5 +141,5 @@ Scale-up域是GPU通信区别于传统CPU通信的关键。与后面会介绍的
 [^5]: Scott Guthrie. *Maia 200: The AI accelerator built for inference*. Official Microsoft Blog, January 26, 2026. <https://blogs.microsoft.com/blog/2026/01/26/maia-200-the-ai-accelerator-built-for-inference/>
 [^6]: NVIDIA. *CUDA Programming Guide*, “Interprocess Communication.” <https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/inter-process-communication.html>
 [^7]: Stuart Sul, Dylan Lim, Benjamin Spector, and Chris Ré. *One Kernel for All Your GPUs*. Hazy Research, September 22, 2025. <https://hazyresearch.stanford.edu/blog/2025-09-22-pgl>
-[^8]: Jonathan Bentz. *NVIDIA CUDA 13.5 Brings NVIDIA Vera Rubin GA Support*. NVIDIA Technical Blog, November 4, 2026. <https://developer.nvidia.com/blog/nvidia-cuda-13-5-brings-nvidia-vera-rubin-ga-support/>
+[^8]: NVIDIA. *CUDA Runtime API: cudaMemcpyPeerAsync*. <https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__MEMORY.html>
 [^9]: Siyuan Shen et al. *Every Microsecond Matters: Achieving Near Speed-of-Light Latency in GPU Collectives*. arXiv:2607.16100, 2026, §IV. <https://arxiv.org/pdf/2607.16100>
