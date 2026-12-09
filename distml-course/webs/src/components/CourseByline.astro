@@ -13,11 +13,14 @@ const authorLinks = new Map([
   ["UCCL", "https://github.com/uccl-project/uccl"],
   ["Zhiying Xu", "https://xuzhiying9510.github.io/"],
   ["Yulong Tang", "https://github.com/yultang"],
+  ["William X. Zheng", "https://xinze-zheng.github.io/"],
 ]);
-const authorParts = author.split(/(Yang Zhou|UCCL|Zhiying Xu|Yulong Tang)/).map((text) => ({
-  text,
-  href: authorLinks.get(text),
-}));
+const authorParts = author
+  .split(/(Yang Zhou|UCCL|Zhiying Xu|Yulong Tang|William X\. Zheng)/)
+  .map((text) => ({
+    text,
+    href: authorLinks.get(text),
+  }));
 const formattedDate = completed
   ? new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
       month: language === "zh" ? "long" : "short",

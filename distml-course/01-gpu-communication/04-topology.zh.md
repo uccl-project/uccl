@@ -1,7 +1,7 @@
 ---
 slug: zh/gpu-communication/topology
 title: "硬件拓扑"
-author: "Yang Zhou 与 UCCL 社区"
+author: "Yang Zhou 与 UCCL 社区 · 翻译：William X. Zheng"
 completed: "2026-11"
 description: ""
 language: zh
