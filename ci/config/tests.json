@@ -3847,6 +3847,54 @@
       "reason": "Requires a MUSA GPU and SDK; no available CI machine has MUSA GPUs."
     },
     {
+      "id": "disabled.ep.musa.tests.ep-test.cc",
+      "sources": [
+        "ep/musa/tests/ep_test.cc"
+      ],
+      "tier": "integration",
+      "enabled": false,
+      "targets": [],
+      "paths": [
+        "ep/**"
+      ],
+      "requires": [],
+      "nodes": 1,
+      "gpus": 1,
+      "reason": "Requires MUSA GPUs plus the MUSA SDK, MCCL and MPI; no available CI machine has MUSA GPUs."
+    },
+    {
+      "id": "disabled.ep.musa.test-ep.py",
+      "sources": [
+        "ep/musa/test_ep.py"
+      ],
+      "tier": "cpu",
+      "enabled": false,
+      "targets": [],
+      "paths": [
+        "ep/**"
+      ],
+      "requires": [],
+      "nodes": 1,
+      "gpus": 0,
+      "reason": "Host-only tests of the MUSA EP control path built against fake MCCL/MPI/MUSA headers; not yet validated on a CI target."
+    },
+    {
+      "id": "disabled.ep.musa.test-route-plan.py",
+      "sources": [
+        "ep/musa/test_route_plan.py"
+      ],
+      "tier": "cpu",
+      "enabled": false,
+      "targets": [],
+      "paths": [
+        "ep/**"
+      ],
+      "requires": [],
+      "nodes": 1,
+      "gpus": 0,
+      "reason": "SDK-independent CPU routing/oracle test; not yet validated on a CI target."
+    },
+    {
       "id": "p2p.notifications",
       "sources": [
         "p2p/tests/test_notify_e2e.cc"
@@ -4826,6 +4874,14 @@
         "ep/src/bench_kernel.cu"
       ],
       "reason": "Kernel implementation linked by registered benchmarks; not a standalone test entry point."
+    },
+    {
+      "sources": [
+        "ep/musa/tests/layout_test.cc",
+        "ep/musa/tests/route_plan_test.cc",
+        "ep/musa/tests/session_test.cc"
+      ],
+      "reason": "C++ tests compiled and run by ep/musa/test_ep.py and ep/musa/test_route_plan.py (registered as disabled tests)."
     }
   ]
 }

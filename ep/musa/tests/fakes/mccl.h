@@ -1,9 +1,9 @@
 #pragma once
 
-#include <algorithm>
-#include <condition_variable>
 #include "mpi.h"
 #include "musa_runtime.h"
+#include <algorithm>
+#include <condition_variable>
 using mcclComm_t = int;
 constexpr int mcclSuccess = 0, mcclFloat = 1;
 namespace fake {
@@ -51,12 +51,12 @@ inline int mcclGroupEnd() {
     fake::outstanding.resize(fake::ranks);
   }
   for (auto const& m : fake::messages) {
-    auto& mine = (m.send ? fake::pending_sends : fake::pending_recvs)[fake::rank];
+    auto& mine =
+        (m.send ? fake::pending_sends : fake::pending_recvs)[fake::rank];
     auto& theirs = (m.send ? fake::pending_recvs : fake::pending_sends)[m.peer];
-    auto const other =
-        std::find_if(theirs.begin(), theirs.end(), [&](fake::Message const& o) {
-          return o.peer == fake::rank;
-        });
+    auto const other = std::find_if(
+        theirs.begin(), theirs.end(),
+        [&](fake::Message const& o) { return o.peer == fake::rank; });
     if (other == theirs.end()) {
       mine.push_back(m);
       ++fake::outstanding[fake::rank];
