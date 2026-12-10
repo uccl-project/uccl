@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <new>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -80,6 +81,13 @@ int main(int argc, char** argv) {
     gpu(musaEventCreate(&ready));
     gpu(musaEventCreate(&expert_ready));
     Session session({size_t(ranks * 2), hidden, topk}, control, comm);
+    // Test hook: "<rank>:<iteration>" fails the expert buffer allocation on
+    // that rank right after dispatch.
+    int fail_rank = -1;
+    size_t fail_iteration = 0;
+    if (char const* hook = getenv("UCCL_EP_TEST_FAIL_AFTER_DISPATCH"))
+      if (sscanf(hook, "%d:%zu", &fail_rank, &fail_iteration) != 2)
+        throw std::invalid_argument("UCCL_EP_TEST_FAIL_AFTER_DISPATCH");
     double dispatch_us = 0, combine_us = 0;
     for (size_t iteration = 0; iteration < rounds; ++iteration) {
       std::mt19937 rng(unsigned(seed + iteration * 101 + rank));
@@ -109,76 +117,93 @@ int main(int argc, char** argv) {
       auto start = std::chrono::steady_clock::now();
       auto result = session.dispatch(x.data(), tokens, indices, weights, ready);
       auto middle = std::chrono::steady_clock::now();
-      DeviceTensor expert(result.rows, hidden);
-      std::vector<size_t> expert_ids(result.rows);
-      auto const& offsets = session.expert_offsets();
-      for (size_t e = 0; e + 1 < offsets.size(); ++e)
-        for (size_t row = offsets[e]; row < offsets[e + 1]; ++row)
-          expert_ids[row] = size_t(rank * 2) + e;
-      void* device_ids = nullptr;
-      if (!expert_ids.empty()) {
-        gpu(musaMalloc(&device_ids, expert_ids.size() * sizeof(size_t)));
-        gpu(musaMemcpyAsync(device_ids, expert_ids.data(),
-                            expert_ids.size() * sizeof(size_t),
-                            musaMemcpyHostToDevice, expert_stream));
-      }
-      gpu(delay_work(unsigned(delay_steps), expert_stream));
-      gpu(expert_affine(result.data, expert.data(),
-                        static_cast<size_t*>(device_ids), result.rows, hidden,
-                        expert_stream));
-      gpu(musaEventRecord(expert_ready, expert_stream));
-      if (iteration == 0) {
-        rejects([&] { session.close(); });
-        rejects([&] {
-          session.combine(expert.data(), result.rows + (rank == 0), hidden,
-                          result.handle, expert_ready);
-        });
-      }
-      auto before_combine = std::chrono::steady_clock::now();
-      auto y = session.combine(expert.data(), result.rows, hidden,
-                               result.handle, expert_ready);
-      auto end = std::chrono::steady_clock::now();
-      dispatch_us +=
-          std::chrono::duration<double, std::micro>(middle - start).count();
-      combine_us +=
-          std::chrono::duration<double, std::micro>(end - before_combine)
-              .count();
-      if (device_ids) gpu(musaFree(device_ids));
-      std::vector<float> output(tokens * hidden);
-      if (!output.empty())
-        gpu(musaMemcpy(output.data(), y.data(), output.size() * sizeof(float),
-                       musaMemcpyDeviceToHost));
-      for (size_t t = 0; t < tokens; ++t)
-        for (size_t h = 0; h < hidden; ++h) {
-          double expected = 0, magnitude = 0;
-          size_t terms = 0;
-          for (size_t lane = 0; lane < topk; ++lane) {
-            size_t const i = t * topk + lane;
-            if (indices[i] != -1) {
-              double const term =
-                  double(weights[i]) *
-                  ((indices[i] + 1) * double(input[t * hidden + h]) -
-                   indices[i]);
-              expected += term;
-              magnitude += std::abs(term);
-              ++terms;
+      try {
+        // UCCL_EP_TEST_FAIL_AFTER_DISPATCH=<rank>:<iteration> fails here on
+        // that rank, as DeviceTensor does when musaMalloc cannot serve the
+        // expert buffer. Throwing directly keeps the failure independent of
+        // whether the allocator overcommits a huge request.
+        if (fail_rank == rank && fail_iteration == iteration)
+          throw std::bad_alloc();
+        DeviceTensor expert(result.rows, hidden);
+        std::vector<size_t> expert_ids(result.rows);
+        auto const& offsets = session.expert_offsets();
+        for (size_t e = 0; e + 1 < offsets.size(); ++e)
+          for (size_t row = offsets[e]; row < offsets[e + 1]; ++row)
+            expert_ids[row] = size_t(rank * 2) + e;
+        void* device_ids = nullptr;
+        if (!expert_ids.empty()) {
+          gpu(musaMalloc(&device_ids, expert_ids.size() * sizeof(size_t)));
+          gpu(musaMemcpyAsync(device_ids, expert_ids.data(),
+                              expert_ids.size() * sizeof(size_t),
+                              musaMemcpyHostToDevice, expert_stream));
+        }
+        gpu(delay_work(unsigned(delay_steps), expert_stream));
+        gpu(expert_affine(result.data, expert.data(),
+                          static_cast<size_t*>(device_ids), result.rows, hidden,
+                          expert_stream));
+        gpu(musaEventRecord(expert_ready, expert_stream));
+        if (iteration == 0) {
+          rejects([&] { session.close(); });
+          rejects([&] {
+            session.combine(expert.data(), result.rows + (rank == 0), hidden,
+                            result.handle, expert_ready);
+          });
+        }
+        auto before_combine = std::chrono::steady_clock::now();
+        auto y = session.combine(expert.data(), result.rows, hidden,
+                                 result.handle, expert_ready);
+        auto end = std::chrono::steady_clock::now();
+        dispatch_us +=
+            std::chrono::duration<double, std::micro>(middle - start).count();
+        combine_us +=
+            std::chrono::duration<double, std::micro>(end - before_combine)
+                .count();
+        if (device_ids) gpu(musaFree(device_ids));
+        std::vector<float> output(tokens * hidden);
+        if (!output.empty())
+          gpu(musaMemcpy(output.data(), y.data(), output.size() * sizeof(float),
+                         musaMemcpyDeviceToHost));
+        for (size_t t = 0; t < tokens; ++t)
+          for (size_t h = 0; h < hidden; ++h) {
+            double expected = 0, magnitude = 0;
+            size_t terms = 0;
+            for (size_t lane = 0; lane < topk; ++lane) {
+              size_t const i = t * topk + lane;
+              if (indices[i] != -1) {
+                double const term =
+                    double(weights[i]) *
+                    ((indices[i] + 1) * double(input[t * hidden + h]) -
+                     indices[i]);
+                expected += term;
+                magnitude += std::abs(term);
+                ++terms;
+              }
+            }
+            if (!test::matches(output[t * hidden + h], expected,
+                               iteration % 2 == 0, magnitude, terms)) {
+              std::fprintf(
+                  stderr,
+                  "EPORC rank=%d iter=%zu token=%zu hidden=%zu got=%.9g "
+                  "want=%.9g terms=%zu sum_abs=%.9g\n",
+                  rank, iteration, t, h, output[t * hidden + h], expected,
+                  terms, magnitude);
+              throw std::runtime_error("affine oracle mismatch");
             }
           }
-          if (!test::matches(output[t * hidden + h], expected,
-                             iteration % 2 == 0, magnitude, terms)) {
-            std::fprintf(stderr,
-                         "EPORC rank=%d iter=%zu token=%zu hidden=%zu got=%.9g "
-                         "want=%.9g terms=%zu sum_abs=%.9g\n",
-                         rank, iteration, t, h, output[t * hidden + h],
-                         expected, terms, magnitude);
-            throw std::runtime_error("affine oracle mismatch");
-          }
-        }
-      if (iteration == 0)
-        rejects([&] {
-          session.combine(expert.data(), result.rows, hidden, result.handle,
-                          expert_ready);
-        });
+        if (iteration == 0)
+          rejects([&] {
+            session.combine(expert.data(), result.rows, hidden, result.handle,
+                            expert_ready);
+          });
+      } catch (std::exception const& error) {
+        // The round is still live. Unwinding past `session` would reach
+        // ~Session(), which terminates, before the outer catch can abort.
+        // A cancel needs every rank, so abort while the session is alive.
+        std::fprintf(stderr, "EP test rank=%d iter=%zu: %s\n", rank, iteration,
+                     error.what());
+        MPI_Abort(MPI_COMM_WORLD, 1);
+        std::abort();
+      }
     }
     session.close();
     gpu(musaEventDestroy(ready));
@@ -197,6 +222,7 @@ int main(int argc, char** argv) {
   } catch (std::exception const& error) {
     std::fprintf(stderr, "EP test rank=%d: %s\n", rank, error.what());
     MPI_Abort(MPI_COMM_WORLD, 1);
+    std::abort();
   }
   mpi(MPI_Finalize());
 }

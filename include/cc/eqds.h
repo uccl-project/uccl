@@ -108,6 +108,27 @@ struct EQDSCC {
     return true;
   }
 
+  // Sender-side credit and pull-target state that a retransmission changes
+  // before its work request is posted.
+  struct TxCreditState {
+    uint32_t credit_pull, credit_spec;
+    PullQuanta last_sent_pull_target;
+  };
+
+  TxCreditState saved_tx_credit_{};
+
+  inline TxCreditState save_tx_credit() const {
+    return {credit_pull_, credit_spec_, last_sent_pull_target_};
+  }
+
+  // Restores the state saved by save_tx_credit(). Used when a chunk that
+  // spent credit could not be posted, so the credit is not lost.
+  inline void restore_tx_credit(TxCreditState const& state) {
+    credit_pull_ = state.credit_pull;
+    credit_spec_ = state.credit_spec;
+    last_sent_pull_target_ = state.last_sent_pull_target;
+  }
+
   // Called when receiving a pull packet, which supplies receiver credit.
   inline void stop_speculating() { in_speculating_ = false; }
 

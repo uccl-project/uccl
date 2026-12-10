@@ -382,11 +382,14 @@ class RDMAContext {
    *
    * @param subflow
    * @param wr_ex
-   * @return true Retransmission is successful.
-   * @return false Retransmission is failed due to maximum outstanding
-   * retransmission chunks or lack of credits (Receiver-driven CC).
+   * @return kSent The chunk was posted.
+   * @return kRetryLater The send queue is full or the chunk lacks credits
+   * (Receiver-driven CC); retry when the flow timer fires again. Any other
+   * ibv_post_send() failure aborts, as in the other send paths.
    */
-  bool try_retransmit_chunk(SubUcclFlow* subflow, struct wr_ex* wr_ex);
+  enum class RetransmitResult { kSent, kRetryLater };
+  RetransmitResult try_retransmit_chunk(SubUcclFlow* subflow,
+                                        struct wr_ex* wr_ex);
 
   /**
    * @brief Try to drain the retransmission queue for the given subUcclFlow.
@@ -451,6 +454,12 @@ class RDMAContext {
                                 uint32_t full_chunk_size, uint64_t now) = 0;
 
   virtual bool EventOnTxRTXData(SubUcclFlow* subflow, struct wr_ex* wr_ex) = 0;
+
+  // Called when a retransmission accepted by EventOnTxRTXData() could not be
+  // posted. Contexts that charge credit in EventOnTxRTXData() give it back
+  // here.
+  virtual void EventOnTxRTXDataAbort(SubUcclFlow* subflow,
+                                     struct wr_ex* wr_ex) {}
 
   virtual void EventOnRxRTXData(SubUcclFlow* subflow, IMMData* imm_data) = 0;
 
@@ -573,6 +582,10 @@ class EQDSRDMAContext : public RDMAContext {
 
   bool EventOnTxRTXData(SubUcclFlow* subflow, struct wr_ex* wr_ex) override {
     // We can't retransmit the chunk unless we have enough credits.
+    // Kept until the work request is posted; EventOnTxRTXDataAbort() restores
+    // it.
+    subflow->pcb.eqds_cc.saved_tx_credit_ =
+        subflow->pcb.eqds_cc.save_tx_credit();
     auto permitted_bytes = subflow->pcb.eqds_cc.credit();
     if (permitted_bytes < wr_ex->sge.length ||
         !subflow->pcb.eqds_cc.spend_credit(wr_ex->sge.length)) {
@@ -587,6 +600,13 @@ class EQDSRDMAContext : public RDMAContext {
     imm_data.SetTarget(pull_target);
     wr_ex->wr.imm_data = htonl(imm_data.GetImmData());
     return true;
+  }
+
+  void EventOnTxRTXDataAbort(SubUcclFlow* subflow,
+                             struct wr_ex* wr_ex) override {
+    // The chunk was never sent, so its credit and pull target were not used.
+    subflow->pcb.eqds_cc.restore_tx_credit(
+        subflow->pcb.eqds_cc.saved_tx_credit_);
   }
 
   void EventOnRxRTXData(SubUcclFlow* subflow, IMMData* imm_data) override {
