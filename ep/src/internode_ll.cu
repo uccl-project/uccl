@@ -23,6 +23,30 @@ constexpr int kNumMaxWarpGroups = 16;
 constexpr int kNumMaxWarpGroups = 32;
 #endif
 
+// Each SM serves `num_warp_groups = ceil(num_experts / num_sms)` experts, one
+// warp group per expert. The dispatch recv phase and the combine send phase
+// sync each group on its own named barrier (dispatch ids 2..15, combine ids
+// 1..15 on NVIDIA) and need at least two warps per group. The kernels only
+// check this with device asserts, and the dispatch one fires after the send
+// phase has already written to peers, so check it on the host.
+static void check_ll_warp_groups(char const* what, int num_experts,
+                                 int num_device_sms, int num_warp_groups,
+                                 int num_warps_per_group,
+                                 int max_barrier_groups) {
+  // At least two warps per group
+  int const max_warp_groups =
+      std::min(max_barrier_groups, kNumMaxWarpGroups / 2);
+  if (num_warps_per_group > 1 and num_warp_groups <= max_warp_groups) return;
+  throw EPException(
+      "Assertion", __FILE__, __LINE__,
+      std::string("low-latency ") + what + ": " + std::to_string(num_experts) +
+          " experts on " + std::to_string(num_device_sms) + " SMs need " +
+          std::to_string(num_warp_groups) + " warp groups per SM, at most " +
+          std::to_string(max_warp_groups) + " are supported; use at least " +
+          std::to_string(ceil_div(num_experts, max_warp_groups)) +
+          " SMs (UCCL_EP_LL_NUM_SMS) or fewer experts");
+}
+
 template <int kNumThreads, int kNumRanks>
 __launch_bounds__(kNumThreads, 1) __global__
     void clean_low_latency_buffer(int* clean_0, int num_clean_int_0,
@@ -807,6 +831,13 @@ void dispatch(void* packed_recv_x, void* packed_recv_x_scales,
   int const num_warp_groups = ceil_div(num_experts, num_device_sms);
   int const num_warps_per_group = kNumMaxWarpGroups / num_warp_groups;
   EP_HOST_ASSERT(num_warp_groups > 0 and num_warps_per_group > 0);
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  check_ll_warp_groups("dispatch", num_experts, num_device_sms, num_warp_groups,
+                       num_warps_per_group, kNumMaxWarpGroups);
+#else
+  check_ll_warp_groups("dispatch", num_experts, num_device_sms, num_warp_groups,
+                       num_warps_per_group, 14);
+#endif
   EP_HOST_ASSERT(num_topk + 1 <= num_warp_groups * num_warps_per_group);
 
   auto const num_warps = num_warp_groups * num_warps_per_group;
@@ -1554,6 +1585,28 @@ void combine(void* combined_x, void* rdma_recv_x, int* rdma_recv_flag,
   int const num_warps_per_group = kNumMaxWarpGroups / num_warp_groups;
   EP_HOST_ASSERT(num_warp_groups > 0 and num_warps_per_group > 0);
 
+  // The send phase keeps one TMA buffer per warp in dynamic shared memory
+  constexpr int kNumTMABytesPerWarp = 12 * (512 + 16);
+  int max_smem = 0;  // Stays 0 when no TMA buffers are allocated
+#if defined(__NVCC__) && !defined(DISABLE_SM90_FEATURES)
+  int device_id = 0;
+  if (cudaGetDevice(&device_id) != cudaSuccess ||
+      cudaDeviceGetAttribute(&max_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin,
+                             device_id) != cudaSuccess)
+    max_smem = 0;
+#endif
+
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  check_ll_warp_groups("combine", num_experts, num_device_sms, num_warp_groups,
+                       num_warps_per_group, kNumMaxWarpGroups);
+#else
+  // Named barriers allow 15 groups, and two warps per group must fit in smem
+  int const max_groups_by_smem =
+      max_smem > 0 ? std::max(max_smem / (2 * kNumTMABytesPerWarp), 1) : 15;
+  check_ll_warp_groups("combine", num_experts, num_device_sms, num_warp_groups,
+                       num_warps_per_group, std::min(max_groups_by_smem, 15));
+#endif
+
   auto const num_warps = num_warp_groups * num_warps_per_group;
   auto const num_sms = ceil_div(num_experts, num_warp_groups);
 
@@ -1574,34 +1627,14 @@ void combine(void* combined_x, void* rdma_recv_x, int* rdma_recv_flag,
     EP_HOST_ASSERT(hidden % 512 == 0);
   }
 
-  constexpr int kNumTMABytesPerWarp = 12 * (512 + 16);
   int num_warps_launch = num_warps;
   int num_warps_per_group_launch = num_warps_per_group;
-#if defined(__NVCC__) && !defined(DISABLE_SM90_FEATURES)
-  int device_id = 0;
-  if (cudaGetDevice(&device_id) == cudaSuccess) {
-    int max_smem = 0;
-    if (cudaDeviceGetAttribute(&max_smem,
-                               cudaDevAttrMaxSharedMemoryPerBlockOptin,
-                               device_id) == cudaSuccess &&
-        max_smem > 0) {
-      size_t const requested_smem = kNumTMABytesPerWarp * num_warps;
-      if (requested_smem > static_cast<size_t>(max_smem)) {
-        int const max_warps_by_smem = max_smem / kNumTMABytesPerWarp;
-        num_warps_launch =
-            (max_warps_by_smem / num_warp_groups) * num_warp_groups;
-        if (num_warps_launch < num_warp_groups)
-          num_warps_launch = num_warp_groups;
-        if (num_warps_launch >= 2 * num_warp_groups) {
-          num_warps_per_group_launch = num_warps_launch / num_warp_groups;
-        } else {
-          num_warps_launch = num_warps;
-          num_warps_per_group_launch = num_warps_per_group;
-        }
-      }
-    }
+  if (max_smem > 0 and kNumTMABytesPerWarp * num_warps > max_smem) {
+    // Still at least two warps per group, by the check above
+    num_warps_per_group_launch =
+        max_smem / kNumTMABytesPerWarp / num_warp_groups;
+    num_warps_launch = num_warps_per_group_launch * num_warp_groups;
   }
-#endif
   int const smem_size = kNumTMABytesPerWarp * num_warps_launch;
   // printf("Combine launched\n");
 
