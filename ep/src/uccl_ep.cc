@@ -742,6 +742,9 @@ class Buffer {
     // real is_token_in_rank buffer when there are tokens to route.
     EP_HOST_ASSERT(num_tokens >= 0);
     EP_HOST_ASSERT(num_experts > 0);
+    // notify_dispatch rounds each expert's count up to a multiple of this;
+    // 0 divides by zero on the device and reports every expert as empty.
+    EP_HOST_ASSERT(expert_alignment > 0);
     EP_HOST_ASSERT(num_tokens_per_rank_ptr != 0);
     if (num_tokens > 0) {
       EP_HOST_ASSERT(is_token_in_rank_ptr != 0);
@@ -838,6 +841,8 @@ class Buffer {
     // num_tokens > 0. Recv-side allocations are bumped to max(.., 1) by
     // the Python wrapper, so their pointers stay non-zero.
     EP_HOST_ASSERT(num_tokens >= 0 && hidden > 0 && num_recv_tokens >= 0);
+    // The normal-mode kernels handle one top-k slot per lane.
+    EP_HOST_ASSERT(num_topk >= 0 && num_topk <= WARP_SIZE);
     if (num_tokens > 0) {
       EP_HOST_ASSERT(x_ptr != 0 && is_token_in_rank_ptr != 0);
       EP_HOST_ASSERT(send_head_ptr != 0);
@@ -926,6 +931,8 @@ class Buffer {
       EP_HOST_ASSERT(send_head_ptr != 0);
     }
     EP_HOST_ASSERT(recv_x_ptr != 0);
+    // The normal-mode kernels handle one top-k slot per lane.
+    EP_HOST_ASSERT(num_topk >= 0 && num_topk <= WARP_SIZE);
     EP_HOST_ASSERT((hidden * x_element_size) % static_cast<int>(sizeof(int4)) ==
                    0);
 
@@ -992,6 +999,8 @@ class Buffer {
                     bool allocate_on_comm_stream,
                     std::uintptr_t compute_stream_ptr) {
     nb::gil_scoped_release release;
+    // See intranode_prepare.
+    EP_HOST_ASSERT(expert_alignment > 0);
     EP_HOST_ASSERT(num_tokens_per_rank_ptr != 0);
     EP_HOST_ASSERT(num_tokens_per_rdma_rank_ptr != 0);
     EP_HOST_ASSERT(num_tokens_per_expert_ptr != 0);
@@ -1108,6 +1117,8 @@ class Buffer {
     // dispatch, but must still participate in the collective cached_notify
     // and dispatch so that remote ranks are not left spinning.
     EP_HOST_ASSERT(num_tokens >= 0 && hidden > 0);
+    // The normal-mode kernels handle one top-k slot per lane.
+    EP_HOST_ASSERT(num_topk >= 0 && num_topk <= WARP_SIZE);
     if (num_tokens > 0) {
       EP_HOST_ASSERT(x_ptr != 0 && recv_x_ptr != 0 &&
                      is_token_in_rank_ptr != 0);
@@ -1227,6 +1238,8 @@ class Buffer {
     EP_HOST_ASSERT(gbl_channel_prefix_matrix_ptr != 0);
     EP_HOST_ASSERT(combined_rdma_head_ptr != 0);
     EP_HOST_ASSERT(combined_nvl_head_ptr != 0);
+    // The normal-mode kernels handle one top-k slot per lane.
+    EP_HOST_ASSERT(num_topk >= 0 && num_topk <= WARP_SIZE);
     EP_HOST_ASSERT(config.num_sms % 2 == 0);
 
     int const num_channels = config.num_sms / 2;
