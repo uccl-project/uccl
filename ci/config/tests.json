@@ -660,6 +660,7 @@
       "id": "p2p.cpu.cooperative_proxy",
       "sources": [
         "p2p/tests/test_proxy_scheduler.cc",
+        "p2p/tests/test_seq_num.cc",
         "p2p/tests/test_cooperative_proxy_adapter.py",
         "p2p/tests/test_proxy_fairness_benchmark.py"
       ],
@@ -683,6 +684,7 @@
       "id": "p2p.cpu.cooperative_proxy_sanitize",
       "sources": [
         "p2p/tests/test_proxy_scheduler.cc",
+        "p2p/tests/test_seq_num.cc",
         "p2p/tests/test_cooperative_proxy_adapter.py",
         "p2p/tests/test_proxy_fairness_benchmark.py"
       ],
