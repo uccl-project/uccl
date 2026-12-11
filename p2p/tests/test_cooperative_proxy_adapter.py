@@ -120,6 +120,7 @@ inline bool uccl_check_wr_fast(SendConnection* group, int64_t id) {
   if (done) group->transport->last_complete[group->label] = group->transport->tick;
   return done;
 }
+inline bool uccl_wr_failed(SendConnection*, int64_t) { return false; }
 inline void uccl_drive_send(Transport* transport) { ++transport->tick; }
 inline void uccl_drive_recv(Transport* transport) { ++transport->recv_drives; }
 inline void uccl_drive_recv_idle(Transport* transport) { uccl_drive_recv(transport); }
