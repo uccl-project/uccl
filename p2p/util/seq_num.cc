@@ -165,10 +165,12 @@ AtomicBitmapPacketTrackerMultiAck::AtomicBitmapPacketTrackerMultiAck(
       expected_ack_count_(WINDOW_SIZE),
       current_ack_count_(WINDOW_SIZE),
       packet_sizes_(WINDOW_SIZE),
+      failed_(WINDOW_SIZE),
       base_seq_num_(initial_seq),
       next_seq_num_(initial_seq) {
   for (size_t i = 0; i < WINDOW_SIZE; ++i) {
     ack_bitmap_[i].store(false, std::memory_order_relaxed);
+    failed_[i].store(false, std::memory_order_relaxed);
     expected_ack_count_[i].store(1, std::memory_order_relaxed);
     current_ack_count_[i].store(0, std::memory_order_relaxed);
     packet_sizes_[i].store(0, std::memory_order_relaxed);
@@ -187,6 +189,7 @@ uint32_t AtomicBitmapPacketTrackerMultiAck::send_packet(size_t packet_size,
   size_t pos = seq_num % WINDOW_SIZE;
 
   ack_bitmap_[pos].store(false, std::memory_order_release);
+  failed_[pos].store(false, std::memory_order_release);
   expected_ack_count_[pos].store(expected_ack, std::memory_order_release);
   current_ack_count_[pos].store(0, std::memory_order_release);
   packet_sizes_[pos].store(packet_size, std::memory_order_release);
@@ -194,11 +197,14 @@ uint32_t AtomicBitmapPacketTrackerMultiAck::send_packet(size_t packet_size,
   return seq_num;
 }
 
-void AtomicBitmapPacketTrackerMultiAck::acknowledge(uint32_t seq_num) {
+void AtomicBitmapPacketTrackerMultiAck::acknowledge(uint32_t seq_num,
+                                                    bool failed) {
   uint32_t base = base_seq_num_.load(std::memory_order_acquire);
   if (seq_num - base >= WINDOW_SIZE) return;
 
   size_t pos = seq_num % WINDOW_SIZE;
+  // Publish the failure before the ack that may complete the seq_num.
+  if (failed) failed_[pos].store(true, std::memory_order_release);
 
   uint32_t cur =
       current_ack_count_[pos].fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -247,6 +253,15 @@ bool AtomicBitmapPacketTrackerMultiAck::is_acknowledged(
   }
 
   return ack_bitmap_[seq_num % WINDOW_SIZE].load(std::memory_order_acquire);
+}
+
+bool AtomicBitmapPacketTrackerMultiAck::is_failed(uint32_t seq_num) const {
+  uint32_t next = next_seq_num_.load(std::memory_order_acquire);
+  // Ids wrap at 2^32: test the distance back from next, not the order of
+  // the two ids.
+  uint32_t distance = next - seq_num;
+  if (distance == 0 || distance > WINDOW_SIZE) return false;
+  return failed_[seq_num % WINDOW_SIZE].load(std::memory_order_acquire);
 }
 
 std::vector<uint32_t>

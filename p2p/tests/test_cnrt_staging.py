@@ -19,10 +19,12 @@ STUB = r"""
 struct FifoItem { size_t size = 0; uint64_t addr = 0; };
 struct Conn { struct { uint64_t peer_id = 0; } uccl_conn_id_; };
 struct P2PMhandle {};
-struct UcclRequest {};
+struct UcclRequest { bool failed = false; };
 struct SendConnection {};
 inline bool inside_python = false;
 inline int allocations = 0;
+// The fail_request-th request polled to completion fails (1-based, 0 = none).
+inline int request_count = 0, fail_request = 0;
 using CNaddr = uintptr_t;
 constexpr int cnrtSuccess = 0, cnrtMemcpyDevToDev = 0,
     cnrtMemcpyDevToHost = 1, cnrtMemcpyHostToDev = 2;
@@ -55,9 +57,18 @@ inline int uccl_write_async_on_group(SendConnection*, Conn*, P2PMhandle*, void*,
                                     size_t, FifoItem const&, UcclRequest*) { return 0; }
 inline int uccl_write_async(int, Conn*, P2PMhandle*, void*, size_t,
                            FifoItem const&, UcclRequest*) { return 0; }
-inline int uccl_read_async(int, Conn*, P2PMhandle*, void*, size_t,
-                          FifoItem const&, UcclRequest*) { return 0; }
-inline bool uccl_poll_ureq_once(int, UcclRequest*) { return true; }
+inline int uccl_read_async(int, Conn*, P2PMhandle*, void* buf, size_t size,
+                          FifoItem const&, UcclRequest*) {
+  if (size == sizeof(uint64_t)) {  // stands in for the peer: ack/ready already set
+    uint64_t const flag = ~uint64_t{0};
+    std::memcpy(buf, &flag, sizeof(flag));
+  }
+  return 0;
+}
+inline bool uccl_poll_ureq_once(int, UcclRequest* ureq) {
+  ureq->failed = (++request_count == fail_request);
+  return true;
+}
 inline void uccl_drive_recv(int) {}
 inline int prepare_fifo_metadata(int, P2PMhandle*, void*, size_t, char*) { return 0; }
 #define UCCL_LOG(...) std::cerr
@@ -99,6 +110,24 @@ int main() {
       assert(allocations == 0 && ep.registered.empty());
     }
   }
+  // A request that completes in error fails the staged transfer, whichever of
+  // its four requests it is (write: data, off/len, seq, ack; read: off/len,
+  // req, ready, data). With none failing the transfer succeeds.
+  for (bool is_write : {true, false}) {
+    for (int fail = 0; fail <= 4; ++fail) {
+      Endpoint ep;
+      uccl::device::NetworkStaging stage(ep);
+      char buffer[8]{};
+      request_count = 0;
+      fail_request = fail;
+      bool ok = is_write ? stage.write(0, buffer, sizeof(buffer), FifoItem{})
+                         : stage.read(0, buffer, sizeof(buffer), FifoItem{});
+      assert(ok == (fail == 0));
+      assert(request_count == (fail == 0 ? 4 : fail));
+      stage.shutdown();
+    }
+  }
+  fail_request = 0;
 }
 """
 

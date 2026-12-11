@@ -903,6 +903,10 @@ bool Endpoint::read(uint64_t conn_id, uint64_t mr_id, void* dst, size_t size,
       done = true;
     }
   }
+  if (ureq.failed) {
+    UCCL_LOG(ERROR) << "read failed: a work request completed in error";
+    return false;
+  }
 
   return true;
 }
@@ -1036,6 +1040,7 @@ bool Endpoint::readv(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
   size_t num_completed = 0;
   size_t num_inflight = 0;
   bool post_failed = false;
+  bool any_failed = false;
 
   while ((!post_failed && num_completed < num_iovs) || num_inflight > 0) {
     while (!post_failed && next_iov < num_iovs &&
@@ -1089,6 +1094,8 @@ bool Endpoint::readv(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
       for (size_t slot = 0; slot < kMaxInflightOps; slot++) {
         if (!active[slot]) continue;
         if (uccl_check_wr_fast(send_group, ureq[slot].engine_idx)) {
+          if (uccl_wr_failed(send_group, ureq[slot].engine_idx))
+            any_failed = true;
           active[slot] = false;
           num_completed++;
           num_inflight--;
@@ -1098,6 +1105,7 @@ bool Endpoint::readv(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
       for (size_t slot = 0; slot < kMaxInflightOps; slot++) {
         if (!active[slot]) continue;
         if (uccl_check_ureq_once(ep_, &ureq[slot])) {
+          if (ureq[slot].failed) any_failed = true;
           active[slot] = false;
           num_completed++;
           num_inflight--;
@@ -1106,7 +1114,7 @@ bool Endpoint::readv(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
     }
   }
 
-  return !post_failed;
+  return !post_failed && !any_failed;
 }
 
 bool Endpoint::readv_async(uint64_t conn_id, std::vector<uint64_t> mr_id_v,
@@ -1149,6 +1157,7 @@ bool Endpoint::run_raw_one_sided_pipeline(
   size_t num_inflight = 0;
   size_t num_pending = 0;
   bool post_ok = true;
+  bool any_failed = false;
 
   for (;;) {
     size_t const batch_iovs =
@@ -1178,7 +1187,7 @@ bool Endpoint::run_raw_one_sided_pipeline(
     }
 
     // A rejected window leaves earlier DMA in flight until its waits retire.
-    if (num_pending == 0) return post_ok;
+    if (num_pending == 0) return post_ok && !any_failed;
 
     auto _ = inside_python ? (check_python_signals(), nullptr) : nullptr;
     uccl_drive_send(ep_);
@@ -1187,6 +1196,8 @@ bool Endpoint::run_raw_one_sided_pipeline(
                               [&](SendConnection::RawBatchWait const& wait) {
                                 if (!uccl_check_wr_fast(send_group, wait.wr_id))
                                   return false;
+                                if (uccl_wr_failed(send_group, wait.wr_id))
+                                  any_failed = true;
                                 UCCL_DCHECK(num_inflight >= wait.iov_count);
                                 num_inflight -= wait.iov_count;
                                 return true;
@@ -1236,6 +1247,10 @@ bool Endpoint::write(uint64_t conn_id, uint64_t mr_id, void* src, size_t size,
     if (uccl_poll_ureq_once(ep_, &ureq)) {
       done = true;
     }
+  }
+  if (ureq.failed) {
+    UCCL_LOG(ERROR) << "write failed: a work request completed in error";
+    return false;
   }
 
   return true;
@@ -1374,6 +1389,7 @@ bool Endpoint::writev(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
   size_t num_completed = 0;
   size_t num_inflight = 0;
   bool post_failed = false;
+  bool any_failed = false;
 
   while ((!post_failed && num_completed < num_iovs) || num_inflight > 0) {
     while (!post_failed && next_iov < num_iovs &&
@@ -1427,6 +1443,8 @@ bool Endpoint::writev(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
       for (size_t slot = 0; slot < kMaxInflightOps; slot++) {
         if (!active[slot]) continue;
         if (uccl_check_wr_fast(send_group, ureq[slot].engine_idx)) {
+          if (uccl_wr_failed(send_group, ureq[slot].engine_idx))
+            any_failed = true;
           active[slot] = false;
           num_completed++;
           num_inflight--;
@@ -1436,6 +1454,7 @@ bool Endpoint::writev(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
       for (size_t slot = 0; slot < kMaxInflightOps; slot++) {
         if (!active[slot]) continue;
         if (uccl_check_ureq_once(ep_, &ureq[slot])) {
+          if (ureq[slot].failed) any_failed = true;
           active[slot] = false;
           num_completed++;
           num_inflight--;
@@ -1444,7 +1463,7 @@ bool Endpoint::writev(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
     }
   }
 
-  return !post_failed;
+  return !post_failed && !any_failed;
 }
 
 bool Endpoint::writev_async(uint64_t conn_id, std::vector<uint64_t> mr_id_v,
@@ -2585,6 +2604,7 @@ bool Endpoint::poll_async(uint64_t transfer_id, bool* is_done) {
   auto* status = reinterpret_cast<TransferStatus*>(transfer_id);
   if (status->poll_net_ureq && !status->done.load(std::memory_order_acquire)) {
     if (uccl_poll_ureq_once(ep_, &status->ureq)) {
+      status->success = !status->ureq.failed;
       status->done.store(true, std::memory_order_release);
     }
   }
@@ -2892,9 +2912,11 @@ struct Endpoint::CooperativeProxyBackend {
   }
 
   uccl::ProxyCompletion poll(Task& state, uccl::ProxyWait const& wait) {
-    return uccl_check_wr_fast(state->group, wait.wr_id)
-               ? uccl::ProxyCompletion::Complete
-               : uccl::ProxyCompletion::Pending;
+    if (!uccl_check_wr_fast(state->group, wait.wr_id))
+      return uccl::ProxyCompletion::Pending;
+    return uccl_wr_failed(state->group, wait.wr_id)
+               ? uccl::ProxyCompletion::Failed
+               : uccl::ProxyCompletion::Complete;
   }
 
   bool conflicts(Task const& a, Task const& b) {

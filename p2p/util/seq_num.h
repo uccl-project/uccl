@@ -73,6 +73,10 @@ class AtomicBitmapPacketTrackerMultiAck {
   // Packet sizes (for inflight bytes calculation)
   std::vector<std::atomic<size_t>> packet_sizes_;
 
+  // Whether any sub-ACK reported a failed work request. Cleared only when the
+  // slot is reused by send_packet, so it outlives the slide past base.
+  std::vector<std::atomic<bool>> failed_;
+
   std::atomic<uint32_t> base_seq_num_;
   std::atomic<uint32_t> next_seq_num_;
 
@@ -82,13 +86,18 @@ class AtomicBitmapPacketTrackerMultiAck {
   // Send a packet with expected number of ACKs required
   uint32_t send_packet(size_t packet_size = 0, uint32_t expected_ack = 1);
 
-  // Acknowledge one “sub-ACK”
-  void acknowledge(uint32_t seq_num);
+  // Acknowledge one “sub-ACK”. A failed sub-ACK still counts toward
+  // completion, and marks the whole seq_num as failed.
+  void acknowledge(uint32_t seq_num, bool failed = false);
 
   bool update_expected_ack_count(uint32_t seq_num, uint32_t new_expected_ack);
 
   // Query if fully acked
   bool is_acknowledged(uint32_t seq_num) const;
+
+  // Query if any sub-ACK of seq_num failed. Valid until the slot is reused,
+  // WINDOW_SIZE sends later.
+  bool is_failed(uint32_t seq_num) const;
 
   std::vector<uint32_t> get_unacknowledged_packets() const;
 

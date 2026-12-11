@@ -5,6 +5,7 @@
 #include "providers/ib_data_channel_impl.h"
 #include "util/debug.h"
 #include "util/util.h"
+#include <algorithm>
 #include <cassert>
 #include <cerrno>
 #include <cstring>
@@ -138,6 +139,27 @@ void RDMADataChannel::expand_completion(uint64_t cqe_wr_id,
     return;
   }
   acks.push_back(cqe_wr_id);
+}
+
+void RDMADataChannel::expand_failed_completion(
+    uint64_t cqe_wr_id, std::vector<uint64_t>& succeeded) {
+  std::lock_guard<std::mutex> lock(pending_mu_);
+  if (pending_groups_.empty()) return;
+  auto& group = pending_groups_.front();
+  auto& ids = group.unsignaled_wr_ids;
+  // The failed WR is located by its wr_id, so this relies on the ids in a
+  // pending group being distinct; a repeated id would acknowledge the wrong
+  // WRs as succeeded.
+  auto it = std::find(ids.begin(), ids.end(), cqe_wr_id);
+  if (it != ids.end()) {
+    succeeded.insert(succeeded.end(), ids.begin(), it);
+    ids.erase(ids.begin(), it + 1);
+    return;
+  }
+  if (group.signal_wr_id == cqe_wr_id) {
+    succeeded.insert(succeeded.end(), ids.begin(), ids.end());
+    pending_groups_.pop_front();
+  }
 }
 
 bool RDMADataChannel::poll_once(std::vector<CQMeta>& cq_datas) {

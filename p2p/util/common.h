@@ -375,6 +375,8 @@ struct CQMeta {
   ibv_wc_opcode op_code;
   uint32_t len;
   ImmData imm;
+  // Anything but IBV_WC_SUCCESS means the WR failed; then only wr_id is valid.
+  ibv_wc_status status = IBV_WC_SUCCESS;
   bool has_imm() const;
 
   friend std::ostream& operator<<(std::ostream& os, CQMeta const& meta);

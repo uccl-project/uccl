@@ -211,6 +211,12 @@ bool IBDataChannelImpl::poll_once(struct ibv_cq_ex* cq_ex,
                        << wc->qp_num << ", wc_flags=0x" << wc->wc_flags
                        << std::dec;
       }
+      // Report the failed WR so its request completes as failed instead of
+      // waiting forever for an ack. Only wr_id is defined for an error CQE.
+      CQMeta cq_data{};
+      cq_data.wr_id = wr_id;
+      cq_data.status = status;
+      cq_datas.emplace_back(cq_data);
     } else {
       CQMeta cq_data{};
       cq_data.wr_id = wr_id;

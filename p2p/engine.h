@@ -38,6 +38,8 @@ struct UcclRequest {
   uint32_t engine_idx;
   // Transport-owned completion state, released when polling completes.
   void* context = nullptr;
+  // Set by the transport when polling completes a request that failed.
+  bool failed = false;
 };
 
 struct Mhandle {

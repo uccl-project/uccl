@@ -103,7 +103,7 @@ bool NetworkStaging::rdma_blocking(uint64_t conn_id, uint64_t mr_id, void* buf,
       if (uccl_poll_ureq_once(endpoint_.ep_, &ureq)) done = true;
     }
   }
-  return true;
+  return !ureq.failed;
 }
 
 bool NetworkStaging::advertise(uint64_t /*mr_id*/, void* dst, size_t len,
