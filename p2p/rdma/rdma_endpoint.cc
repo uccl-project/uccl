@@ -65,6 +65,23 @@ bool RDMAEndpoint::initialize_rdma_ctx_for_gpu(
     throw std::runtime_error(msg);
   }
 
+  // There are kNICContextNumber context slots. Several NICs can tie for the
+  // nearest (e.g. dual-port cards on CPU root ports) and UCCL_P2P_RDMA_DEV can
+  // list more; use the first slots' worth instead of tripping the assert in
+  // initialize_contexts.
+  if (actual_device_ids.size() > kNICContextNumber) {
+    std::string names;
+    for (size_t i = kNICContextNumber; i < actual_device_ids.size(); ++i) {
+      auto dev = RdmaDeviceManager::instance().get_device(actual_device_ids[i]);
+      if (!names.empty()) names += ", ";
+      names += dev ? dev->name() : std::to_string(actual_device_ids[i]);
+    }
+    UCCL_LOG(WARN) << "GPU " << gpu_index << " has " << actual_device_ids.size()
+                   << " candidate RDMA devices but only " << kNICContextNumber
+                   << " context slots; not using " << names;
+    actual_device_ids.resize(kNICContextNumber);
+  }
+
   initialize_contexts(actual_device_ids);
   UCCL_LOG(INFO, UCCL_RDMA)
       << "RDMAEndpoint initialized with " << contexts_.size()
