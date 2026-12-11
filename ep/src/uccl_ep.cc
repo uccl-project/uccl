@@ -169,6 +169,57 @@ static int64_t dtype_size_bytes(int dtype) {
   }
 }
 
+// Checks the intranode dispatch/combine channel layout in the NVL buffer.
+// The kernels carve one region per field out of `buffer_ptrs[rank]` (see
+// `intranode::dispatch` / `intranode::combine`), sized by the actual hidden,
+// top-k, scales, SM count and recv tokens of this call, not by what the
+// buffer was allocated for. Each region goes through the device `Buffer`,
+// whose element count and byte size are `int`.
+static void check_intranode_nvl_layout(char const* what, int64_t num_nvl_bytes,
+                                       int64_t prefix_bytes, int num_ranks,
+                                       int num_channels,
+                                       int num_recv_buffer_tokens,
+                                       int64_t hidden_bytes, int num_topk,
+                                       int num_scales, bool is_dispatch) {
+  int64_t const slots = static_cast<int64_t>(num_channels) * num_ranks;
+  int64_t const tokens = slots * num_recv_buffer_tokens;
+  int64_t const regions[] = {
+      // start/end offsets (dispatch only), head and tail indices
+      slots * static_cast<int64_t>(sizeof(int)) * (is_dispatch ? 4 : 2),
+      tokens * hidden_bytes,                                    // x
+      tokens * static_cast<int64_t>(sizeof(int)),               // src_idx
+      is_dispatch ? tokens * num_topk * 8 : 0,                  // topk_idx
+      tokens * num_topk * static_cast<int64_t>(sizeof(float)),  // weights
+      is_dispatch ? tokens * num_scales * 4 : 0,                // x_scales
+  };
+  int64_t total = prefix_bytes, max_region = 0;
+  for (int64_t r : regions) {
+    total += r;
+    max_region = std::max(max_region, r);
+  }
+  if (total > num_nvl_bytes || max_region > std::numeric_limits<int>::max()) {
+    throw std::runtime_error(
+        std::string("intranode ") + what + ": channel layout needs " +
+        std::to_string(total) + " NVL bytes (largest region " +
+        std::to_string(max_region) + ", device limit " +
+        std::to_string(std::numeric_limits<int>::max()) + "), buffer has " +
+        std::to_string(num_nvl_bytes) +
+        " (num_ranks=" + std::to_string(num_ranks) +
+        ", num_sms=" + std::to_string(num_channels * 2) +
+        ", num_max_nvl_chunked_recv_tokens=" +
+        std::to_string(num_recv_buffer_tokens) +
+        ", hidden_bytes=" + std::to_string(hidden_bytes) +
+        ", num_topk=" + std::to_string(num_topk) +
+        ", num_scales=" + std::to_string(num_scales) + "). " +
+        (max_region > std::numeric_limits<int>::max()
+             ? "A region over 2 GiB cannot be indexed by the kernels; lower "
+               "num_sms or num_max_nvl_chunked_recv_tokens."
+             : "Size the buffer with Config.get_nvl_buffer_size_hint for "
+               "this hidden size and config, or lower num_sms / recv "
+               "tokens."));
+  }
+}
+
 namespace {
 
 enum DLDeviceType : int32_t {
@@ -850,6 +901,12 @@ class Buffer {
 
     EP_HOST_ASSERT(config.num_sms % 2 == 0);
     int num_channels = config.num_sms / 2;
+    check_intranode_nvl_layout(
+        "dispatch", num_nvl_bytes,
+        static_cast<int64_t>(num_ranks) * num_ranks * sizeof(int), num_ranks,
+        num_channels, config.num_max_nvl_chunked_recv_tokens,
+        static_cast<int64_t>(hidden) * x_element_size, num_topk, num_scales,
+        true);
     auto compute_stream = reinterpret_cast<cudaStream_t>(compute_stream_ptr);
     static_cast<void>(allocate_on_comm_stream);
     if (previous_event.has_value()) {
@@ -931,6 +988,10 @@ class Buffer {
 
     EP_HOST_ASSERT(config.num_sms % 2 == 0);
     int num_channels = config.num_sms / 2;
+    check_intranode_nvl_layout(
+        "combine", num_nvl_bytes, 0, num_ranks, num_channels,
+        config.num_max_nvl_chunked_recv_tokens,
+        static_cast<int64_t>(hidden) * x_element_size, num_topk, 0, false);
 
     auto compute_stream = reinterpret_cast<cudaStream_t>(compute_stream_ptr);
     static_cast<void>(allocate_on_comm_stream);
