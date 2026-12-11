@@ -1584,12 +1584,27 @@ void combine(void* combined_x, void* rdma_recv_x, int* rdma_recv_flag,
   int const num_warp_groups = ceil_div(num_experts, num_device_sms);
   int const num_warps_per_group = kNumMaxWarpGroups / num_warp_groups;
   EP_HOST_ASSERT(num_warp_groups > 0 and num_warps_per_group > 0);
+
+  // The send phase keeps one TMA buffer per warp in dynamic shared memory
+  constexpr int kNumTMABytesPerWarp = 12 * (512 + 16);
+  int max_smem = 0;  // Stays 0 when no TMA buffers are allocated
+#if defined(__NVCC__) && !defined(DISABLE_SM90_FEATURES)
+  int device_id = 0;
+  if (cudaGetDevice(&device_id) != cudaSuccess ||
+      cudaDeviceGetAttribute(&max_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin,
+                             device_id) != cudaSuccess)
+    max_smem = 0;
+#endif
+
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
   check_ll_warp_groups("combine", num_experts, num_device_sms, num_warp_groups,
                        num_warps_per_group, kNumMaxWarpGroups);
 #else
+  // Named barriers allow 15 groups, and two warps per group must fit in smem
+  int const max_groups_by_smem =
+      max_smem > 0 ? std::max(max_smem / (2 * kNumTMABytesPerWarp), 1) : 15;
   check_ll_warp_groups("combine", num_experts, num_device_sms, num_warp_groups,
-                       num_warps_per_group, 15);
+                       num_warps_per_group, std::min(max_groups_by_smem, 15));
 #endif
 
   auto const num_warps = num_warp_groups * num_warps_per_group;
@@ -1612,34 +1627,14 @@ void combine(void* combined_x, void* rdma_recv_x, int* rdma_recv_flag,
     EP_HOST_ASSERT(hidden % 512 == 0);
   }
 
-  constexpr int kNumTMABytesPerWarp = 12 * (512 + 16);
   int num_warps_launch = num_warps;
   int num_warps_per_group_launch = num_warps_per_group;
-#if defined(__NVCC__) && !defined(DISABLE_SM90_FEATURES)
-  int device_id = 0;
-  if (cudaGetDevice(&device_id) == cudaSuccess) {
-    int max_smem = 0;
-    if (cudaDeviceGetAttribute(&max_smem,
-                               cudaDevAttrMaxSharedMemoryPerBlockOptin,
-                               device_id) == cudaSuccess &&
-        max_smem > 0) {
-      size_t const requested_smem = kNumTMABytesPerWarp * num_warps;
-      if (requested_smem > static_cast<size_t>(max_smem)) {
-        int const max_warps_by_smem = max_smem / kNumTMABytesPerWarp;
-        num_warps_launch =
-            (max_warps_by_smem / num_warp_groups) * num_warp_groups;
-        if (num_warps_launch < num_warp_groups)
-          num_warps_launch = num_warp_groups;
-        if (num_warps_launch >= 2 * num_warp_groups) {
-          num_warps_per_group_launch = num_warps_launch / num_warp_groups;
-        } else {
-          num_warps_launch = num_warps;
-          num_warps_per_group_launch = num_warps_per_group;
-        }
-      }
-    }
+  if (max_smem > 0 and kNumTMABytesPerWarp * num_warps > max_smem) {
+    // Still at least two warps per group, by the check above
+    num_warps_per_group_launch =
+        max_smem / kNumTMABytesPerWarp / num_warp_groups;
+    num_warps_launch = num_warps_per_group_launch * num_warp_groups;
   }
-#endif
   int const smem_size = kNumTMABytesPerWarp * num_warps_launch;
   // printf("Combine launched\n");
 
