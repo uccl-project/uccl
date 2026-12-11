@@ -510,7 +510,9 @@ int64_t SendConnection::submit_request(
   if (cc_.enabled()) {
     std::lock_guard<std::mutex> guard(cc_send_mu_);
     do {
-      tsc_id = chunk_tsc_counter_.fetch_add(1, std::memory_order_relaxed);
+      // 31 bits: bit 63 of a wr_id marks a recv WR.
+      tsc_id = chunk_tsc_counter_.fetch_add(1, std::memory_order_relaxed) &
+               0x7fffffffu;
     } while (cc_send_bytes_.count(tsc_id));
     cc_send_bytes_.emplace(tsc_id, bytes);
     cc_inflight_bytes_.fetch_add(bytes, std::memory_order_relaxed);

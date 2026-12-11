@@ -211,6 +211,9 @@ bool IBDataChannelImpl::poll_once(struct ibv_cq_ex* cq_ex,
                        << wc->qp_num << ", wc_flags=0x" << wc->wc_flags
                        << std::dec;
       }
+      // A flushed recv WR is not a failed send: its low bits (0..31) would be
+      // taken for a message seq and retire that message early.
+      if (wr_id & kRecvWrIdMask) continue;
       // Report the failed WR so its request completes as failed instead of
       // waiting forever for an ack. Only wr_id is defined for an error CQE.
       CQMeta cq_data{};
