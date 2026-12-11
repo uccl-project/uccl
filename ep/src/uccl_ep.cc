@@ -1,6 +1,7 @@
 #include "bench_kernel.cuh"
 #include "bench_utils.hpp"
 #include "common.hpp"
+#include "cpu_wait.hpp"
 #include "d2h_queue_device.cuh"
 #include "ep_config.hpp"
 #include "ep_configs.cuh"
@@ -362,6 +363,13 @@ bool is_sm90_compiled() {
 #else
   return false;
 #endif
+}
+
+// The CUDA error that keeps `stream` from running its pending work, or "".
+static std::string stream_error(cudaStream_t stream) {
+  cudaError_t const st = cudaStreamQuery(stream);
+  if (st == cudaSuccess || st == cudaErrorNotReady) return "";
+  return cudaGetErrorString(st);
 }
 
 class Buffer {
@@ -788,20 +796,18 @@ class Buffer {
     if (num_worst_tokens > 0) {
       num_recv_tokens = num_worst_tokens;
     } else {
-      auto start_time = std::chrono::high_resolution_clock::now();
-      while (true) {
-        num_recv_tokens = static_cast<int>(*moe_recv_counter);
-        bool ready = (num_recv_tokens >= 0);
-        for (int i = 0; i < num_local_experts and ready; ++i) {
-          ready &= moe_recv_expert_counter[i] >= 0;
-        }
-        if (ready) break;
-        if (std::chrono::duration_cast<std::chrono::seconds>(
-                std::chrono::high_resolution_clock::now() - start_time)
-                .count() > get_cpu_timeout_secs(NUM_CPU_TIMEOUT_SECS)) {
-          throw std::runtime_error("DeepEP error: CPU recv timeout");
-        }
-      }
+      wait_for_gpu_counts(
+          [&] {
+            num_recv_tokens = static_cast<int>(*moe_recv_counter);
+            bool ready = (num_recv_tokens >= 0);
+            for (int i = 0; i < num_local_experts and ready; ++i) {
+              ready &= moe_recv_expert_counter[i] >= 0;
+            }
+            return ready;
+          },
+          [&] { return stream_error(comm_stream); },
+          get_cpu_timeout_secs(NUM_CPU_TIMEOUT_SECS),
+          "DeepEP error: CPU recv timeout");
       num_recv_tokens_per_expert_list = std::vector<int>(
           moe_recv_expert_counter, moe_recv_expert_counter + num_local_experts);
     }
@@ -1057,21 +1063,19 @@ class Buffer {
       num_recv_tokens = num_worst_tokens;
       num_rdma_recv_tokens = num_worst_tokens;
     } else {
-      auto start_time = std::chrono::high_resolution_clock::now();
-      while (true) {
-        num_recv_tokens = static_cast<int>(*moe_recv_counter);
-        num_rdma_recv_tokens = static_cast<int>(*moe_recv_rdma_counter);
-        bool ready = (num_recv_tokens >= 0) && (num_rdma_recv_tokens >= 0);
-        for (int i = 0; i < num_local_experts && ready; ++i) {
-          ready &= moe_recv_expert_counter[i] >= 0;
-        }
-        if (ready) break;
-        if (std::chrono::duration_cast<std::chrono::seconds>(
-                std::chrono::high_resolution_clock::now() - start_time)
-                .count() > get_cpu_timeout_secs(NUM_CPU_TIMEOUT_SECS)) {
-          throw std::runtime_error("DeepEP error: timeout (dispatch CPU)");
-        }
-      }
+      wait_for_gpu_counts(
+          [&] {
+            num_recv_tokens = static_cast<int>(*moe_recv_counter);
+            num_rdma_recv_tokens = static_cast<int>(*moe_recv_rdma_counter);
+            bool ready = (num_recv_tokens >= 0) && (num_rdma_recv_tokens >= 0);
+            for (int i = 0; i < num_local_experts && ready; ++i) {
+              ready &= moe_recv_expert_counter[i] >= 0;
+            }
+            return ready;
+          },
+          [&] { return stream_error(comm_stream); },
+          get_cpu_timeout_secs(NUM_CPU_TIMEOUT_SECS),
+          "DeepEP error: timeout (dispatch CPU)");
       num_recv_tokens_per_expert_list = std::vector<int>(
           moe_recv_expert_counter, moe_recv_expert_counter + num_local_experts);
     }
