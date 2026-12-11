@@ -2,7 +2,17 @@
 #include "exception.cuh"
 
 #ifndef SETUP_LAUNCH_CONFIG
-#ifndef DISABLE_SM90_FEATURES
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+// Not every torch's hipify maps the CUDA launch-config API (2.10 does not), so
+// name the HIP one. There is no cluster launch on AMD.
+#define SETUP_LAUNCH_CONFIG(num_sms, num_threads, stream)                    \
+  hipLaunchConfig_t cfg = {(num_sms), (num_threads), 0, stream, nullptr, 0}; \
+  hipLaunchAttribute attr[1];                                                \
+  attr[0].id = hipLaunchAttributeCooperative;                                \
+  attr[0].val.cooperative = 1;                                               \
+  cfg.attrs = attr;                                                          \
+  cfg.numAttrs = 1
+#elif !defined(DISABLE_SM90_FEATURES)
 #define SETUP_LAUNCH_CONFIG(num_sms, num_threads, stream)                     \
   cudaLaunchConfig_t cfg = {(num_sms), (num_threads), 0, stream, nullptr, 0}; \
   cudaLaunchAttribute attr[2];                                                \
@@ -26,8 +36,13 @@
 #endif
 
 #ifndef LAUNCH_KERNEL
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+#define LAUNCH_KERNEL(config, kernel, ...) \
+  CUDA_CHECK(hipLaunchKernelEx(config, kernel, ##__VA_ARGS__))
+#else
 #define LAUNCH_KERNEL(config, kernel, ...) \
   CUDA_CHECK(cudaLaunchKernelEx(config, kernel, ##__VA_ARGS__))
+#endif
 #endif
 
 #ifndef SET_SHARED_MEMORY_FOR_TMA
