@@ -60,6 +60,22 @@ def _record_stream_safe(tensors, stream):
                     inner.record_stream(stream)
 
 
+def _require_handle_channels(what: str, config, **matrices) -> None:
+    """A handle's prefix matrices have one column per channel of the dispatch
+    that made it. The runtime only gets their raw pointers and reads
+    `config.num_sms // 2` columns, so a handle reused with a different SM count
+    reads past them on the device (an illegal address, or on ROCm an HSA
+    memory aperture violation). `matrices` maps a name to (tensor, rows)."""
+    num_sms = int(getattr(config, "num_sms", Buffer.num_sms))
+    for name, (tensor, rows) in matrices.items():
+        if tuple(tensor.size()) != (rows, num_sms // 2):
+            raise ValueError(
+                f"{what}: handle {name} has shape {tuple(tensor.size())}, but "
+                f"config.num_sms={num_sms} needs ({rows}, {num_sms // 2}); "
+                f"use the num_sms of the dispatch that returned the handle"
+            )
+
+
 class Buffer:
     """
     The core expert-parallel (EP) communication buffers for Mixture of Experts (MoE) model, which supports:
@@ -1491,6 +1507,15 @@ class Buffer:
                 is_token_in_rank,
                 send_head,
             ) = handle
+            _require_handle_channels(
+                "intranode dispatch",
+                config,
+                channel_prefix_matrix=(channel_prefix_matrix, self.group_size),
+                recv_channel_prefix_matrix=(
+                    recv_channel_prefix_matrix,
+                    self.group_size,
+                ),
+            )
             num_topk = 0
             num_scales, scale_token_stride, scale_hidden_stride = (
                 self._get_x_scales_metadata(x_scales)
@@ -1799,6 +1824,11 @@ class Buffer:
             is_recv_token_in_rank,
             send_head,
         ) = handle
+        _require_handle_channels(
+            "intranode combine",
+            config,
+            channel_prefix_matrix=(channel_prefix_matrix, self.group_size),
+        )
         bias_0, bias_1 = Buffer._unpack_bias(bias)
 
         # Launch the kernel
@@ -1937,6 +1967,20 @@ class Buffer:
                 send_rdma_head,
                 send_nvl_head,
             ) = handle
+            _require_handle_channels(
+                "internode dispatch",
+                config,
+                rdma_channel_prefix_matrix=(rdma_channel_prefix_matrix, num_rdma_ranks),
+                gbl_channel_prefix_matrix=(gbl_channel_prefix_matrix, self.group_size),
+                recv_rdma_channel_prefix_matrix=(
+                    recv_rdma_channel_prefix_matrix,
+                    num_rdma_ranks,
+                ),
+                recv_gbl_channel_prefix_matrix=(
+                    recv_gbl_channel_prefix_matrix,
+                    self.group_size,
+                ),
+            )
             # Allocate at least 1 row so data_ptr() is never null (zero-token ranks
             # produce empty tensors whose data_ptr()==0, which trips C++ assertions).
             alloc_recv_tokens = max(num_recv_tokens, 1)
@@ -2285,6 +2329,15 @@ class Buffer:
             send_rdma_head,
             send_nvl_head,
         ) = handle
+        _require_handle_channels(
+            "internode combine",
+            config,
+            rdma_channel_prefix_matrix=(
+                rdma_channel_prefix_matrix,
+                self.runtime.get_num_rdma_ranks(),
+            ),
+            gbl_channel_prefix_matrix=(gbl_channel_prefix_matrix, self.group_size),
+        )
         bias_0, bias_1 = Buffer._unpack_bias(bias)
 
         num_combined_tokens = int(is_combined_token_in_rank.size(0))

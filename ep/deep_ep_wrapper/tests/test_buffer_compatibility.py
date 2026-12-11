@@ -187,11 +187,12 @@ def _install_fake_empty(monkeypatch):
     )
 
 
-def _cached_intranode_handle():
+# _FakeConfig.num_sms = 2 is one channel: the prefix matrices are (rows, 1).
+def _cached_intranode_handle(num_channels=1):
     return (
         _FakeTensor((2, 2)),
-        _FakeTensor((2, 2)),
-        _FakeTensor((2, 2)),
+        _FakeTensor((2, num_channels)),
+        _FakeTensor((2, num_channels)),
         2,
         _FakeTensor((2,)),
         _FakeTensor((3, 2)),
@@ -199,14 +200,14 @@ def _cached_intranode_handle():
     )
 
 
-def _cached_internode_handle():
+def _cached_internode_handle(num_channels=1):
     return (
         _FakeTensor((3, 2)),
-        _FakeTensor((2, 2)),
-        _FakeTensor((2, 2)),
-        _FakeTensor((2, 2)),
+        _FakeTensor((2, num_channels)),
+        _FakeTensor((2, num_channels)),
+        _FakeTensor((2, num_channels)),
         _FakeTensor((2,)),
-        _FakeTensor((2, 2)),
+        _FakeTensor((2, num_channels)),
         _FakeTensor((2,)),
         2,
         2,
@@ -279,6 +280,30 @@ def test_dispatch_marshals_scale_metadata(
         else runtime.internode_dispatch_args
     )
     assert runtime_args[5:8] == expected_metadata
+
+
+@pytest.mark.parametrize("num_rdma_ranks", [1, 2])
+@pytest.mark.parametrize("op", ["dispatch", "combine"])
+def test_handle_from_another_sm_count_is_rejected(
+    isolated_deep_ep_import, num_rdma_ranks, op
+):
+    # A handle made with 4 SMs (2 channels) reused with config.num_sms = 2: the
+    # kernels would index its prefix matrices with stride 1 and read past them.
+    monkeypatch = isolated_deep_ep_import
+    deep_ep, _ = _load_deep_ep_wrapper(monkeypatch, lambda: 0)
+    _install_fake_empty(monkeypatch)
+    runtime = _FakeRuntime(num_rdma_ranks)
+    buffer = _new_buffer(deep_ep, runtime)
+    make = _cached_intranode_handle if num_rdma_ranks == 1 else _cached_internode_handle
+    x = _FakeTensor((3, 128), dtype="bf16")
+    where = "intranode" if num_rdma_ranks == 1 else "internode"
+    with pytest.raises(ValueError, match=f"{where} {op}: handle .*num_sms=2"):
+        getattr(deep_ep.Buffer, op)(
+            buffer, x, handle=make(num_channels=2), config=_FakeConfig()
+        )
+    if op == "dispatch":
+        assert runtime.intranode_dispatch_args is None
+        assert runtime.internode_dispatch_args is None
 
 
 def test_enable_shrink_compatibility(isolated_deep_ep_import):
