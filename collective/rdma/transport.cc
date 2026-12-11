@@ -2689,9 +2689,12 @@ void RDMAContext::drain_rtx_queue(SubUcclFlow* subflow) {
   fast_retransmit_for_flow(subflow);
 }
 
-bool RDMAContext::try_retransmit_chunk(SubUcclFlow* subflow,
-                                       struct wr_ex* wr_ex) {
-  if (!EventOnTxRTXData(subflow, wr_ex)) return false;
+RDMAContext::RetransmitResult RDMAContext::try_retransmit_chunk(
+    SubUcclFlow* subflow, struct wr_ex* wr_ex) {
+  // EventOnTxRTXData() rewrites the pull target in this work request. Keep the
+  // value from the last posted send so a failed post does not leave it behind.
+  uint32_t const saved_imm_data = wr_ex->wr.imm_data;
+  if (!EventOnTxRTXData(subflow, wr_ex)) return RetransmitResult::kRetryLater;
 
   auto* lossy_qpw = &dp_qps_[wr_ex->qpidx];
   struct ibv_send_wr retr_wr, *bad_wr;
@@ -2726,7 +2729,29 @@ bool RDMAContext::try_retransmit_chunk(SubUcclFlow* subflow,
   retr_wr.next = nullptr;
 
   int ret = ibv_post_send(lossy_qpw->qp, &retr_wr, &bad_wr);
-  UCCL_DCHECK(ret == 0) << ret;
+  if (ret) {
+    // Give the header, descriptor, credit and pull target back.
+    io_ctx_->push_cqe_desc(cqe_desc);
+    io_ctx_->push_retr_hdr(retr_hdr);
+    EventOnTxRTXDataAbort(subflow, wr_ex);
+    wr_ex->wr.imm_data = saved_imm_data;
+    if (ret == ENOMEM) {
+      // The send queue is full: retransmissions share the data path QP with
+      // regular sends. The callers retry when the flow timer fires again, as
+      // for lack of credits.
+      return RetransmitResult::kRetryLater;
+    }
+    // Retrying cannot fix a malformed request or a QP in an error state, so
+    // fail as the other send paths do.
+    UCCL_CHECK(false) << "Failed to retransmit chunk for QP#"
+                      << std::distance(dp_qps_.begin(),
+                                       dp_qps_.begin() + wr_ex->qpidx)
+                      << ", csn: "
+                      << IMMData(ntohl(wr_ex->wr.imm_data)).GetCSN()
+                      << " for flow: " << subflow->fid_
+                      << ": ibv_post_send returned " << ret << " ("
+                      << strerror(ret) << ")";
+  }
 
   UCCL_LOG_IO << "successfully retransmit chunk for QP#"
               << std::distance(dp_qps_.begin(), dp_qps_.begin() + wr_ex->qpidx)
@@ -2735,7 +2760,7 @@ bool RDMAContext::try_retransmit_chunk(SubUcclFlow* subflow,
               << ", csn: " << IMMData(ntohl(wr_ex->wr.imm_data)).GetCSN()
               << " for flow: " << subflow->fid_;
 
-  return true;
+  return RetransmitResult::kSent;
 }
 
 void RDMAContext::rx_credit(uint64_t pkt_addr) {
@@ -2824,11 +2849,11 @@ void RDMAContext::uc_rx_ack(T* wc_or_cq_ex, UcclSackHdr* ucclsackh) {
           auto chunk = subflow->txtracking.get_unacked_chunk_from_idx(index);
           if (seqno == chunk.csn) {
             auto wr_ex = chunk.wr_ex;
-            if (try_retransmit_chunk(subflow, wr_ex)) {
+            if (try_retransmit_chunk(subflow, wr_ex) ==
+                RetransmitResult::kSent) {
               subflow->pcb.stats_fast_rexmits++;
             } else {
-              // We can't retransmit the chunk due to lack of
-              // credits. Quit the loop.
+              // No credits, or the send queue is full. Quit the loop.
               index = kSackBitmapSize;
             }
           }
@@ -3386,15 +3411,16 @@ void RDMAContext::__retransmit_for_flow(void* context, bool rto) {
   if (!sack_bitmap_count) {
     auto chunk = subflow->txtracking.get_oldest_unacked_chunk();
     auto wr_ex = chunk.wr_ex;
-    try_retransmit_chunk(subflow, wr_ex);
-    // Arm timer for Retransmission
-    rearm_timer_for_flow(subflow);
-    if (rto) {
-      subflow->pcb.stats_rto_rexmits++;
-      subflow->pcb.rto_rexmits_consectutive++;
-    } else {
-      subflow->pcb.stats_fast_rexmits++;
+    if (try_retransmit_chunk(subflow, wr_ex) == RetransmitResult::kSent) {
+      if (rto) {
+        subflow->pcb.stats_rto_rexmits++;
+        subflow->pcb.rto_rexmits_consectutive++;
+      } else {
+        subflow->pcb.stats_fast_rexmits++;
+      }
     }
+    // Arm timer for Retransmission. A deferred post retries on the next fire.
+    rearm_timer_for_flow(subflow);
     return;
   }
 
@@ -3417,11 +3443,10 @@ void RDMAContext::__retransmit_for_flow(void* context, bool rto) {
       auto chunk = subflow->txtracking.get_unacked_chunk_from_idx(index);
       if (seqno == chunk.csn) {
         auto wr_ex = chunk.wr_ex;
-        if (try_retransmit_chunk(subflow, wr_ex)) {
+        if (try_retransmit_chunk(subflow, wr_ex) == RetransmitResult::kSent) {
           done = true;
         } else {
-          // We can't retransmit the chunk due to lack of credits.
-          // Quit the loop.
+          // No credits, or the send queue is full. Quit the loop.
           index = kSackBitmapSize;
         }
       } else {
