@@ -78,6 +78,24 @@ struct FlushFixture {
     assert(comm.base.request_pool->size() == available);
     assert(ep->flow.cq.completions.empty());
   }
+
+  void test_recv_consumed() {
+    auto available = comm.base.request_pool->size();
+    ucclRequest* request = nullptr;
+    assert(allocate_request(&comm.base, &request) == mcclSuccess);
+    assert(request != nullptr);
+    request->context = &ep->flow;
+    request->type = ReqRxRC;
+    request->rc_or_flush_done = true;
+
+    int done = 0;
+    assert(mcclNetPlugin_v11.test(request, &done, nullptr) == mcclSuccess);
+    assert(done == 1);
+    assert(comm.base.request_pool->size() == available);
+    assert(mcclNetPlugin_v11.irecvConsumed != nullptr);
+    assert(mcclNetPlugin_v11.irecvConsumed(&comm, 1, request) == mcclSuccess);
+    assert(comm.base.request_pool->size() == available);
+  }
 };
 
 int main(int argc, char** argv) {
@@ -96,7 +114,9 @@ int main(int argc, char** argv) {
     fixture.run(true, true, true, false);
   else if (test == "last")
     fixture.run(true, false, false, true);
+  else if (test == "recv_consumed")
+    fixture.test_recv_consumed();
   else
     assert(false);
-  std::cout << "flush " << test << ": PASS\n";
+  std::cout << test << ": PASS\n";
 }

@@ -83,7 +83,18 @@ def main():
         failures = []
         for test, cases in (
             ("connection_test", [None]),
-            ("flush_test", ["fresh", "stale", "pending", "noop", "noop_stale", "last"]),
+            (
+                "flush_test",
+                [
+                    "fresh",
+                    "stale",
+                    "pending",
+                    "noop",
+                    "noop_stale",
+                    "last",
+                    "recv_consumed",
+                ],
+            ),
         ):
             executable = tmp / test
             subprocess.run(
