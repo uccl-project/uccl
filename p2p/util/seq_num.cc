@@ -204,7 +204,10 @@ void AtomicBitmapPacketTrackerMultiAck::acknowledge(uint32_t seq_num,
 
   size_t pos = seq_num % WINDOW_SIZE;
   // Publish the failure before the ack that may complete the seq_num.
-  if (failed) failed_[pos].store(true, std::memory_order_release);
+  if (failed) {
+    failed_[pos].store(true, std::memory_order_release);
+    any_failed_.store(true, std::memory_order_release);
+  }
 
   uint32_t cur =
       current_ack_count_[pos].fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -260,7 +263,12 @@ bool AtomicBitmapPacketTrackerMultiAck::is_failed(uint32_t seq_num) const {
   // Ids wrap at 2^32: test the distance back from next, not the order of
   // the two ids.
   uint32_t distance = next - seq_num;
-  if (distance == 0 || distance > WINDOW_SIZE) return false;
+  if (distance == 0) return false;
+  // The slot now belongs to a later id, so this one's outcome is gone. After
+  // any failure report it as failed: the connection is broken, and a wrong
+  // success would hand the caller data that may never have arrived.
+  if (distance > WINDOW_SIZE)
+    return any_failed_.load(std::memory_order_acquire);
   return failed_[seq_num % WINDOW_SIZE].load(std::memory_order_acquire);
 }
 

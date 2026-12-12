@@ -76,6 +76,7 @@ class AtomicBitmapPacketTrackerMultiAck {
   // Whether any sub-ACK reported a failed work request. Cleared only when the
   // slot is reused by send_packet, so it outlives the slide past base.
   std::vector<std::atomic<bool>> failed_;
+  std::atomic<bool> any_failed_{false};
 
   std::atomic<uint32_t> base_seq_num_;
   std::atomic<uint32_t> next_seq_num_;
@@ -95,8 +96,9 @@ class AtomicBitmapPacketTrackerMultiAck {
   // Query if fully acked
   bool is_acknowledged(uint32_t seq_num) const;
 
-  // Query if any sub-ACK of seq_num failed. Valid until the slot is reused,
-  // WINDOW_SIZE sends later.
+  // Query if any sub-ACK of seq_num failed. Once the slot is reused,
+  // WINDOW_SIZE sends later, the answer is whether any sub-ACK on this tracker
+  // ever failed.
   bool is_failed(uint32_t seq_num) const;
 
   std::vector<uint32_t> get_unacknowledged_packets() const;
