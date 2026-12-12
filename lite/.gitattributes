@@ -1,0 +1,2 @@
+# Preserve the archived byte hashes of the offline regression fixtures.
+benchmarks/data/** -text
