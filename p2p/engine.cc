@@ -2600,7 +2600,8 @@ bool Endpoint::take_passive_accept(bool local, std::string& peer,
   return false;
 }
 
-bool Endpoint::poll_async(uint64_t transfer_id, bool* is_done) {
+bool Endpoint::poll_async(uint64_t transfer_id, bool* is_done,
+                          bool keep_failed) {
   auto* status = reinterpret_cast<TransferStatus*>(transfer_id);
   if (status->poll_net_ureq && !status->done.load(std::memory_order_acquire)) {
     if (uccl_poll_ureq_once(ep_, &status->ureq)) {
@@ -2611,7 +2612,12 @@ bool Endpoint::poll_async(uint64_t transfer_id, bool* is_done) {
   *is_done = status->done.load(std::memory_order_acquire);
   if (*is_done) {
     bool success = status->success;
-    delete status;
+    if (success || !keep_failed) {
+      delete status;
+    } else if (!status->failure_logged) {
+      status->failure_logged = true;
+      UCCL_LOG(ERROR) << "Transfer failed: " << transfer_id;
+    }
     return success;
   }
   return true;

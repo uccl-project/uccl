@@ -195,13 +195,32 @@ int uccl_engine_write_vector(uccl_conn_t* conn, std::vector<uccl_mr_t> mr_ids,
 int uccl_engine_recv(uccl_conn_t* conn, uccl_mr_t mr, void* data,
                      size_t max_size);
 /**
- * Check the status of a transfer.
+ * Check whether a transfer has completed successfully.
  * @param conn          Connection handle.
  * @param transfer_id   Transfer ID.
- * @return              True if the transfer is done (including failure),
- *                      false otherwise. Transfer failures are logged.
+ * @return              True once the transfer has succeeded, which releases
+ *                      the ID. False while it is in progress, and also if it
+ *                      failed (logged once). Use uccl_engine_xfer_poll to
+ *                      tell those two apart; a failed ID is kept until that
+ *                      call reads it.
  */
 bool uccl_engine_xfer_status(uccl_conn_t* conn, uint64_t transfer_id);
+
+typedef enum uccl_xfer_state {
+  UCCL_XFER_FAILED = -1,
+  UCCL_XFER_PENDING = 0,
+  UCCL_XFER_DONE = 1,
+} uccl_xfer_state_t;
+
+/**
+ * Check the status of a transfer, including failure.
+ * @param conn          Connection handle.
+ * @param transfer_id   Transfer ID.
+ * @return              UCCL_XFER_PENDING, UCCL_XFER_DONE or UCCL_XFER_FAILED.
+ *                      DONE and FAILED release the ID: do not poll it again.
+ */
+uccl_xfer_state_t uccl_engine_xfer_poll(uccl_conn_t* conn,
+                                        uint64_t transfer_id);
 /**
  * Cleanup connection.
  * @param conn          Connection handle to destroy.

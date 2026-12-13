@@ -490,11 +490,22 @@ int uccl_engine_recv(uccl_conn_t* conn, uccl_mr_t mr, void* data,
 }
 
 bool uccl_engine_xfer_status(uccl_conn_t* conn, uint64_t transfer_id) {
+  // Callers take true as success. A failed transfer is kept, so they can go on
+  // polling it or ask uccl_engine_xfer_poll what happened.
+  bool is_done;
+  return conn->engine->endpoint->poll_async(transfer_id, &is_done,
+                                            /*keep_failed=*/true) &&
+         is_done;
+}
+
+uccl_xfer_state_t uccl_engine_xfer_poll(uccl_conn_t* conn,
+                                        uint64_t transfer_id) {
   bool is_done;
   if (!conn->engine->endpoint->poll_async(transfer_id, &is_done)) {
     UCCL_LOG(ERROR) << "Transfer failed: " << transfer_id;
+    return UCCL_XFER_FAILED;
   }
-  return is_done;
+  return is_done ? UCCL_XFER_DONE : UCCL_XFER_PENDING;
 }
 
 int uccl_engine_start_listener(uccl_conn_t* conn) {

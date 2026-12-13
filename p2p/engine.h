@@ -187,7 +187,8 @@ struct UnifiedTask;
 
 struct TransferStatus {
   std::atomic<bool> done{false};
-  bool success{true};  // Published by the release store to done.
+  bool success{true};          // Published by the release store to done.
+  bool failure_logged{false};  // Used by the polling thread only.
   std::shared_ptr<UnifiedTask> task_ptr;
   bool poll_net_ureq{false};
   UcclRequest ureq{};
@@ -419,7 +420,9 @@ class Endpoint {
   /***************************************************/
 
   /* Poll the status of the asynchronous receive. */
-  bool poll_async(uint64_t transfer_id, bool* is_done);
+  // A finished transfer is released, unless it failed and keep_failed is set.
+  bool poll_async(uint64_t transfer_id, bool* is_done,
+                  bool keep_failed = false);
 
   int get_sock_fd(uint64_t conn_id) const;
 
