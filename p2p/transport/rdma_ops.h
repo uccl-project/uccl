@@ -22,6 +22,7 @@ struct EndpointOps<RDMAEndpoint> : DirectEndpointOps<RDMAEndpoint> {
     if (!DirectEndpointOps<RDMAEndpoint>::uccl_poll_ureq_once(s, ureq))
       return false;
     ureq->failed = s->send_request_failed(ureq->peer_id, ureq->engine_idx);
+    uccl_saw_cqe_error |= ureq->failed;
     return true;
   }
 
@@ -30,6 +31,7 @@ struct EndpointOps<RDMAEndpoint> : DirectEndpointOps<RDMAEndpoint> {
     if (!DirectEndpointOps<RDMAEndpoint>::uccl_check_ureq_once(s, ureq))
       return false;
     ureq->failed = s->send_request_failed(ureq->peer_id, ureq->engine_idx);
+    uccl_saw_cqe_error |= ureq->failed;
     return true;
   }
 

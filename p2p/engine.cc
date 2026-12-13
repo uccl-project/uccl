@@ -2601,22 +2601,26 @@ bool Endpoint::take_passive_accept(bool local, std::string& peer,
 }
 
 bool Endpoint::poll_async(uint64_t transfer_id, bool* is_done,
-                          bool keep_failed) {
+                          bool keep_cqe_error) {
   auto* status = reinterpret_cast<TransferStatus*>(transfer_id);
   if (status->poll_net_ureq && !status->done.load(std::memory_order_acquire)) {
     if (uccl_poll_ureq_once(ep_, &status->ureq)) {
       status->success = !status->ureq.failed;
+      status->cqe_error = status->ureq.failed;
       status->done.store(true, std::memory_order_release);
     }
   }
   *is_done = status->done.load(std::memory_order_acquire);
   if (*is_done) {
     bool success = status->success;
-    if (success || !keep_failed) {
+    if (keep_cqe_error && status->cqe_error) {
+      *is_done = false;
+      if (!status->failure_logged) {
+        status->failure_logged = true;
+        UCCL_LOG(ERROR) << "Transfer failed: " << transfer_id;
+      }
+    } else {
       delete status;
-    } else if (!status->failure_logged) {
-      status->failure_logged = true;
-      UCCL_LOG(ERROR) << "Transfer failed: " << transfer_id;
     }
     return success;
   }
@@ -2920,9 +2924,11 @@ struct Endpoint::CooperativeProxyBackend {
   uccl::ProxyCompletion poll(Task& state, uccl::ProxyWait const& wait) {
     if (!uccl_check_wr_fast(state->group, wait.wr_id))
       return uccl::ProxyCompletion::Pending;
-    return uccl_wr_failed(state->group, wait.wr_id)
-               ? uccl::ProxyCompletion::Failed
-               : uccl::ProxyCompletion::Complete;
+    if (!uccl_wr_failed(state->group, wait.wr_id))
+      return uccl::ProxyCompletion::Complete;
+    // Tasks share this thread, so record the error on this one right away.
+    state->task->status_ptr->cqe_error = true;
+    return uccl::ProxyCompletion::Failed;
   }
 
   bool conflicts(Task const& a, Task const& b) {
@@ -2941,7 +2947,13 @@ struct Endpoint::CooperativeProxyBackend {
   }
 
   bool run_exclusive(Task& state) {
-    auto const& task = *state->task;
+    uccl_saw_cqe_error = false;
+    bool const success = run_blocking(*state->task);
+    state->task->status_ptr->cqe_error = uccl_saw_cqe_error;
+    return success;
+  }
+
+  bool run_blocking(UnifiedTask const& task) {
     switch (task.type) {
       case TaskType::WRITE_NET:
         return endpoint.write(task.conn_id, task.mr_id, task.data, task.size,
@@ -3058,6 +3070,7 @@ void Endpoint::send_proxy_thread_func() {
                               nullptr) == 1) {
       task = *reinterpret_cast<UnifiedTask**>(task_buffer);
       bool success = false;
+      uccl_saw_cqe_error = false;
       switch (task->type) {
         case TaskType::WRITE_NET:
           success = write(task->conn_id, task->mr_id, task->data, task->size,
@@ -3077,6 +3090,7 @@ void Endpoint::send_proxy_thread_func() {
       }
       auto* status = task->status_ptr;
       status->success = success;
+      status->cqe_error = uccl_saw_cqe_error;
       status->task_ptr.reset();
       status->done.store(true, std::memory_order_release);
       send_proxy_adaptive_sleeper_.update_timer();
@@ -3105,6 +3119,7 @@ void Endpoint::recv_proxy_thread_func() {
                               nullptr) == 1) {
       task = *reinterpret_cast<UnifiedTask**>(task_buffer);
       bool success = false;
+      uccl_saw_cqe_error = false;
       switch (task->type) {
         case TaskType::READ_NET:
           success = read(task->conn_id, task->mr_id, task->data, task->size,
@@ -3125,6 +3140,7 @@ void Endpoint::recv_proxy_thread_func() {
       }
       auto* status = task->status_ptr;
       status->success = success;
+      status->cqe_error = uccl_saw_cqe_error;
       status->task_ptr.reset();
       status->done.store(true, std::memory_order_release);
       recv_proxy_adaptive_sleeper_.update_timer();

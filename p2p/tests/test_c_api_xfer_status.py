@@ -72,9 +72,10 @@ int main() {
   assert(uccl_engine_xfer_status(&conn, ok.id));
   assert(ok.alive.expired());
 
-  // A failed transfer must not look like a finished one, and a caller that
-  // keeps polling must not reach freed memory.
+  // A completion queue error must not look like a finished transfer, and a
+  // caller that keeps polling must not reach freed memory.
   Transfer failed = make_transfer(true, false);
+  failed.status->cqe_error = true;
   for (int i = 0; i < 3; ++i)
     assert(!uccl_engine_xfer_status(&conn, failed.id));
   assert(!failed.alive.expired());
@@ -86,6 +87,15 @@ int main() {
   for (int i = 0; i < 3; ++i)
     assert(!uccl_engine_xfer_status(&conn, net.id));
   assert(!net.alive.expired());
+}
+"""
+
+OTHER_FAILURE_CHECKS = r"""
+int main() {
+  // Any other failure that ends a transfer still ends the wait: true, released.
+  Transfer failed = make_transfer(true, false);
+  assert(uccl_engine_xfer_status(&conn, failed.id));
+  assert(failed.alive.expired());
 }
 """
 
@@ -103,14 +113,16 @@ int main() {
   assert(uccl_engine_xfer_poll(&conn, failed.id) == UCCL_XFER_FAILED);
   assert(failed.alive.expired());
 
-  // The old call leaves a failed transfer for the new one to report.
+  // The old call leaves a completion queue error for the new one to report.
   Transfer seen = make_transfer(true, false);
+  seen.status->cqe_error = true;
   assert(!uccl_engine_xfer_status(&conn, seen.id));
   assert(uccl_engine_xfer_poll(&conn, seen.id) == UCCL_XFER_FAILED);
   assert(seen.alive.expired());
 
   // The Python binding calls poll_async with two arguments and still releases.
   Transfer py = make_transfer(true, false);
+  py.status->cqe_error = true;
   bool is_done = false;
   assert(!endpoint.poll_async(py.id, &is_done) && is_done);
   assert(py.alive.expired());
@@ -175,10 +187,14 @@ class CApiXferStatusTests(unittest.TestCase):
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             return ran.stderr
 
-    def test_failed_transfer_is_never_reported_done(self):
+    def test_completion_error_is_not_reported_done(self):
         log = self.run_checks(STATUS_CHECKS)
         # Logged once per failed transfer, not once per poll.
         self.assertEqual(log.count("Transfer failed"), 2, log)
+
+    def test_other_failures_still_end_the_wait(self):
+        log = self.run_checks(OTHER_FAILURE_CHECKS)
+        self.assertEqual(log.count("Transfer failed"), 1, log)
 
     def test_xfer_poll_reports_the_outcome(self):
         self.run_checks(POLL_CHECKS)
