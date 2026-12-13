@@ -1,0 +1,733 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720">
+<rect width="1200" height="720" fill="white"/>
+<g font-family="Arial, sans-serif" font-size="17" fill="#253b53" text-anchor="middle">
+<polyline points="250,30.00 286,30.00" stroke="#0068b5" fill="none" stroke-width="4" stroke-dasharray="none"/>
+<g transform="translate(250 30.00)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(286 30.00)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<text x="298" y="36" text-anchor="start" font-weight="bold">UCCL Lite</text>
+<polyline points="505,30.00 541,30.00" stroke="#9366b4" fill="none" stroke-width="3" stroke-dasharray="8 3 2 3"/>
+<g transform="translate(505 30.00)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(541 30.00)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<text x="553" y="36" text-anchor="start" font-weight="bold">NCCL (tuned)</text>
+<polyline points="760,30.00 796,30.00" stroke="#cb7840" fill="none" stroke-width="3" stroke-dasharray="7 5"/>
+<g transform="translate(760 30.00)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(796 30.00)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<text x="808" y="36" text-anchor="start" font-weight="bold">NCCL (default)</text>
+<text x="215" y="87" font-size="24" font-weight="bold">AllReduce</text>
+<text x="215" y="128" font-weight="bold">Latency (µs) ↓</text>
+<path d="M55 150h320" stroke="#d8e2ec" />
+<text x="45" y="156" text-anchor="end">180</text>
+<path d="M55 200h320" stroke="#d8e2ec" />
+<text x="45" y="206" text-anchor="end">135</text>
+<path d="M55 250h320" stroke="#d8e2ec" />
+<text x="45" y="256" text-anchor="end">90</text>
+<path d="M55 300h320" stroke="#d8e2ec" />
+<text x="45" y="306" text-anchor="end">45</text>
+<path d="M55 350h320" stroke="#d8e2ec" />
+<text x="45" y="356" text-anchor="end">0</text>
+<text x="55" y="378">1 KiB</text>
+<text x="151" y="378">8 KiB</text>
+<text x="247" y="378">64 KiB</text>
+<text x="375" y="378">1 MiB</text>
+<polyline points="55,321.28 87,321.47 119,283.87 151,281.97 183,278.60 215,276.21 247,266.41 279,264.14 311,257.83 343,224.38 375,157.04" stroke="#cb7840" fill="none" stroke-width="3" stroke-dasharray="7 5"/>
+<g transform="translate(55 321.28)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(87 321.47)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(119 283.87)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(151 281.97)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(183 278.60)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(215 276.21)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(247 266.41)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(279 264.14)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(311 257.83)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(343 224.38)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(375 157.04)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<polyline points="55,329.47 87,329.44 119,283.35 151,329.22 183,329.20 215,328.48 247,327.87 279,324.45 311,313.65 343,289.89 375,263.52" stroke="#9366b4" fill="none" stroke-width="3" stroke-dasharray="8 3 2 3"/>
+<g transform="translate(55 329.47)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(87 329.44)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(119 283.35)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(151 329.22)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(183 329.20)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(215 328.48)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(247 327.87)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(279 324.45)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(311 313.65)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(343 289.89)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(375 263.52)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<polyline points="55,342.41 87,341.93 119,341.90 151,340.55 183,337.45 215,337.40 247,335.15 279,330.31 311,319.66 343,302.19 375,291.53" stroke="#0068b5" fill="none" stroke-width="4" stroke-dasharray="none"/>
+<g transform="translate(55 342.41)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(87 341.93)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(119 341.90)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(151 340.55)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(183 337.45)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(215 337.40)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(247 335.15)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(279 330.31)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(311 319.66)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(343 302.19)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(375 291.53)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<text x="215" y="423" font-weight="bold">Bus bandwidth (GB/s) ↑</text>
+<path d="M55 445h320" stroke="#d8e2ec" />
+<text x="45" y="451" text-anchor="end">60</text>
+<path d="M55 495h320" stroke="#d8e2ec" />
+<text x="45" y="501" text-anchor="end">45</text>
+<path d="M55 545h320" stroke="#d8e2ec" />
+<text x="45" y="551" text-anchor="end">30</text>
+<path d="M55 595h320" stroke="#d8e2ec" />
+<text x="45" y="601" text-anchor="end">15</text>
+<path d="M55 645h320" stroke="#d8e2ec" />
+<text x="45" y="651" text-anchor="end">0</text>
+<text x="55" y="673">1 MiB</text>
+<text x="151" y="673">8 MiB</text>
+<text x="247" y="673">64 MiB</text>
+<text x="375" y="673">1 GiB</text>
+<polyline points="55,609.78 87,593.58 119,586.36 151,578.80 183,577.89 215,575.93 247,576.23 279,575.32 311,574.81 343,574.65 375,574.82" stroke="#cb7840" fill="none" stroke-width="3" stroke-dasharray="7 5"/>
+<g transform="translate(55 609.78)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(87 593.58)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(119 586.36)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(151 578.80)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(183 577.89)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(215 575.93)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(247 576.23)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(279 575.32)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(311 574.81)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(343 574.65)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(375 574.82)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<polyline points="55,566.41 87,533.22 119,546.92 151,512.78 183,511.62 215,492.17 247,482.86 279,482.84 311,478.25 343,476.41 375,475.36" stroke="#9366b4" fill="none" stroke-width="3" stroke-dasharray="8 3 2 3"/>
+<g transform="translate(55 566.41)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(87 533.22)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(119 546.92)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(151 512.78)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(183 511.62)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(215 492.17)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(247 482.86)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(279 482.84)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(311 478.25)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(343 476.41)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(375 475.36)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<polyline points="55,528.76 87,519.25 119,516.24 151,513.71 183,488.18 215,477.63 247,474.41 279,472.92 311,471.56 343,470.82 375,470.39" stroke="#0068b5" fill="none" stroke-width="4" stroke-dasharray="none"/>
+<g transform="translate(55 528.76)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(87 519.25)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(119 516.24)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(151 513.71)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(183 488.18)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(215 477.63)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(247 474.41)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(279 472.92)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(311 471.56)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(343 470.82)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(375 470.39)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<text x="615" y="87" font-size="24" font-weight="bold">AllGather</text>
+<text x="615" y="128" font-weight="bold">Latency (µs) ↓</text>
+<path d="M455 150h320" stroke="#d8e2ec" />
+<text x="445" y="156" text-anchor="end">180</text>
+<path d="M455 200h320" stroke="#d8e2ec" />
+<text x="445" y="206" text-anchor="end">135</text>
+<path d="M455 250h320" stroke="#d8e2ec" />
+<text x="445" y="256" text-anchor="end">90</text>
+<path d="M455 300h320" stroke="#d8e2ec" />
+<text x="445" y="306" text-anchor="end">45</text>
+<path d="M455 350h320" stroke="#d8e2ec" />
+<text x="445" y="356" text-anchor="end">0</text>
+<text x="455" y="378">1 KiB</text>
+<text x="551" y="378">8 KiB</text>
+<text x="647" y="378">64 KiB</text>
+<text x="775" y="378">1 MiB</text>
+<polyline points="455,332.03 487,332.24 519,310.74 551,310.21 583,308.49 615,307.75 647,306.98 679,305.26 711,301.29 743,287.53 775,259.43" stroke="#cb7840" fill="none" stroke-width="3" stroke-dasharray="7 5"/>
+<g transform="translate(455 332.03)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(487 332.24)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(519 310.74)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(551 310.21)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(583 308.49)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(615 307.75)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(647 306.98)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(679 305.26)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(711 301.29)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(743 287.53)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(775 259.43)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<polyline points="455,336.38 487,336.23 519,336.19 551,336.24 583,335.91 615,334.68 647,334.46 679,330.69 711,322.97 743,312.36 775,301.55" stroke="#9366b4" fill="none" stroke-width="3" stroke-dasharray="8 3 2 3"/>
+<g transform="translate(455 336.38)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(487 336.23)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(519 336.19)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(551 336.24)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(583 335.91)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(615 334.68)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(647 334.46)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(679 330.69)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(711 322.97)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(743 312.36)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(775 301.55)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<polyline points="455,342.35 487,342.34 519,342.36 551,342.41 583,341.96 615,341.89 647,340.48 679,337.17 711,330.52 743,322.99 775,315.53" stroke="#0068b5" fill="none" stroke-width="4" stroke-dasharray="none"/>
+<g transform="translate(455 342.35)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(487 342.34)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(519 342.36)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(551 342.41)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(583 341.96)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(615 341.89)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(647 340.48)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(679 337.17)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(711 330.52)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(743 322.99)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(775 315.53)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<text x="615" y="423" font-weight="bold">Bus bandwidth (GB/s) ↑</text>
+<path d="M455 445h320" stroke="#d8e2ec" />
+<text x="445" y="451" text-anchor="end">60</text>
+<path d="M455 495h320" stroke="#d8e2ec" />
+<text x="445" y="501" text-anchor="end">45</text>
+<path d="M455 545h320" stroke="#d8e2ec" />
+<text x="445" y="551" text-anchor="end">30</text>
+<path d="M455 595h320" stroke="#d8e2ec" />
+<text x="445" y="601" text-anchor="end">15</text>
+<path d="M455 645h320" stroke="#d8e2ec" />
+<text x="445" y="651" text-anchor="end">0</text>
+<text x="455" y="673">1 MiB</text>
+<text x="551" y="673">8 MiB</text>
+<text x="647" y="673">64 MiB</text>
+<text x="775" y="673">1 GiB</text>
+<polyline points="455,607.48 487,588.57 519,577.78 551,569.70 583,567.04 615,564.49 647,564.05 679,564.15 711,564.07 743,564.00 775,563.93" stroke="#cb7840" fill="none" stroke-width="3" stroke-dasharray="7 5"/>
+<g transform="translate(455 607.48)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(487 588.57)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(519 577.78)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(551 569.70)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(583 567.04)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(615 564.49)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(647 564.05)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(679 564.15)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(711 564.07)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(743 564.00)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(775 563.93)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<polyline points="455,574.86 487,547.02 519,524.24 551,519.59 583,516.21 615,501.21 647,492.09 679,487.43 711,482.89 743,480.17 775,477.41" stroke="#9366b4" fill="none" stroke-width="3" stroke-dasharray="8 3 2 3"/>
+<g transform="translate(455 574.86)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(487 547.02)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(519 524.24)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(551 519.59)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(583 516.21)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(615 501.21)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(647 492.09)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(679 487.43)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(711 482.89)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(743 480.17)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(775 477.41)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<polyline points="455,546.40 487,527.04 519,520.91 551,517.20 583,493.47 615,481.80 647,476.21 679,474.20 711,472.29 743,471.15 775,470.59" stroke="#0068b5" fill="none" stroke-width="4" stroke-dasharray="none"/>
+<g transform="translate(455 546.40)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(487 527.04)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(519 520.91)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(551 517.20)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(583 493.47)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(615 481.80)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(647 476.21)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(679 474.20)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(711 472.29)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(743 471.15)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(775 470.59)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<text x="1015" y="87" font-size="24" font-weight="bold">ReduceScatter</text>
+<text x="1015" y="128" font-weight="bold">Latency (µs) ↓</text>
+<path d="M855 150h320" stroke="#d8e2ec" />
+<text x="845" y="156" text-anchor="end">180</text>
+<path d="M855 200h320" stroke="#d8e2ec" />
+<text x="845" y="206" text-anchor="end">135</text>
+<path d="M855 250h320" stroke="#d8e2ec" />
+<text x="845" y="256" text-anchor="end">90</text>
+<path d="M855 300h320" stroke="#d8e2ec" />
+<text x="845" y="306" text-anchor="end">45</text>
+<path d="M855 350h320" stroke="#d8e2ec" />
+<text x="845" y="356" text-anchor="end">0</text>
+<text x="855" y="378">1 KiB</text>
+<text x="951" y="378">8 KiB</text>
+<text x="1047" y="378">64 KiB</text>
+<text x="1175" y="378">1 MiB</text>
+<polyline points="855,331.69 887,331.77 919,312.23 951,311.54 983,309.86 1015,308.83 1047,301.27 1079,299.78 1111,295.91 1143,277.30 1175,240.62" stroke="#cb7840" fill="none" stroke-width="3" stroke-dasharray="7 5"/>
+<g transform="translate(855 331.69)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(887 331.77)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(919 312.23)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(951 311.54)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(983 309.86)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(1015 308.83)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(1047 301.27)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(1079 299.78)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(1111 295.91)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(1143 277.30)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(1175 240.62)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<polyline points="855,336.34 887,336.57 919,336.37 951,336.49 983,336.05 1015,335.40 1047,334.49 1079,332.59 1111,325.62 1143,313.03 1175,300.43" stroke="#9366b4" fill="none" stroke-width="3" stroke-dasharray="8 3 2 3"/>
+<g transform="translate(855 336.34)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(887 336.57)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(919 336.37)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(951 336.49)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(983 336.05)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(1015 335.40)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(1047 334.49)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(1079 332.59)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(1111 325.62)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(1143 313.03)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(1175 300.43)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<polyline points="855,341.86 887,341.86 919,341.87 951,341.55 983,341.91 1015,341.57 1047,340.68 1079,336.87 1111,329.81 1143,323.02 1175,315.76" stroke="#0068b5" fill="none" stroke-width="4" stroke-dasharray="none"/>
+<g transform="translate(855 341.86)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(887 341.86)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(919 341.87)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(951 341.55)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(983 341.91)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(1015 341.57)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(1047 340.68)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(1079 336.87)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(1111 329.81)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(1143 323.02)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(1175 315.76)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<text x="1015" y="423" font-weight="bold">Bus bandwidth (GB/s) ↑</text>
+<path d="M855 445h320" stroke="#d8e2ec" />
+<text x="845" y="451" text-anchor="end">60</text>
+<path d="M855 495h320" stroke="#d8e2ec" />
+<text x="845" y="501" text-anchor="end">45</text>
+<path d="M855 545h320" stroke="#d8e2ec" />
+<text x="845" y="551" text-anchor="end">30</text>
+<path d="M855 595h320" stroke="#d8e2ec" />
+<text x="845" y="601" text-anchor="end">15</text>
+<path d="M855 645h320" stroke="#d8e2ec" />
+<text x="845" y="651" text-anchor="end">0</text>
+<text x="855" y="673">1 MiB</text>
+<text x="951" y="673">8 MiB</text>
+<text x="1047" y="673">64 MiB</text>
+<text x="1175" y="673">1 GiB</text>
+<polyline points="855,613.93 887,599.82 919,594.29 951,588.25 983,587.08 1015,585.85 1047,585.73 1079,584.93 1111,584.70 1143,584.46 1175,584.69" stroke="#cb7840" fill="none" stroke-width="3" stroke-dasharray="7 5"/>
+<g transform="translate(855 613.93)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(887 599.82)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(919 594.29)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(951 588.25)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(983 587.08)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(1015 585.85)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(1047 585.73)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(1079 584.93)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(1111 584.70)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(1143 584.46)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<g transform="translate(1175 584.69)" fill="#cb7840" stroke="white">
+<rect x="-4" y="-4" width="8" height="8"/>
+</g>
+<polyline points="855,576.45 887,546.36 919,532.44 951,521.50 983,516.88 1015,500.54 1047,490.95 1079,491.63 1111,486.34 1143,481.06 1175,478.52" stroke="#9366b4" fill="none" stroke-width="3" stroke-dasharray="8 3 2 3"/>
+<g transform="translate(855 576.45)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(887 546.36)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(919 532.44)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(951 521.50)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(983 516.88)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(1015 500.54)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(1047 490.95)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(1079 491.63)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(1111 486.34)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(1143 481.06)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<g transform="translate(1175 478.52)" fill="#9366b4" stroke="white">
+<path d="M0 -6L6 4H-6Z"/>
+</g>
+<polyline points="855,545.74 887,527.80 919,521.92 951,517.23 983,493.98 1015,482.16 1047,477.36 1079,474.65 1111,472.53 1143,471.45 1175,470.82" stroke="#0068b5" fill="none" stroke-width="4" stroke-dasharray="none"/>
+<g transform="translate(855 545.74)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(887 527.80)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(919 521.92)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(951 517.23)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(983 493.98)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(1015 482.16)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(1047 477.36)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(1079 474.65)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(1111 472.53)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(1143 471.45)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<g transform="translate(1175 470.82)" fill="#0068b5" stroke="white">
+<circle r="4.8"/>
+</g>
+<text x="600" y="709">Complete message size per rank</text></g></svg>

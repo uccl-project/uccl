@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 570" width="1200" height="570">
+<rect width="1200" height="570" fill="white"/>
+<g font-family="Arial, sans-serif" font-size="18" fill="#253b53" text-anchor="middle">
+<rect x="437" y="19" width="22" height="15" fill="#cb7840"/>
+<text x="469" y="33" text-anchor="start" font-weight="bold">Native NCCL</text>
+<rect x="634" y="19" width="22" height="15" fill="#0068b5"/>
+<text x="666" y="33" text-anchor="start" font-weight="bold">UCCL Lite</text>
+<text x="355" y="85" font-size="24" font-weight="bold">Output throughput (tokens/s) ↑</text>
+<path d="M145 108v413" stroke="#d8e2ec"/>
+<text x="145" y="548">0</text>
+<path d="M245 108v413" stroke="#d8e2ec"/>
+<text x="245" y="548">50</text>
+<path d="M345 108v413" stroke="#d8e2ec"/>
+<text x="345" y="548">100</text>
+<path d="M445 108v413" stroke="#d8e2ec"/>
+<text x="445" y="548">150</text>
+<path d="M545 108v413" stroke="#d8e2ec"/>
+<text x="545" y="548">200</text>
+<text x="125" y="145" text-anchor="end">Batch 1</text>
+<rect x="145" y="117" width="70.2" height="19" fill="#cb7840"/>
+<text x="223.2" y="133" text-anchor="start">35.1</text>
+<rect x="145" y="142" width="86.4" height="19" fill="#0068b5"/>
+<text x="239.4" y="158" text-anchor="start">43.2</text>
+<text x="125" y="212" text-anchor="end">Batch 4</text>
+<rect x="145" y="184" width="162.2" height="19" fill="#cb7840"/>
+<text x="315.2" y="200" text-anchor="start">81.1</text>
+<rect x="145" y="209" width="199.0" height="19" fill="#0068b5"/>
+<text x="352.0" y="225" text-anchor="start">99.5</text>
+<text x="125" y="279" text-anchor="end">Batch 16</text>
+<rect x="145" y="251" width="266.2" height="19" fill="#cb7840"/>
+<text x="419.2" y="267" text-anchor="start">133.1</text>
+<rect x="145" y="276" width="314.8" height="19" fill="#0068b5"/>
+<text x="467.8" y="292" text-anchor="start">157.4</text>
+<text x="125" y="346" text-anchor="end">Batch 32</text>
+<rect x="145" y="318" width="304.4" height="19" fill="#cb7840"/>
+<text x="457.4" y="334" text-anchor="start">152.2</text>
+<rect x="145" y="343" width="352.4" height="19" fill="#0068b5"/>
+<text x="505.4" y="359" text-anchor="start">176.2</text>
+<text x="125" y="413" text-anchor="end">Batch 64</text>
+<rect x="145" y="385" width="331.2" height="19" fill="#cb7840"/>
+<text x="484.2" y="401" text-anchor="start">165.6</text>
+<rect x="145" y="410" width="396.0" height="19" fill="#0068b5"/>
+<text x="549.0" y="426" text-anchor="start">198.0</text>
+<text x="125" y="483" text-anchor="end">Batch 4</text>
+<text x="125" y="506" text-anchor="end">long context</text>
+<path d="M20 448h1160" stroke="#d8e2ec" stroke-dasharray="6 5"/>
+<rect x="145" y="466" width="57.2" height="19" fill="#cb7840"/>
+<text x="210.2" y="482" text-anchor="start">28.6</text>
+<rect x="145" y="491" width="72.4" height="19" fill="#0068b5"/>
+<text x="225.4" y="507" text-anchor="start">36.2</text>
+<text x="905" y="85" font-size="24" font-weight="bold">Time per output token (ms) ↓</text>
+<path d="M695 108v413" stroke="#d8e2ec"/>
+<text x="695" y="548">0</text>
+<path d="M795 108v413" stroke="#d8e2ec"/>
+<text x="795" y="548">50</text>
+<path d="M895 108v413" stroke="#d8e2ec"/>
+<text x="895" y="548">100</text>
+<path d="M995 108v413" stroke="#d8e2ec"/>
+<text x="995" y="548">150</text>
+<path d="M1095 108v413" stroke="#d8e2ec"/>
+<text x="1095" y="548">200</text>
+<rect x="695" y="117" width="46.24" height="19" fill="#cb7840"/>
+<text x="749.24" y="133" text-anchor="start">23.12</text>
+<rect x="695" y="142" width="36.14" height="19" fill="#0068b5"/>
+<text x="739.14" y="158" text-anchor="start">18.07</text>
+<rect x="695" y="184" width="56.34" height="19" fill="#cb7840"/>
+<text x="759.34" y="200" text-anchor="start">28.17</text>
+<rect x="695" y="209" width="43.24" height="19" fill="#0068b5"/>
+<text x="746.24" y="225" text-anchor="start">21.62</text>
+<rect x="695" y="251" width="117.0" height="19" fill="#cb7840"/>
+<text x="820.0" y="267" text-anchor="start">58.50</text>
+<rect x="695" y="276" width="96.6" height="19" fill="#0068b5"/>
+<text x="799.6" y="292" text-anchor="start">48.30</text>
+<rect x="695" y="318" width="242.16" height="19" fill="#cb7840"/>
+<text x="945.16" y="334" text-anchor="start">121.08</text>
+<rect x="695" y="343" width="209.18" height="19" fill="#0068b5"/>
+<text x="912.1800000000001" y="359" text-anchor="start">104.59</text>
+<rect x="695" y="385" width="433.72" height="19" fill="#cb7840"/>
+<text x="1136.72" y="401" text-anchor="start">216.86</text>
+<rect x="695" y="410" width="361.38" height="19" fill="#0068b5"/>
+<text x="1064.38" y="426" text-anchor="start">180.69</text>
+<rect x="695" y="466" width="104.54" height="19" fill="#cb7840"/>
+<text x="807.54" y="482" text-anchor="start">52.27</text>
+<rect x="695" y="491" width="82.28" height="19" fill="#0068b5"/>
+<text x="785.28" y="507" text-anchor="start">41.14</text>
+</g></svg>

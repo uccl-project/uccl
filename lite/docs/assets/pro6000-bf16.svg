@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420">
+<rect width="1200" height="420" fill="white"/>
+<g font-family="Arial, sans-serif" font-size="18" fill="#253b53" text-anchor="middle">
+<rect x="318" y="19" width="22" height="15" fill="#cb7840"/>
+<text x="350" y="33" text-anchor="start" font-weight="bold">Native NCCL</text>
+<rect x="515" y="19" width="22" height="15" fill="#0068b5"/>
+<text x="547" y="33" text-anchor="start" font-weight="bold">UCCL Lite</text>
+<text x="795" y="33">Latency (ms) ↓</text>
+<text x="320.0" y="88" font-size="24" font-weight="bold">Decode</text>
+<path d="M60 364h520" stroke="#d8e2ec"/>
+<text x="50" y="370" text-anchor="end">0</text>
+<path d="M60 308h520" stroke="#d8e2ec"/>
+<text x="50" y="314" text-anchor="end">2.5</text>
+<path d="M60 252h520" stroke="#d8e2ec"/>
+<text x="50" y="258" text-anchor="end">5</text>
+<path d="M60 196h520" stroke="#d8e2ec"/>
+<text x="50" y="202" text-anchor="end">7.5</text>
+<path d="M60 140h520" stroke="#d8e2ec"/>
+<text x="50" y="146" text-anchor="end">10</text>
+<text x="125.0" y="395">Batch 1</text>
+<rect x="86.0" y="257.15" width="36" height="106.85" fill="#cb7840"/>
+<rect x="128.0" y="278.43" width="36" height="85.57" fill="#0068b5"/>
+<rect x="91.0" y="225.15" width="68" height="22" fill="white"/>
+<text x="125.0" y="243.15" fill="#0068b5" font-weight="bold" font-size="21">1.25×</text>
+<text x="255.0" y="395">Batch 8</text>
+<rect x="216.0" y="244.61" width="36" height="119.39" fill="#cb7840"/>
+<rect x="258.0" y="272.16" width="36" height="91.84" fill="#0068b5"/>
+<rect x="221.0" y="212.61" width="68" height="22" fill="white"/>
+<text x="255.0" y="230.61" fill="#0068b5" font-weight="bold" font-size="21">1.30×</text>
+<text x="385.0" y="395">Batch 32</text>
+<rect x="346.0" y="216.16" width="36" height="147.84" fill="#cb7840"/>
+<rect x="388.0" y="256.93" width="36" height="107.07" fill="#0068b5"/>
+<rect x="351.0" y="184.16" width="68" height="22" fill="white"/>
+<text x="385.0" y="202.16" fill="#0068b5" font-weight="bold" font-size="21">1.38×</text>
+<text x="515.0" y="395">Batch 64</text>
+<rect x="476.0" y="173.15" width="36" height="190.85" fill="#cb7840"/>
+<rect x="518.0" y="239.68" width="36" height="124.32" fill="#0068b5"/>
+<rect x="481.0" y="141.15" width="68" height="22" fill="white"/>
+<text x="515.0" y="159.15" fill="#0068b5" font-weight="bold" font-size="21">1.54×</text>
+<text x="800.0" y="88" font-size="24" font-weight="bold">Prefill</text>
+<path d="M660 364h280" stroke="#d8e2ec"/>
+<text x="650" y="370" text-anchor="end">0</text>
+<path d="M660 308h280" stroke="#d8e2ec"/>
+<text x="650" y="314" text-anchor="end">30</text>
+<path d="M660 252h280" stroke="#d8e2ec"/>
+<text x="650" y="258" text-anchor="end">60</text>
+<path d="M660 196h280" stroke="#d8e2ec"/>
+<text x="650" y="202" text-anchor="end">90</text>
+<path d="M660 140h280" stroke="#d8e2ec"/>
+<text x="650" y="146" text-anchor="end">120</text>
+<text x="730.0" y="395">512 tokens</text>
+<rect x="691.0" y="307.63" width="36" height="56.37" fill="#cb7840"/>
+<rect x="733.0" y="318.68" width="36" height="45.32" fill="#0068b5"/>
+<rect x="696.0" y="275.63" width="68" height="22" fill="white"/>
+<text x="730.0" y="293.63" fill="#0068b5" font-weight="bold" font-size="21">1.24×</text>
+<text x="870.0" y="395">2,048 tokens</text>
+<rect x="831.0" y="155.33" width="36" height="208.67" fill="#cb7840"/>
+<rect x="873.0" y="222.04" width="36" height="141.96" fill="#0068b5"/>
+<rect x="836.0" y="123.33" width="68" height="22" fill="white"/>
+<text x="870.0" y="141.33" fill="#0068b5" font-weight="bold" font-size="21">1.47×</text>
+<text x="1095.0" y="88" font-size="24" font-weight="bold">Training</text>
+<path d="M1010 364h170" stroke="#d8e2ec"/>
+<text x="1000" y="370" text-anchor="end">0</text>
+<path d="M1010 308h170" stroke="#d8e2ec"/>
+<text x="1000" y="314" text-anchor="end">20</text>
+<path d="M1010 252h170" stroke="#d8e2ec"/>
+<text x="1000" y="258" text-anchor="end">40</text>
+<path d="M1010 196h170" stroke="#d8e2ec"/>
+<text x="1000" y="202" text-anchor="end">60</text>
+<path d="M1010 140h170" stroke="#d8e2ec"/>
+<text x="1000" y="146" text-anchor="end">80</text>
+<text x="1095.0" y="395">ZeRO-3 step</text>
+<rect x="1056.0" y="162.88" width="36" height="201.12" fill="#cb7840"/>
+<rect x="1098.0" y="242.26" width="36" height="121.74" fill="#0068b5"/>
+<rect x="1061.0" y="130.88" width="68" height="22" fill="white"/>
+<text x="1095.0" y="148.88" fill="#0068b5" font-weight="bold" font-size="21">1.65×</text>
+</g></svg>
