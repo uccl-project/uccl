@@ -999,10 +999,14 @@ bool Endpoint::readv(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
     return false;
   }
 
-  // Pre-resolve all mhandles once to avoid per-iov mutex + map lookup.
+  // Pre-resolve all mhandles once to avoid per-iov mutex + map lookup, and hold
+  // every registration until return: a concurrent dereg() must not free one
+  // while later iovs are still to be posted.
+  std::vector<std::shared_ptr<MR>> pins(num_iovs);
   std::vector<P2PMhandle*> mhandle_v(num_iovs);
   for (size_t i = 0; i < num_iovs; ++i) {
-    mhandle_v[i] = get_mhandle(mr_id_v[i]);
+    pins[i] = pin_mr(mr_id_v[i]);
+    mhandle_v[i] = pins[i] ? pins[i]->mhandle_ : nullptr;
     if (unlikely(mhandle_v[i] == nullptr)) {
       std::cerr << "[readv] Error: Invalid mr_id " << mr_id_v[i] << std::endl;
       return false;
@@ -1042,8 +1046,9 @@ bool Endpoint::readv(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
   bool post_failed = false;
   bool any_failed = false;
 
-  while ((!post_failed && num_completed < num_iovs) || num_inflight > 0) {
-    while (!post_failed && next_iov < num_iovs &&
+  while ((!post_failed && !any_failed && num_completed < num_iovs) ||
+         num_inflight > 0) {
+    while (!post_failed && !any_failed && next_iov < num_iovs &&
            num_inflight < max_inflight_ops) {
       size_t slot = 0;
       while (slot < kMaxInflightOps && active[slot]) {
@@ -1162,7 +1167,7 @@ bool Endpoint::run_raw_one_sided_pipeline(
   for (;;) {
     size_t const batch_iovs =
         std::min(max_inflight_ops - num_inflight, num_iovs - next_iov);
-    if (post_ok && batch_iovs != 0) {
+    if (post_ok && !any_failed && batch_iovs != 0) {
       std::array<SendConnection::OneSidedBatchOp, kMaxInflightOps> ops{};
       int64_t wr_ids[kMaxInflightOps];
       for (size_t i = 0; i < batch_iovs; ++i) {
@@ -1331,10 +1336,14 @@ bool Endpoint::writev(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
     return false;
   }
 
-  // Pre-resolve all mhandles once to avoid per-iov mutex + map lookup.
+  // Pre-resolve all mhandles once to avoid per-iov mutex + map lookup, and hold
+  // every registration until return: a concurrent dereg() must not free one
+  // while later iovs are still to be posted.
+  std::vector<std::shared_ptr<MR>> pins(num_iovs);
   std::vector<P2PMhandle*> mhandle_v(num_iovs);
   for (size_t i = 0; i < num_iovs; ++i) {
-    mhandle_v[i] = get_mhandle(mr_id_v[i]);
+    pins[i] = pin_mr(mr_id_v[i]);
+    mhandle_v[i] = pins[i] ? pins[i]->mhandle_ : nullptr;
     if (unlikely(mhandle_v[i] == nullptr)) {
       std::cerr << "[writev] Error: Invalid mr_id " << mr_id_v[i] << std::endl;
       return false;
@@ -1391,8 +1400,9 @@ bool Endpoint::writev(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
   bool post_failed = false;
   bool any_failed = false;
 
-  while ((!post_failed && num_completed < num_iovs) || num_inflight > 0) {
-    while (!post_failed && next_iov < num_iovs &&
+  while ((!post_failed && !any_failed && num_completed < num_iovs) ||
+         num_inflight > 0) {
+    while (!post_failed && !any_failed && next_iov < num_iovs &&
            num_inflight < max_inflight_ops) {
       size_t slot = 0;
       while (slot < kMaxInflightOps && active[slot]) {
@@ -2684,6 +2694,12 @@ MR* Endpoint::get_mr(uint64_t mr_id) const {
     return nullptr;
   }
   return it->second.get();
+}
+
+std::shared_ptr<MR> Endpoint::pin_mr(uint64_t mr_id) const {
+  std::shared_lock<std::shared_mutex> lock(mr_mu_);
+  auto it = mr_id_to_mr_.find(mr_id);
+  return it == mr_id_to_mr_.end() ? nullptr : it->second;
 }
 
 P2PMhandle* Endpoint::get_mhandle(uint64_t mr_id) const {

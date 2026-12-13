@@ -442,6 +442,8 @@ class Endpoint {
   MR* get_mr(uint64_t mr_id) const;
 
   P2PMhandle* get_mhandle(uint64_t mr_id) const;
+  // Keeps the registration alive across dereg() for as long as it is held.
+  std::shared_ptr<MR> pin_mr(uint64_t mr_id) const;
 
   Conn* get_conn(uint64_t conn_id) const;
 
