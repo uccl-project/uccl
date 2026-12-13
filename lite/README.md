@@ -6,7 +6,6 @@
 
 <p align="center">
   <a href="#getting-started"><b>Getting Started</b></a> ·
-  <a href="#architecture"><b>Architecture</b></a> ·
   <a href="#performance"><b>Performance</b></a> ·
   <a href="#documentation"><b>Documentation</b></a> ·
   <a href="#contributing"><b>Contributing</b></a>
@@ -39,14 +38,9 @@ servers with identical GPUs but different PCIe wiring.
 
 ### Supported collectives
 
-The GPU peer path supports FP32 and BF16. The benchmark and dynamic drop-in
-size limits use the complete tensor size on each rank.
-
-| Collective | Reduction | Bytes counted per rank |
-| --- | --- | --- |
-| AllReduce | Sum | Input tensor |
-| AllGather | — | Full gathered output |
-| ReduceScatter | Sum | Full input before scattering |
+- AllReduce
+- AllGather
+- ReduceScatter
 
 ### Testbeds
 
@@ -56,25 +50,6 @@ size limits use the complete tensor size on each rank.
 | 4 × L4 | `sm_89` | Gen4, dual socket (NODE/SYS) | Full |
 | 4 × L4 | `sm_89` | Gen4, single socket (PHB) | Full |
 | 8 × L4 | `sm_89` | Gen4, dual socket | No full mesh |
-
-## Architecture
-
-UCCL Lite offers two ways to select an executor. The difference is when
-the runtime decides whether to use native NCCL.
-
-| | Dynamic drop-in | Explicit preparation |
-| --- | --- | --- |
-| Best fit | Serving with changing batch sizes | Repeated calls with known shapes and layouts |
-| Entry point | Set `UCCL_LITE_DROPIN=1` with the interposer loaded | Call `ucclLiteNcclPrepare()` on an idle, blocking communicator |
-| Selection | Ranks check eligibility on each call and initialize peer resources on first use | Ranks verify outputs and time each candidate against NCCL before execution |
-| Available paths | Single-node GPU peer transfers or native NCCL | Local peer, peer tree, host memory, multi-node RDMA/TCP or native NCCL |
-
-Dynamic acceleration requires one rank per process, a blocking communicator,
-shared memory and full peer access on one node. It skips per-shape timing.
-Explicit preparation uses [paired timing trials](src/runtime/qualification.cuh)
-and admits a verified candidate only when its slowest sample beats NCCL's
-fastest. The [L4 measurements](#how-topology-affected-l4-results) illustrate
-why this matters even on a machine with full peer access.
 
 ## Performance
 
@@ -127,21 +102,6 @@ The two rows share the 1 MiB measurement.
 · [Speedup by operation](docs/assets/simplified-collectives.png)
 · [Raw CSV](benchmarks/data/pro6000_prepared_abi_20261130.csv)
 · [Plot script](benchmarks/plot_readme.py)
-
-### How topology affected L4 results
-
-The FP32 sweep covered 57 operation and size combinations from 1 KiB to
-256 MiB per system. Speedups are geometric means against default NCCL 2.28.9.
-
-| PCIe topology | Speedup | Routing observed in the recorded run |
-| --- | ---: | --- |
-| 4 × L4, dual socket, full peer access | 1.212× | 45 of 57 requests qualified for acceleration |
-| 4 × L4, single socket, shared host bridge | 1.169× | Native NCCL handled messages of 1 MiB and larger |
-| 8 × L4, incomplete peer access | 1.016× | All requests used native NCCL |
-
-On the single-socket system, the standalone peer executor achieved only
-[0.506× native performance](benchmarks/simplified-results-details.md#l4-topology-results).
-This is where retaining NCCL for larger messages helped.
 
 ## Getting Started
 
