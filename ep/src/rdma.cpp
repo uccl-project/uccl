@@ -994,6 +994,33 @@ bool can_register_gpu_memory_for_atomics(int gpu_idx) {
   return result;
 }
 
+#ifdef USE_GRACE_HOPPER
+bool can_register_managed_memory_for_atomics(int gpu_idx) {
+  // Same access flags as the registration in Proxy.
+#ifndef EFA
+  int const access = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE |
+                     IBV_ACCESS_REMOTE_READ | IBV_ACCESS_REMOTE_ATOMIC;
+#else
+  int const access =
+      IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_READ;
+#endif
+  return probe_gpu_memory_registration(
+      gpu_idx, kAtomicBufferSize, "managed atomic buffer",
+      [&](ibv_pd* pd, void*, size_t bytes) {
+        void* buf = nullptr;
+        if (cudaMallocManaged(&buf, bytes) != cudaSuccess) return false;
+        // UcclProxy clears the buffer on the GPU before registering it.
+        cudaMemset(buf, 0, bytes);
+        ibv_mr* mr = ibv_reg_mr(pd, buf, bytes, access);
+        int const saved_errno = errno;
+        if (mr) ibv_dereg_mr(mr);
+        cudaFree(buf);
+        errno = saved_errno;
+        return mr != nullptr;
+      });
+}
+#endif
+
 ibv_cq* create_per_thread_cq(ProxyCtx& S) {
   int cq_depth = kMaxOutstandingSends * 2;
   // Use extended CQ for EFA and Intel NICs
