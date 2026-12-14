@@ -414,8 +414,18 @@ bool SendConnection::post_write_or_read_batch(SendType send_type,
   bool const wait_all_wr_ids = is_efa_transport();
   for (size_t i = 0; i < num_channels; ++i) {
     if (channel_batches[i].empty()) continue;
-    if (unlikely(channel_ptrs[i] == nullptr ||
-                 channel_ptrs[i]->post_raw_batch(channel_batches[i]) != 0)) {
+    size_t posted = 0;
+    int ret = -1;
+    if (likely(channel_ptrs[i] != nullptr)) {
+      // ENOMEM: the send queue is full of WRs whose completions have not been
+      // polled yet (e.g. earlier write_async() calls). Reap them and retry.
+      while ((ret = channel_ptrs[i]->post_raw_batch(channel_batches[i],
+                                                    posted)) == ENOMEM) {
+        send_routine();
+        std::this_thread::yield();
+      }
+    }
+    if (unlikely(ret != 0)) {
       UCCL_LOG(FATAL) << "SendConnection::post_write_or_read_batch - failed to "
                          "post channel batch "
                       << (i + 1)

@@ -53,7 +53,9 @@ class RDMADataChannel {
   // Flush all accumulated batched send requests in one doorbell. Safe to call
   // when nothing is batched (returns 0).
   int flush_batch();
-  int post_raw_batch(std::vector<RawSendRequest> const& batch);
+  // On ENOMEM (send queue full) the caller reaps completions and calls again
+  // with the same batch and posted, which counts the WRs already accepted.
+  int post_raw_batch(std::vector<RawSendRequest> const& batch, size_t& posted);
 
   // ── Completion polling ─────────────────────────────────────────────────────
   // Given a CQE wr_id, return all wr_ids that should be acknowledged in the
@@ -153,5 +155,6 @@ class RDMADataChannel {
       size_t& posted);
 
   int __post_raw_batch_ex(std::vector<RawSendRequest> const& batch);
-  int __post_raw_batch_legacy(std::vector<RawSendRequest> const& batch);
+  int __post_raw_batch_legacy(std::vector<RawSendRequest> const& batch,
+                              size_t& posted);
 };

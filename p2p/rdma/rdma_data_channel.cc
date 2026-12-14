@@ -130,12 +130,13 @@ int RDMADataChannel::flush_batch() {
   return ret;
 }
 
-int RDMADataChannel::post_raw_batch(std::vector<RawSendRequest> const& batch) {
+int RDMADataChannel::post_raw_batch(std::vector<RawSendRequest> const& batch,
+                                    size_t& posted) {
   if (batch.empty()) return 0;
   std::lock_guard<std::mutex> post_lock(post_mu_);
   bool use_legacy = uses_legacy_verbs_provider(ctx_->get_vendor_id());
   if (use_legacy) {
-    return __post_raw_batch_legacy(batch);
+    return __post_raw_batch_legacy(batch, posted);
   }
   return __post_raw_batch_ex(batch);
 }
@@ -515,7 +516,7 @@ int RDMADataChannel::__post_raw_batch_ex(
 }
 
 int RDMADataChannel::__post_raw_batch_legacy(
-    std::vector<RawSendRequest> const& batch) {
+    std::vector<RawSendRequest> const& batch, size_t& posted) {
   if (batch.empty()) return 0;
   size_t const last = batch.size() - 1;
   std::vector<struct ibv_send_wr> wrs(batch.size());
@@ -554,12 +555,13 @@ int RDMADataChannel::__post_raw_batch_legacy(
     if (i != last) unsignaled.push_back(req.wr_id);
   }
   struct ibv_send_wr* bad_wr = nullptr;
-  int ret = ibv_post_send(qp_, wrs.data(), &bad_wr);
+  int ret = ibv_post_send(qp_, wrs.data() + posted, &bad_wr);
   if (ret) {
     UCCL_LOG(ERROR) << "ibv_post_send failed in __post_raw_batch_legacy: "
                     << ret << " " << strerror(ret)
                     << ", batch_size=" << batch.size()
                     << ", local_qpn=" << qp_->qp_num;
+    if (bad_wr) posted = bad_wr - wrs.data();
     return ret;
   }
   if (!unsignaled.empty()) {
