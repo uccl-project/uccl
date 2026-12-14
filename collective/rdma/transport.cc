@@ -25,6 +25,12 @@ void UcclFlow::poll_flow_cq(void) {
 
   int nb_cqe = ibv_poll_cq(cq, kMaxBatchCQ, wcs);
   for (auto i = 0; i < nb_cqe; i++) {
+    // A failed completion has no valid opcode. Never treat it as done: a
+    // failed GPU flush would let the caller read data that was not flushed.
+    UCCL_CHECK(wcs[i].status == IBV_WC_SUCCESS)
+        << "Flow CQ error: " << ibv_wc_status_str(wcs[i].status)
+        << ", vendor_err: " << wcs[i].vendor_err
+        << ", qp_num: " << wcs[i].qp_num;
     auto opcode = wcs[i].opcode;
     if (opcode == IBV_WC_RDMA_WRITE) {
       // RC send completion.
