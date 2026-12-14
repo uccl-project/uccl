@@ -153,7 +153,8 @@ html {
   letter-spacing: 0.08em;
 }
 .course-nav,
-.course-page-contents nav {
+.course-page-contents nav,
+.course-prose [data-footnotes] {
   font-size: 0.8125rem;
 }
 .course-overview-link {
@@ -379,7 +380,8 @@ html {
 .course-prose :is(h2, h3, h4) {
   letter-spacing: -0.02em;
 }
-.course-prose a[href*="github.com"]:not(.no-github-icon) {
+/* Let long reference URLs wrap inline with the citation and its return link. */
+.course-prose a[href*="github.com"]:not(.no-github-icon, [data-footnotes] a) {
   display: inline-block;
   max-width: 100%;
 }
@@ -409,7 +411,7 @@ html {
   font-size: 0.875em;
   font-style: italic;
   line-height: 1.5;
-  text-align: left;
+  text-align: center;
 }
 .course-prose figcaption p {
   margin: 0;
