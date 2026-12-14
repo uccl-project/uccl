@@ -2,6 +2,7 @@
 #include "common.h"
 #include "memory_allocator.h"
 #include "util/gpu_rt.h"
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -11,6 +12,9 @@ extern size_t const& kMinCompressBytes;
 
 size_t get_compress_buffer_bytes_from_env();
 extern size_t const& kCompressBufferSize;
+// Upper bound on the decompression buffers of one process together, one per
+// sending peer. Never less than the preallocated buffer.
+extern size_t const& kDecompressMaxBytes;
 
 enum class CompressStrategy {
   kNone,         // no compression
@@ -390,6 +394,15 @@ class Compressor {
   std::shared_ptr<RegMemBlock> get_decompress_buffer() const;
 
   /**
+   * @brief Count one more sender that needs a decompression buffer.
+   * @return How many came before it in this process; 0 is given the
+   * preallocated buffer.
+   */
+  size_t claim_decompress_buffer() {
+    return decompress_buffers_claimed_.fetch_add(1);
+  }
+
+  /**
    * @brief Compress a send request's data.
    * @param req The send request to compress.
    * @return true on success, false on failure.
@@ -462,6 +475,7 @@ class Compressor {
 
   ~Compressor();
 
+  std::atomic<size_t> decompress_buffers_claimed_{0};
   std::unique_ptr<ICompressorBackend> backend_;
   std::mutex compress_buffer_mu_;
   // The sending threads and the receive proxy share the backend's stream and

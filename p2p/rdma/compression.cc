@@ -40,6 +40,20 @@ size_t const& kCompressBufferSize = []() -> size_t const& {
   return v;
 }();
 
+size_t get_decompress_max_bytes_from_env() {
+  char const* env = std::getenv("UCCL_P2P_DECOMPRESS_MAX_BYTES");
+  if (!env) return kCompressBufferSize;
+  char* end = nullptr;
+  long long v = std::strtoll(env, &end, 10);
+  if (end == env || v <= 0) return kCompressBufferSize;
+  return static_cast<size_t>(v);
+}
+
+size_t const& kDecompressMaxBytes = []() -> size_t const& {
+  static size_t v = get_decompress_max_bytes_from_env();
+  return v;
+}();
+
 CompressStrategy get_compress_strategy_from_env() {
   char const* env = std::getenv("UCCL_P2P_COMPRESS_STRATEGY");
 

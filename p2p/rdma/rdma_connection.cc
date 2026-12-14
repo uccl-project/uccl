@@ -1019,6 +1019,11 @@ void RecvConnection::set_remote_ack_ring(RemoteMemInfo const& m) {
   remote_ack_ring_ = m;
 }
 
+void RecvConnection::set_decompress_buffer(
+    std::shared_ptr<RegMemBlock> buffer) {
+  decompress_buf_ = std::move(buffer);
+}
+
 void RecvConnection::handle_compressed_write_arrival(WriteReqMeta const& m) {
   UCCL_LOG(INFO, UCCL_RDMA)
       << "RecvConnection::handle_compressed_write_arrival - wr_id=" << m.wr_id
@@ -1026,7 +1031,7 @@ void RecvConnection::handle_compressed_write_arrival(WriteReqMeta const& m) {
       << " compressed_size=" << m.compressed_size
       << " total_uncomp=" << m.total_uncomp_size
       << " float_type=" << m.float_type << " ack_slot=" << m.ack_slot;
-  auto decomp_buf = Compressor::get_instance().get_decompress_buffer();
+  auto decomp_buf = decompress_buf_;
   if (unlikely(!decomp_buf || remote_ack_ring_.length == 0)) {
     UCCL_LOG(WARN) << "handle_compressed_write_arrival: missing infra";
     return;
