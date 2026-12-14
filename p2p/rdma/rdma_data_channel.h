@@ -83,6 +83,7 @@ class RDMADataChannel {
   // ── Constants ──────────────────────────────────────────────────────────────
   static constexpr uint64_t kAckSignalMarker = 0xACCAFEFEull;
   static constexpr uint32_t kAckSigEvery = 64;
+  static constexpr size_t kMaxFlushWr = 256;
 
   // ── Members ────────────────────────────────────────────────────────────────
   std::shared_ptr<RdmaContext> ctx_;
@@ -118,6 +119,10 @@ class RDMADataChannel {
   std::deque<PendingSignalGroup> pending_groups_;
   std::mutex pending_mu_;
 
+  // wr_ids of WRs that a partially rejected legacy post left on the QP without
+  // a signaled WR behind them. Guarded by post_mu_.
+  std::vector<uint64_t> partial_wr_ids_;
+
   uint32_t ack_unsig_count_ = 0;  // selective-signal counter for post_ack_write
   std::mutex ack_mu_;             // serializes ibv_post_send for ack WRs
 
@@ -144,7 +149,8 @@ class RDMADataChannel {
   // Legacy verbs path: build a linked ibv_send_wr list and post once. Only
   // the last WR is IBV_SEND_SIGNALED.
   int __flush_batch_legacy(
-      std::vector<std::shared_ptr<RDMASendRequest>> const& batch);
+      std::vector<std::shared_ptr<RDMASendRequest>> const& batch,
+      size_t& posted);
 
   int __post_raw_batch_ex(std::vector<RawSendRequest> const& batch);
   int __post_raw_batch_legacy(std::vector<RawSendRequest> const& batch);

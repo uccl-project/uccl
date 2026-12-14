@@ -495,12 +495,6 @@ int64_t SendConnection::submit_request(
     bool immediate) {
   if (!cc_.enabled() && !immediate && g_uccl_batch_post)
     return channel->submit_request(req);
-  if (!cc_.enabled() && g_uccl_batch_post) {
-    // Preserve QP order with smaller WRs queued before this chunk.
-    int ret = channel->flush_batch();
-    if (ret != 0) return ret;
-  }
-
   uint32_t tsc_id = 0;
   size_t bytes = req->get_local_len();
   if (cc_.enabled()) {
@@ -522,7 +516,9 @@ int64_t SendConnection::submit_request(
   int ret;
   for (;;) {
     if (cc_.enabled()) cc_.recordSendTsc(tsc_id);
-    ret = channel->post_request(req);
+    // Preserve QP order with smaller WRs queued before this chunk.
+    ret = channel->flush_batch();
+    if (ret == 0) ret = channel->post_request(req);
     if (ret != ENOMEM && ret != EAGAIN && ret != EINTR) break;
     // The rejected WR has no CQE. Retry it without advancing chunk state or
     // reserving another CC credit, and make room by progressing earlier WRs.
@@ -558,8 +554,8 @@ void SendConnection::drain_failed_request(int64_t wr_id, size_t posted_chunks) {
   // compression metadata before retiring it, and keep buffers live until DMA
   // completes, including the remote compression arena reservation.
   tracker_->update_expected_ack_count(wr_id, posted_chunks);
-  flush_batches();
   while (!check_completion(wr_id)) {
+    flush_batches();
     send_routine();
     std::this_thread::yield();
   }
