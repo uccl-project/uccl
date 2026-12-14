@@ -1,6 +1,8 @@
 #pragma once
 #include <atomic>
 #include <bitset>
+#include <mutex>
+#include <unordered_set>
 #include <vector>
 
 class BitmapPacketTracker {
@@ -73,9 +75,11 @@ class AtomicBitmapPacketTrackerMultiAck {
   // Packet sizes (for inflight bytes calculation)
   std::vector<std::atomic<size_t>> packet_sizes_;
 
-  // Whether any sub-ACK reported a failed work request. Cleared only when the
-  // slot is reused by send_packet, so it outlives the slide past base.
-  std::vector<std::atomic<bool>> failed_;
+  // Seq_nums with a failed work request. Kept apart from the window slots, so
+  // that an outcome does not depend on how many sends ran before it was read.
+  // Only failures add to it; any_failed_ keeps the lock off the good path.
+  mutable std::mutex failed_mu_;
+  std::unordered_set<uint32_t> failed_ids_;
   std::atomic<bool> any_failed_{false};
 
   std::atomic<uint32_t> base_seq_num_;
@@ -96,9 +100,8 @@ class AtomicBitmapPacketTrackerMultiAck {
   // Query if fully acked
   bool is_acknowledged(uint32_t seq_num) const;
 
-  // Query if any sub-ACK of seq_num failed. Once the slot is reused,
-  // WINDOW_SIZE sends later, the answer is whether any sub-ACK on this tracker
-  // ever failed.
+  // Query if any sub-ACK of seq_num failed. Stays exact after the slot is
+  // reused.
   bool is_failed(uint32_t seq_num) const;
 
   std::vector<uint32_t> get_unacknowledged_packets() const;

@@ -1,0 +1,392 @@
+"""The send completion path, from posting a batch to retiring its messages.
+
+This compiles the batch posting paths, the signal group expansion, the IB CQ
+poll with its recv WR filter, submit_request and poll_data_channels from the
+RDMA sources against a CQ and QP made of CPU test doubles. The doubles can
+deliver CQEs while the post call has not returned yet.
+"""
+
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+STUBS = r"""
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <shared_mutex>
+#include <sstream>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+#include "rdma/wr_id.h"
+#include "util/seq_num.h"
+
+#define unlikely(x) (x)
+#define UCCL_LOG(...) std::ostringstream()
+#define UCCL_LOG_EVERY_N(...) std::ostringstream()
+
+enum ibv_wc_status { IBV_WC_SUCCESS, IBV_WC_WR_FLUSH_ERR, IBV_WC_RETRY_EXC_ERR };
+enum ibv_wc_opcode { IBV_WC_RDMA_WRITE, IBV_WC_RDMA_READ, IBV_WC_RECV,
+  IBV_WC_RECV_RDMA_WITH_IMM, IBV_WC_COMP_SWAP, IBV_WC_FETCH_ADD };
+enum { IBV_SEND_SIGNALED = 1 };
+enum { IBV_WR_RDMA_WRITE, IBV_WR_RDMA_WRITE_WITH_IMM, IBV_WR_RDMA_READ };
+struct ibv_wc {
+  uint64_t wr_id; ibv_wc_status status; ibv_wc_opcode opcode;
+  uint32_t byte_len, vendor_err, qp_num, wc_flags, imm_data;
+};
+struct ibv_cq_ex { std::mutex mu; std::deque<ibv_wc> wcs; };
+using ibv_cq = ibv_cq_ex;
+inline ibv_cq* ibv_cq_ex_to_cq(ibv_cq_ex* cq) { return cq; }
+inline int ibv_poll_cq(ibv_cq* cq, int n, ibv_wc* out) {
+  std::lock_guard<std::mutex> lock(cq->mu);
+  int i = 0;
+  for (; i < n && !cq->wcs.empty(); ++i) {
+    out[i] = cq->wcs.front();
+    cq->wcs.pop_front();
+  }
+  return i;
+}
+inline char const* ibv_wc_status_str(ibv_wc_status) { return "error"; }
+
+struct ibv_ah {};
+struct ibv_qp { uint32_t qp_num = 1; };
+struct ibv_qp_ex { uint64_t wr_id; uint32_t comp_mask; unsigned wr_flags; };
+struct ibv_sge { uint64_t addr; uint32_t length, lkey; };
+struct ibv_send_wr {
+  uint64_t wr_id; ibv_send_wr* next; ibv_sge* sg_list; int num_sge;
+  int opcode; int send_flags; uint32_t imm_data;
+  struct { struct { uint64_t remote_addr; uint32_t rkey; } rdma; } wr;
+};
+// Runs while the WRs are on the wire and the post call has not returned.
+std::function<void()> on_post;
+inline ibv_qp_ex* ibv_qp_to_qp_ex(ibv_qp*) { static ibv_qp_ex qpx; return &qpx; }
+inline void ibv_wr_start(ibv_qp_ex*) {}
+inline void ibv_wr_rdma_write_imm(ibv_qp_ex*, uint32_t, uint64_t, uint32_t) {}
+inline void ibv_wr_rdma_write(ibv_qp_ex*, uint32_t, uint64_t) {}
+inline void ibv_wr_rdma_read(ibv_qp_ex*, uint32_t, uint64_t) {}
+inline void ibv_wr_set_sge_list(ibv_qp_ex*, size_t, ibv_sge const*) {}
+inline void ibv_wr_abort(ibv_qp_ex*) {}
+inline int ibv_wr_complete(ibv_qp_ex*) { if (on_post) on_post(); return 0; }
+inline int ibv_post_send(ibv_qp*, ibv_send_wr*, ibv_send_wr**) {
+  if (on_post) on_post();
+  return 0;
+}
+
+struct CQMeta {
+  uint64_t wr_id; ibv_wc_opcode op_code; uint32_t len; uint32_t imm;
+  ibv_wc_status status = IBV_WC_SUCCESS;
+};
+constexpr int kBatchPollCqe = 16;
+struct IBDataChannelImpl {
+  bool poll_once(ibv_cq_ex* cq_ex, std::vector<CQMeta>& cq_datas,
+                 uint32_t channel_id, uint32_t& nb_post_recv);
+  void set_dst_address(ibv_qp_ex*, ibv_ah*, uint32_t) {}
+};
+
+enum class SendType { Send, Write, Read };
+struct RawSendRequest {
+  uint64_t wr_id; SendType send_type; uint64_t local_addr; uint32_t local_len;
+  uint32_t local_key; uint64_t remote_addr; uint32_t remote_key;
+  uint32_t imm_data;
+};
+struct RDMASendRequest {
+  int64_t wr_id = -1;
+  SendType send_type = SendType::Write;
+  uint32_t imm_data = 0;
+  uint32_t get_remote_key() const { return 0; }
+  uint64_t get_remote_address() const { return 0; }
+  size_t get_local_len() const { return 4096; }
+};
+struct ChannelMetaData { uint32_t qpn = 2; };
+
+struct RDMADataChannel {
+  struct PendingSignalGroup {
+    uint64_t signal_wr_id;
+    std::vector<uint64_t> unsignaled_wr_ids;
+  };
+  std::deque<PendingSignalGroup> pending_groups_;
+  std::mutex pending_mu_;
+  ibv_qp qp_storage;
+  ibv_qp* qp_ = &qp_storage;
+  ibv_ah* ah_ = nullptr;
+  std::shared_ptr<ChannelMetaData> remote_meta_ =
+      std::make_shared<ChannelMetaData>();
+  std::unique_ptr<IBDataChannelImpl> impl_ =
+      std::make_unique<IBDataChannelImpl>();
+  ibv_cq_ex cq;
+  std::vector<uint64_t> posted;
+
+  bool is_efa_transport() const { return false; }
+  int prepare_sge_list(ibv_sge*, std::shared_ptr<RDMASendRequest> const&) {
+    return 1;
+  }
+  void expand_completion(uint64_t cqe_wr_id, std::vector<uint64_t>& acks);
+  void expand_failed_completion(uint64_t cqe_wr_id,
+                                std::vector<uint64_t>& succeeded);
+  int __flush_batch_ex(
+      std::vector<std::shared_ptr<RDMASendRequest>> const& batch);
+  int __flush_batch_legacy(
+      std::vector<std::shared_ptr<RDMASendRequest>> const& batch);
+  int __post_raw_batch_ex(std::vector<RawSendRequest> const& batch);
+  int __post_raw_batch_legacy(std::vector<RawSendRequest> const& batch);
+  bool poll_once(std::vector<CQMeta>& cq_datas) {
+    uint32_t nb_post_recv = 0;
+    return impl_->poll_once(&cq, cq_datas, 0, nb_post_recv);
+  }
+  int post_request(std::shared_ptr<RDMASendRequest> const& req) {
+    posted.push_back(static_cast<uint64_t>(req->wr_id));
+    return 0;
+  }
+  int submit_request(std::shared_ptr<RDMASendRequest> const& req) {
+    return post_request(req);
+  }
+  int flush_batch() { return 0; }
+  void complete(uint64_t wr_id, ibv_wc_status status) {
+    std::lock_guard<std::mutex> lock(cq.mu);
+    cq.wcs.push_back({wr_id, status, IBV_WC_RDMA_WRITE, 0, 0, 0, 0, 0});
+  }
+};
+
+struct CongestionControl {
+  bool on = false;
+  bool enabled() const { return on; }
+  void onAck(uint32_t, size_t) {}
+  size_t getWindowBytes() const { return 0; }
+  void recordSendTsc(uint32_t) {}
+};
+bool g_uccl_batch_post = false;
+
+struct SendConnection {
+  std::shared_mutex mutex_;
+  std::map<uint32_t, std::unique_ptr<RDMADataChannel>> channels_;
+  CongestionControl cc_;
+  std::mutex cc_send_mu_;
+  std::unordered_map<uint32_t, size_t> cc_send_bytes_;
+  std::atomic<size_t> cc_window_bytes_{0}, cc_inflight_bytes_{0};
+  std::atomic<uint32_t> chunk_tsc_counter_{0};
+  std::unique_ptr<AtomicBitmapPacketTrackerMultiAck> tracker_ =
+      std::make_unique<AtomicBitmapPacketTrackerMultiAck>(0);
+  void maybe_push_compressed_meta(int64_t) {}
+  void poll_ack_ring() {}
+  void flush_batches() {}
+  void send_routine() {}
+  int64_t submit_request(RDMADataChannel* channel,
+                         std::shared_ptr<RDMASendRequest> const& req,
+                         bool immediate);
+  void poll_data_channels();
+
+  RDMADataChannel* channel(uint32_t id) {
+    auto& slot = channels_[id];
+    if (!slot) slot = std::make_unique<RDMADataChannel>();
+    return slot.get();
+  }
+  uint32_t message(uint32_t chunks) {
+    return tracker_->send_packet(4096, chunks);
+  }
+  // pending: not complete yet. done / failed: complete, with that outcome.
+  char const* state(uint32_t id) const {
+    if (!tracker_->is_acknowledged(id)) return "pending";
+    return tracker_->is_failed(id) ? "failed" : "done";
+  }
+};
+"""
+
+CHECKS = r"""
+int failures = 0;
+void check(bool ok, std::string const& what) {
+  if (ok) return;
+  std::cerr << "FAIL: " << what << '\n';
+  ++failures;
+}
+void expect(SendConnection& conn, uint32_t id, std::string const& want,
+            std::string const& what) {
+  check(conn.state(id) == want,
+        what + ": message is " + conn.state(id) + ", want " + want);
+}
+
+// Posts {first, second} as one batch, the second WR signaled.
+int post(int path, RDMADataChannel* ch, uint32_t first, uint32_t second) {
+  if (path < 2) {
+    auto a = std::make_shared<RDMASendRequest>();
+    auto b = std::make_shared<RDMASendRequest>();
+    a->wr_id = first;
+    b->wr_id = second;
+    return path == 0 ? ch->__flush_batch_ex({a, b})
+                     : ch->__flush_batch_legacy({a, b});
+  }
+  RawSendRequest a{}, b{};
+  a.wr_id = first;
+  b.wr_id = second;
+  a.send_type = b.send_type = SendType::Write;
+  return path == 2 ? ch->__post_raw_batch_ex({a, b})
+                   : ch->__post_raw_batch_legacy({a, b});
+}
+
+// Another thread polls the signaled WR's CQE before the post call returns.
+void poll_during_post() {
+  char const* const names[] = {"flush ex", "flush legacy", "raw ex",
+                               "raw legacy"};
+  for (int path = 0; path < 4; ++path) {
+    for (ibv_wc_status status : {IBV_WC_SUCCESS, IBV_WC_RETRY_EXC_ERR}) {
+      SendConnection conn;
+      RDMADataChannel* ch = conn.channel(1);
+      uint32_t first = conn.message(1), second = conn.message(1);
+      std::thread poller;
+      on_post = [&] {
+        ch->complete(second, status);
+        poller = std::thread([&] { conn.poll_data_channels(); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      };
+      check(post(path, ch, first, second) == 0, "post");
+      on_post = nullptr;
+      poller.join();
+      std::string const what = std::string(names[path]) +
+                               (status ? " with an error CQE" : "");
+      // The unsignaled WR has no CQE of its own and completed fine.
+      expect(conn, first, "done", what + ", unsignaled WR");
+      expect(conn, second, status ? "failed" : "done", what + ", signaled WR");
+      check(ch->pending_groups_.empty(), what + ": stale signal group");
+    }
+  }
+}
+
+void a_flushed_recv_wr_retires_no_message() {
+  SendConnection conn;
+  RDMADataChannel* ch = conn.channel(1);
+  uint32_t id = conn.message(1);
+  ch->complete(kRecvWrIdMask | id, IBV_WC_WR_FLUSH_ERR);
+  conn.poll_data_channels();
+  expect(conn, id, "pending", "after the flushed recv WR");
+  ch->complete(id, IBV_WC_SUCCESS);
+  conn.poll_data_channels();
+  expect(conn, id, "done", "after its own CQE");
+}
+
+void a_failed_batch_leaves_the_chunk_on_a_healthy_qp_pending() {
+  SendConnection conn;
+  RDMADataChannel* bad = conn.channel(1);
+  RDMADataChannel* good = conn.channel(2);
+  uint32_t split = conn.message(2);  // one chunk on each QP
+  uint32_t other = conn.message(1);
+  check(post(1, bad, split, other) == 0, "post");
+  bad->complete(split, IBV_WC_RETRY_EXC_ERR);
+  bad->complete(other, IBV_WC_WR_FLUSH_ERR);
+  conn.poll_data_channels();
+  expect(conn, other, "failed", "after the batch failed");
+  expect(conn, split, "pending", "with a chunk on the healthy QP");
+  good->complete(split, IBV_WC_SUCCESS);
+  conn.poll_data_channels();
+  expect(conn, split, "failed", "after the healthy QP's chunk");
+}
+
+// With congestion control the wr_id carries a TSC id above the message seq.
+void the_tsc_counter_crosses_31_bits() {
+  SendConnection conn;
+  conn.cc_.on = true;
+  conn.chunk_tsc_counter_ = 0x7ffffffeu;
+  RDMADataChannel* ch = conn.channel(1);
+  uint32_t id = conn.message(4);
+  auto req = std::make_shared<RDMASendRequest>();
+  req->wr_id = id;
+  for (int i = 0; i < 4; ++i)
+    check(conn.submit_request(ch, req, true) == 0, "submit");
+  check(req->wr_id == id, "the request's wr_id is restored");
+  check(ch->posted.size() == 4, "four WRs posted");
+  uint32_t const tsc[] = {0x7ffffffeu, 0x7fffffffu, 0, 1};
+  for (size_t i = 0; i < ch->posted.size(); ++i) {
+    uint64_t const wid = ch->posted[i];
+    check(!(wid & kRecvWrIdMask), "a send wr_id looks like a recv WR");
+    check(wr_id_tsc_id(wid) == tsc[i], "TSC id wraps at 31 bits");
+    check(wr_id_msg_seq(wid) == id, "message seq survives");
+    // The first WR past the wrap fails: its CQE must not be filtered.
+    ch->complete(wid, i == 2 ? IBV_WC_WR_FLUSH_ERR : IBV_WC_SUCCESS);
+  }
+  conn.poll_data_channels();
+  expect(conn, id, "failed", "after all four CQEs");
+  check(conn.cc_send_bytes_.empty() && conn.cc_inflight_bytes_ == 0,
+        "CC credit returned");
+}
+
+int main() {
+  poll_during_post();
+  a_flushed_recv_wr_retires_no_message();
+  a_failed_batch_leaves_the_chunk_on_a_healthy_qp_pending();
+  the_tsc_counter_crosses_31_bits();
+  return failures ? 1 : 0;
+}
+"""
+
+
+class CompletionPathTests(unittest.TestCase):
+    def test_completions_retire_the_right_messages(self):
+        compiler = os.environ.get("CXX", "c++")
+        if not shutil.which(compiler):
+            raise RuntimeError(f"C++ compiler unavailable: {compiler}")
+
+        def definitions(path, *signatures):
+            text = (ROOT / "p2p" / path).read_text()
+            found = []
+            for signature in signatures:
+                start = text.index(signature)
+                found.append(text[start : text.index("\n}\n", start) + 3])
+            return "".join(found)
+
+        source = (
+            STUBS
+            + definitions(
+                "rdma/providers/ib_data_channel_impl.cc",
+                "bool IBDataChannelImpl::poll_once(",
+            )
+            + definitions(
+                "rdma/rdma_data_channel.cc",
+                "void RDMADataChannel::expand_completion(",
+                "void RDMADataChannel::expand_failed_completion(",
+                "int RDMADataChannel::__flush_batch_ex(",
+                "int RDMADataChannel::__flush_batch_legacy(",
+                "int RDMADataChannel::__post_raw_batch_ex(",
+                "int RDMADataChannel::__post_raw_batch_legacy(",
+            )
+            + definitions(
+                "rdma/rdma_connection.cc",
+                "int64_t SendConnection::submit_request(",
+                "void SendConnection::poll_data_channels(",
+            )
+            + CHECKS
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            main = Path(directory) / "completion_path.cc"
+            main.write_text(source)
+            executable = Path(directory) / "completion-path"
+            command = (
+                [compiler, "-std=c++17", "-pthread", "-I", str(ROOT / "p2p")]
+                + shlex.split(os.environ.get("CXXFLAGS", ""))
+                + [str(main), str(ROOT / "p2p/util/seq_num.cc")]
+                + ["-o", str(executable)]
+                + shlex.split(os.environ.get("LDFLAGS", ""))
+            )
+            result = subprocess.run(command, text=True, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run(
+                [str(executable)], text=True, capture_output=True, timeout=60
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

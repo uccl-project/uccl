@@ -107,9 +107,21 @@ void a_reused_slot_starts_without_the_old_failure() {
   }
   CHECK(last == first + kWindow);  // takes over first's slot
   CHECK(!tracker.is_failed(last));
-  // first is older than the window and its own outcome is gone. The tracker
-  // has seen a failure, so it must not be reported as a success.
+  // first is older than the window; its own outcome is still reported.
   CHECK(tracker.is_failed(first));
+}
+
+void a_late_poll_keeps_its_outcome_after_another_request_failed() {
+  AtomicBitmapPacketTrackerMultiAck tracker(0);
+  uint32_t good = tracker.send_packet();
+  uint32_t bad = tracker.send_packet();
+  tracker.acknowledge(good);
+  tracker.acknowledge(bad, /*failed=*/true);
+  for (uint32_t i = 0; i < kWindow; ++i)
+    tracker.acknowledge(tracker.send_packet());
+  CHECK(tracker.is_acknowledged(good));
+  CHECK(!tracker.is_failed(good));
+  CHECK(tracker.is_failed(bad));
 }
 
 void a_late_poll_succeeds_on_a_tracker_without_failures() {
@@ -135,6 +147,8 @@ int main() {
        failures_are_reported_on_both_sides_of_the_wrap},
       {"a reused slot starts clean",
        a_reused_slot_starts_without_the_old_failure},
+      {"a late poll keeps its outcome",
+       a_late_poll_keeps_its_outcome_after_another_request_failed},
       {"a late poll on a clean tracker succeeds",
        a_late_poll_succeeds_on_a_tracker_without_failures},
   };

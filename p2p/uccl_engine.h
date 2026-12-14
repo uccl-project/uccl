@@ -219,6 +219,13 @@ typedef enum uccl_xfer_state {
  * @param transfer_id   Transfer ID.
  * @return              UCCL_XFER_PENDING, UCCL_XFER_DONE or UCCL_XFER_FAILED.
  *                      DONE and FAILED release the ID: do not poll it again.
+ *
+ * To replace a loop on uccl_engine_xfer_status, call this from the first poll:
+ *
+ *   uccl_xfer_state_t state;
+ *   while ((state = uccl_engine_xfer_poll(conn, id)) == UCCL_XFER_PENDING) {
+ *   }
+ *   // id is released here, after UCCL_XFER_DONE and UCCL_XFER_FAILED alike.
  */
 uccl_xfer_state_t uccl_engine_xfer_poll(uccl_conn_t* conn,
                                         uint64_t transfer_id);
