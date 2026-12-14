@@ -796,6 +796,10 @@ int64_t SendConnection::compress_write_request_split_first(
                                       std::numeric_limits<uint32_t>::max());
 
   uint64_t slot_base = remote_decompress_buf_.addr + arena_offset;
+  // Held until this function returns, by which time the NIC is done with the
+  // buffer. Taken after the arena and ACK slot waits above, which depend on
+  // the peer.
+  auto buffer_lock = Compressor::get_instance().lock_compress_buffer();
   // Phase 1: split into compress_buffer, post to slot_base.
   Compressor::get_instance().compress_split_one_batch(req);
   uint32_t first_seg = req->local_mem->size;
@@ -837,6 +841,15 @@ int64_t SendConnection::compress_write_request_split_first(
                                first_chunks))
     return kPostError;
   tracker_->update_expected_ack_count(wr_id, first_chunks + second_chunks);
+  // The next message overwrites the bytes these WRs are still reading.
+  flush_batches();
+  while (!check_completion(wr_id)) {
+    send_routine();
+    std::this_thread::yield();
+  }
+  // Another thread may have polled every data CQE before the chunk count was
+  // final, in which case nothing else would push the metadata.
+  maybe_push_compressed_meta(wr_id);
   return wr_id;
 }
 

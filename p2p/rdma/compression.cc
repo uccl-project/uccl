@@ -786,6 +786,10 @@ Compressor& Compressor::get_instance() {
   return instance;
 }
 
+std::unique_lock<std::mutex> Compressor::lock_compress_buffer() {
+  return std::unique_lock<std::mutex>(compress_buffer_mu_);
+}
+
 std::shared_ptr<RegMemBlock> Compressor::get_compress_buffer() const {
   return backend_->get_compress_buffer();
 }
@@ -795,17 +799,20 @@ std::shared_ptr<RegMemBlock> Compressor::get_decompress_buffer() const {
 }
 
 bool Compressor::compress(std::shared_ptr<RDMASendRequest> req) {
+  std::lock_guard<std::mutex> lk(codec_mu_);
   return backend_->compress(req);
 }
 
 bool Compressor::decompress(RemoteMemInfo const& input, RegMemBlock& output,
                             FloatType float_type) {
+  std::lock_guard<std::mutex> lk(codec_mu_);
   return backend_->decompress(input, output, float_type);
 }
 
 void Compressor::decompress_async(RemoteMemInfo const& input,
                                   RegMemBlock& output, FloatType float_type,
                                   gpuHostFn_t on_done, void* user_data) {
+  std::lock_guard<std::mutex> lk(codec_mu_);
   backend_->decompress_async(input, output, float_type, on_done, user_data);
 }
 
@@ -824,11 +831,13 @@ void Compressor::prepare_split_context(void* addr, size_t size,
 
 bool Compressor::compress_split_one_batch(
     std::shared_ptr<RDMASendRequest> req) {
+  std::lock_guard<std::mutex> lk(codec_mu_);
   return backend_->compress_split_one_batch(req);
 }
 
 uint32_t Compressor::compress_encode_one_batch(
     std::shared_ptr<RDMASendRequest> req) {
+  std::lock_guard<std::mutex> lk(codec_mu_);
   return backend_->compress_encode_one_batch(req);
 }
 

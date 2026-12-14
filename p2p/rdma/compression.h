@@ -4,6 +4,7 @@
 #include "util/gpu_rt.h"
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 
 size_t get_min_compress_bytes_from_env();
 extern size_t const& kMinCompressBytes;
@@ -368,6 +369,15 @@ class Compressor {
   Compressor& operator=(Compressor&&) = delete;
 
   /**
+   * @brief Take ownership of the compression buffer.
+   *
+   * There is one buffer per process and each message is compressed at its
+   * start, so the lock has to be held from the first kernel that writes a
+   * message until the NIC has read all of it.
+   */
+  std::unique_lock<std::mutex> lock_compress_buffer();
+
+  /**
    * @brief Get the compression buffer.
    * @return Shared pointer to the compression buffer RegMemBlock.
    */
@@ -453,4 +463,8 @@ class Compressor {
   ~Compressor();
 
   std::unique_ptr<ICompressorBackend> backend_;
+  std::mutex compress_buffer_mu_;
+  // The sending threads and the receive proxy share the backend's stream and
+  // scratch allocator, neither of which is safe to use concurrently.
+  std::mutex codec_mu_;
 };
