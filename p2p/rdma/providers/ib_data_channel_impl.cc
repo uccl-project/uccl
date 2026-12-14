@@ -1,6 +1,7 @@
 #include "ib_data_channel_impl.h"
 #include "util/debug.h"
 #include "util/util.h"
+#include "wr_id.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -16,7 +17,6 @@
 #define TIMEOUT 14
 static constexpr uint32_t kDefaultMaxReadAtomic = 16;
 static constexpr int kMaxCqe = kMaxSendWr + kMaxRecvWr;
-static constexpr uint64_t kRecvWrIdMask = 1ull << 63;
 
 static inline uint8_t get_read_atomic_depth(char const* env_name,
                                             uint8_t device_cap) {

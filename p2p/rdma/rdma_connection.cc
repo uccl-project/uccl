@@ -1,6 +1,7 @@
 #include "rdma_connection.h"
 #include "util/debug.h"
 #include "util/util.h"
+#include "wr_id.h"
 #include <cerrno>
 
 static constexpr uint32_t compressed_write_slot(int64_t wr_id) {
@@ -510,17 +511,16 @@ int64_t SendConnection::submit_request(
   if (cc_.enabled()) {
     std::lock_guard<std::mutex> guard(cc_send_mu_);
     do {
-      // 31 bits: bit 63 of a wr_id marks a recv WR.
       tsc_id = chunk_tsc_counter_.fetch_add(1, std::memory_order_relaxed) &
-               0x7fffffffu;
+               kTscIdMask;
     } while (cc_send_bytes_.count(tsc_id));
     cc_send_bytes_.emplace(tsc_id, bytes);
     cc_inflight_bytes_.fetch_add(bytes, std::memory_order_relaxed);
   }
   int64_t saved_wr_id = req->wr_id;
   if (cc_.enabled()) {
-    req->wr_id = static_cast<int64_t>((static_cast<uint64_t>(tsc_id) << 32) |
-                                      static_cast<uint32_t>(saved_wr_id));
+    req->wr_id = static_cast<int64_t>(
+        pack_send_wr_id(tsc_id, static_cast<uint32_t>(saved_wr_id)));
   }
 
   // Post immediately: a deferred batch would observe the restored wr_id.
@@ -875,8 +875,8 @@ void SendConnection::poll_data_channels() {
           uint32_t msg_seq;
           if (cc_.enabled()) {
             // Decode: low 32 bits = message seq (tracker), high 32 = TSC ID
-            msg_seq = static_cast<uint32_t>(wid);
-            uint32_t tsc_id = static_cast<uint32_t>(wid >> 32);
+            msg_seq = wr_id_msg_seq(wid);
+            uint32_t tsc_id = wr_id_tsc_id(wid);
             size_t bytes;
             {
               std::lock_guard<std::mutex> guard(cc_send_mu_);
