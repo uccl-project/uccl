@@ -1175,6 +1175,35 @@
       }
     },
     {
+      "id": "p2p.engine_write_compress_concurrent",
+      "sources": [
+        "p2p/tests/test_engine_write_compress_concurrent.py"
+      ],
+      "tier": "integration",
+      "enabled": true,
+      "targets": [
+        "l4",
+        "gh200"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cuda",
+        "gpu-rdma"
+      ],
+      "nodes": 2,
+      "gpus": 1,
+      "timeout": 300,
+      "command": "bash ci/torchrun.sh p2p/tests/test_engine_write_compress_concurrent.py",
+      "setup": [
+        "compression"
+      ],
+      "env": {
+        "UCCL_P2P_COMPRESS_STRATEGY": "split"
+      }
+    },
+    {
       "id": "p2p.reg_compress_only",
       "sources": [
         "p2p/tests/test_reg_compress_only.py"

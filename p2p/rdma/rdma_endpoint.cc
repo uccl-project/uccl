@@ -170,8 +170,9 @@ std::shared_ptr<RegMemBlock> RDMAEndpoint::new_decompress_buffer() {
   if (earlier == 0) return preallocated;
   if (earlier >= kDecompressMaxBytes / preallocated->size) {
     UCCL_LOG(WARN) << "No decompression buffer left for sender " << earlier + 1
-                   << ", its writes stay uncompressed; raise "
-                      "UCCL_P2P_DECOMPRESS_MAX_BYTES to change that";
+                   << ": its writes go uncompressed and its compress_only "
+                      "writes fail; raise UCCL_P2P_DECOMPRESS_MAX_BYTES to "
+                      "change that";
     return nullptr;
   }
   // This runs on the OOB server thread.
@@ -405,7 +406,11 @@ int RDMAEndpoint::build_control_channel(std::string const& oob_con,
       INVALID_PEER_ID, kControlChannelID, control_channel->get_local_meta(),
       ctrl_info, ChannelType::Control, gpu_index_, oob_server_->get_port());
   std::shared_ptr<RegMemBlock> ack_ring;
-  if (Compressor::get_instance().get_decompress_buffer()) {
+  Compressor& compressor = Compressor::get_instance();
+  // The ACK ring asks the peer for a decompression buffer, so only a sender
+  // that is going to compress has one.
+  if (compressor.get_decompress_buffer() &&
+      compressor.get_compress_strategy() == CompressStrategy::kSplitOnly) {
     ack_ring =
         allocator_->allocate(kAckRingBytes, MemoryType::HOST, contexts_[0]);
     ctrl_meta.ack_ring_meta = RemoteMemInfo(*ack_ring);
@@ -638,7 +643,9 @@ void RDMAEndpoint::process_meta(std::string const& input, std::string& output,
         ctx_ptr, meta, ctrl_mem, meta.channel_id);
     // Receiver owns the authoritative WriteReqMeta ring. Slots are numbered
     // per connection, so the ring is too.
-    auto decompress_buf = new_decompress_buffer();
+    std::shared_ptr<RegMemBlock> decompress_buf;
+    if (meta.ack_ring_meta.length != 0)
+      decompress_buf = new_decompress_buffer();
     if (decompress_buf) recv_ctrl_channel->bind_write_meta_ring(ctrl_mem);
 
     // Create response (include our OOB port for potential future use)
@@ -762,10 +769,12 @@ void RDMAEndpoint::set_send_control_channel(
 void RDMAEndpoint::set_send_compression_peer_meta(
     uint64_t peer_id, MetaInfoToExchange const& peer,
     std::shared_ptr<RegMemBlock> ack_ring) {
-  if (!ack_ring || peer.decompress_buf_meta.length == 0) return;
+  if (!ack_ring) return;
   auto group = get_or_create_send_group(peer_id);
-  group->set_remote_decompress_buf(peer.decompress_buf_meta);
+  // Held even if the peer has no buffer: the ring is registered memory.
   group->set_local_ack_ring(std::move(ack_ring));
+  if (peer.decompress_buf_meta.length == 0) return;
+  group->set_remote_decompress_buf(peer.decompress_buf_meta);
 }
 
 // ── RecvConnection group registry ────────────────────────────────────────────
