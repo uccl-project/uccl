@@ -6,6 +6,9 @@
 //   build:  make notif_e2e   (from p2p/)
 //   server: ./notif_e2e server
 //   client: ./notif_e2e client <ip> <port>
+//   relay:  ./notif_e2e relay <ip> <port>
+//
+// The relay is a client whose engine has also accepted a peer.
 //
 // Run with UCCL_P2P_TRANSPORT=tcp UCCL_P2P_DISABLE_IPC=1 so a localhost pair
 // takes the network path instead of the IPC shortcut.
@@ -91,13 +94,48 @@ int run_server() {
   return 0;
 }
 
-int run_client(char const* ip, int port) {
+// Connects a second engine of this process to eng.
+static bool connect_peer_to(uccl_engine_t* eng) {
+  uccl_engine_t* peer = uccl_engine_create(1, false);
+  char* meta = nullptr;
+  char ip[64];
+  int port = 0;
+  return peer && init_engine_gpu(peer) &&
+         uccl_engine_get_metadata(eng, &meta) == 0 &&
+         sscanf(meta, "%63[^:]:%d", ip, &port) == 2 &&
+         uccl_engine_connect(peer, ip, "0", port);
+}
+
+// Accepts that peer and checks that a notification sent to it arrives here.
+static bool notify_accepted_peer(uccl_engine_t* eng) {
+  char ip[64] = {0};
+  int gpu_idx = -1;
+  uccl_conn_t* conn = uccl_engine_accept(eng, ip, sizeof(ip), &gpu_idx);
+  notify_msg_v_t nm{"notif-e2e-relay", "to-accepted-peer"};
+  if (!conn || uccl_engine_send_notif_v(conn, &nm) < 0) return false;
+
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::chrono::steady_clock::now() < deadline) {
+    auto got = uccl_engine_get_notifs_v();
+    if (!got.empty()) return got.size() == 1 && got[0].msg == nm.msg;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return false;
+}
+
+int run_client(char const* ip, int port, bool relay) {
   uccl_engine_t* eng = uccl_engine_create(1, false);
   if (!eng) return fprintf(stderr, "engine create failed\n"), 1;
   if (!init_engine_gpu(eng)) return fprintf(stderr, "reg failed\n"), 1;
+  // The peer connects before the server connection is made and is accepted
+  // after it, so both are live when accept() looks up where to notify it.
+  if (relay && !connect_peer_to(eng))
+    return fprintf(stderr, "peer connect failed\n"), 1;
 
   uccl_conn_t* conn = uccl_engine_connect(eng, ip, "0", port);
   if (!conn) return fprintf(stderr, "connect failed\n"), 1;
+  if (relay && !notify_accepted_peer(eng))
+    return fprintf(stderr, "FAIL: accepted peer was not notified\n"), 1;
 
   for (size_t i = 0; i < kSizes.size(); ++i) {
     notify_msg_v_t nm;
@@ -119,7 +157,10 @@ int run_client(char const* ip, int port) {
 int main(int argc, char** argv) {
   if (argc >= 2 && std::strcmp(argv[1], "server") == 0) return run_server();
   if (argc >= 4 && std::strcmp(argv[1], "client") == 0)
-    return run_client(argv[2], std::atoi(argv[3]));
-  fprintf(stderr, "usage: %s server | client <ip> <port>\n", argv[0]);
+    return run_client(argv[2], std::atoi(argv[3]), false);
+  if (argc >= 4 && std::strcmp(argv[1], "relay") == 0)
+    return run_client(argv[2], std::atoi(argv[3]), true);
+  fprintf(stderr, "usage: %s server | client <ip> <port> | relay <ip> <port>\n",
+          argv[0]);
   return 2;
 }

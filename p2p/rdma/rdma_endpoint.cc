@@ -6,7 +6,7 @@
 // ── Lifecycle ────────────────────────────────────────────────────────────────
 RDMAEndpoint::RDMAEndpoint(int gpu_index, uint64_t port,
                            std::vector<size_t> const& device_ids)
-    : gpu_index_(gpu_index), next_send_peer_id_(0), next_recv_peer_id_(0) {
+    : gpu_index_(gpu_index), next_peer_id_(0) {
   if (gpu_index != INVALID_GPU) {
     initialize_rdma_ctx_for_gpu(gpu_index, device_ids);
   }
@@ -351,7 +351,7 @@ std::string RDMAEndpoint::get_oob_conn_key(uint64_t peer_id) {
 ConnID RDMAEndpoint::uccl_connect(int remote_gpuidx, std::string remote_ip,
                                   uint16_t remote_port) {
   int32_t current_send_peer_id =
-      next_send_peer_id_.fetch_add(1, std::memory_order_relaxed);
+      next_peer_id_.fetch_add(1, std::memory_order_relaxed);
 
   assert(gpu_index_ != INVALID_GPU);
 
@@ -626,7 +626,7 @@ void RDMAEndpoint::process_meta(std::string const& input, std::string& output,
 
   if (meta.flag == ChannelType::Control) {
     uint64_t actual_peer_id =
-        next_recv_peer_id_.fetch_add(1, std::memory_order_relaxed);
+        next_peer_id_.fetch_add(1, std::memory_order_relaxed);
 
     auto ctrl_mem =
         allocator_->allocate(kWriteMetaRingBytes, MemoryType::HOST, ctx_ptr);

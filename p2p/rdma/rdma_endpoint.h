@@ -179,8 +179,9 @@ class RDMAEndpoint {
   std::shared_ptr<RegMemBlock> write_meta_ring_;
   mutable std::shared_mutex accepted_meta_mutex_;
   std::unordered_map<uint64_t, AcceptedMeta> accepted_meta_;
-  std::atomic<int32_t> next_send_peer_id_;
-  std::atomic<int32_t> next_recv_peer_id_;
+  // One counter for connected and accepted peers: both share
+  // peer_oob_conn_keys_, so their ids must not overlap.
+  std::atomic<int32_t> next_peer_id_;
 
   std::atomic<bool> stop_accept_{false};
 };
