@@ -101,33 +101,35 @@ int RDMADataChannel::flush_batch() {
   // Taken before the batch is detached, so that WRs put back below cannot be
   // overtaken by another flush.
   std::lock_guard<std::mutex> post_lock(post_mu_);
-  std::vector<std::shared_ptr<RDMASendRequest>> local;
+  std::vector<std::shared_ptr<RDMASendRequest>> queued;
   {
     std::lock_guard<std::mutex> lock(batch_mu_);
     if (batch_.empty()) return 0;
-    // Bounded, so that a backlog can still fit into the send queue.
-    auto const end = batch_.begin() + std::min(batch_.size(), kMaxFlushWr);
-    local.assign(std::make_move_iterator(batch_.begin()),
-                 std::make_move_iterator(end));
-    batch_.erase(batch_.begin(), end);
+    queued.swap(batch_);
     batch_bytes_ = 0;
-    for (auto const& req : batch_) batch_bytes_ += req->get_local_len();
   }
   bool use_legacy = uses_legacy_verbs_provider(ctx_->get_vendor_id());
-  size_t posted = 0;
-  int ret = use_legacy ? __flush_batch_legacy(local, posted)
-                       : __flush_batch_ex(local);
-  if (ret == ENOMEM) {
-    // The send queue is full. Keep what was not posted: the requests are
-    // already tracked, and the next flush retries them.
-    std::lock_guard<std::mutex> lock(batch_mu_);
-    for (size_t i = posted; i < local.size(); ++i)
-      batch_bytes_ += local[i]->get_local_len();
-    batch_.insert(batch_.begin(),
-                  std::make_move_iterator(local.begin() + posted),
-                  std::make_move_iterator(local.end()));
+  // Posted in bounded pieces, so that a backlog can still fit into the send
+  // queue.
+  for (size_t begin = 0; begin < queued.size(); begin += kMaxFlushWr) {
+    auto const first = queued.begin() + begin;
+    std::vector<std::shared_ptr<RDMASendRequest>> const local(
+        first, first + std::min(queued.size() - begin, kMaxFlushWr));
+    size_t posted = 0;
+    int ret = use_legacy ? __flush_batch_legacy(local, posted)
+                         : __flush_batch_ex(local);
+    if (ret == ENOMEM) {
+      // The send queue is full. Keep what was not posted: the requests are
+      // already tracked, and the next flush retries them.
+      std::lock_guard<std::mutex> lock(batch_mu_);
+      for (size_t i = begin + posted; i < queued.size(); ++i)
+        batch_bytes_ += queued[i]->get_local_len();
+      batch_.insert(batch_.begin(), std::make_move_iterator(first + posted),
+                    std::make_move_iterator(queued.end()));
+    }
+    if (ret != 0) return ret;
   }
-  return ret;
+  return 0;
 }
 
 int RDMADataChannel::post_raw_batch(std::vector<RawSendRequest> const& batch,
@@ -393,9 +395,11 @@ int RDMADataChannel::__flush_batch_ex(
   }
   int ret = ibv_wr_complete(qpx);
   if (ret) {
-    UCCL_LOG(ERROR) << "ibv_wr_complete failed in __flush_batch_ex: " << ret
-                    << " " << strerror(ret) << ", batch_size=" << batch.size()
-                    << ", local_qpn=" << qp_->qp_num;
+    if (ret != ENOMEM) {  // a full send queue is retried
+      UCCL_LOG(ERROR) << "ibv_wr_complete failed in __flush_batch_ex: " << ret
+                      << " " << strerror(ret) << ", batch_size=" << batch.size()
+                      << ", local_qpn=" << qp_->qp_num;
+    }
     return ret;
   }
   if (!unsignaled.empty()) {
@@ -447,9 +451,11 @@ int RDMADataChannel::__flush_batch_legacy(
   struct ibv_send_wr* bad_wr = nullptr;
   int ret = ibv_post_send(qp_, wrs.data(), &bad_wr);
   if (ret) {
-    UCCL_LOG(ERROR) << "ibv_post_send failed in __flush_batch_legacy: " << ret
-                    << " " << strerror(ret) << ", batch_size=" << batch.size()
-                    << ", local_qpn=" << qp_->qp_num;
+    if (ret != ENOMEM) {  // a full send queue is retried
+      UCCL_LOG(ERROR) << "ibv_post_send failed in __flush_batch_legacy: " << ret
+                      << " " << strerror(ret) << ", batch_size=" << batch.size()
+                      << ", local_qpn=" << qp_->qp_num;
+    }
     // The WRs before bad_wr are posted. None of them is signaled, so the next
     // signaled batch has to acknowledge them.
     if (bad_wr) posted = bad_wr - wrs.data();
@@ -503,9 +509,12 @@ int RDMADataChannel::__post_raw_batch_ex(
   }
   int ret = ibv_wr_complete(qpx);
   if (ret) {
-    UCCL_LOG(ERROR) << "ibv_wr_complete failed in __post_raw_batch_ex: " << ret
-                    << " " << strerror(ret) << ", batch_size=" << batch.size()
-                    << ", local_qpn=" << qp_->qp_num;
+    if (ret != ENOMEM) {  // a full send queue is retried
+      UCCL_LOG(ERROR) << "ibv_wr_complete failed in __post_raw_batch_ex: "
+                      << ret << " " << strerror(ret)
+                      << ", batch_size=" << batch.size()
+                      << ", local_qpn=" << qp_->qp_num;
+    }
     return ret;
   }
   if (!unsignaled.empty()) {
@@ -557,10 +566,12 @@ int RDMADataChannel::__post_raw_batch_legacy(
   struct ibv_send_wr* bad_wr = nullptr;
   int ret = ibv_post_send(qp_, wrs.data() + posted, &bad_wr);
   if (ret) {
-    UCCL_LOG(ERROR) << "ibv_post_send failed in __post_raw_batch_legacy: "
-                    << ret << " " << strerror(ret)
-                    << ", batch_size=" << batch.size()
-                    << ", local_qpn=" << qp_->qp_num;
+    if (ret != ENOMEM) {  // a full send queue is retried
+      UCCL_LOG(ERROR) << "ibv_post_send failed in __post_raw_batch_legacy: "
+                      << ret << " " << strerror(ret)
+                      << ", batch_size=" << batch.size()
+                      << ", local_qpn=" << qp_->qp_num;
+    }
     if (bad_wr) posted = bad_wr - wrs.data();
     return ret;
   }
