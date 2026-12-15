@@ -360,8 +360,15 @@ ConnID RDMAEndpoint::uccl_connect(int remote_gpuidx, std::string remote_ip,
   UCCL_LOG(INFO, UCCL_RDMA)
       << "remote_gpuidx: " << remote_gpuidx << ", remote_ip: " << remote_ip
       << ", remote_port: " << remote_port;
-  build_connect(current_send_peer_id);  // sync mode (default)
   ConnID conn_id;
+  if (build_connect(current_send_peer_id) < 0) {  // sync mode (default)
+    // Same sentinel as an aborted uccl_accept(): callers reject UINT64_MAX.
+    conn_id.context = nullptr;
+    conn_id.peer_id = UINT64_MAX;
+    conn_id.sock_fd = -1;
+    conn_id.dev = 0;
+    return conn_id;
+  }
   conn_id.context =
       reinterpret_cast<void*>(static_cast<intptr_t>(current_send_peer_id));
   conn_id.peer_id = current_send_peer_id;
@@ -369,25 +376,32 @@ ConnID RDMAEndpoint::uccl_connect(int remote_gpuidx, std::string remote_ip,
 }
 
 int RDMAEndpoint::build_connect(uint64_t peer_id, bool sync, int timeout_ms) {
-  std::string const oob_con = build_oob_connect(peer_id);
-  uint64_t receved_peer_id =
-      this->build_control_channel(oob_con, peer_id, sync, timeout_ms);
-  if (receved_peer_id < 0) {
+  std::string const oob_con = build_oob_connect(peer_id, timeout_ms);
+  if (oob_con.empty() ||
+      this->build_control_channel(oob_con, peer_id, sync, timeout_ms) < 0 ||
+      !this->build_data_channels(oob_con, peer_id, sync, timeout_ms)) {
     return -1;
   }
-  if (!this->build_data_channels(oob_con, peer_id, sync, timeout_ms)) {
-    return -1;
-  }
-  return static_cast<int>(receved_peer_id);
+  return static_cast<int>(peer_id);
 }
 
-std::string const RDMAEndpoint::build_oob_connect(uint64_t peer_id) {
+std::string const RDMAEndpoint::build_oob_connect(uint64_t peer_id,
+                                                  int timeout_ms) {
   auto const& item = peer_oob_meta_.find(peer_id);
   std::shared_ptr<OOBMetaData> ip_port_ptr = item->second;
+  auto const deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   std::string oob_con;
-  while (oob_con.empty()) {
-    oob_con = oob_client_->connect_to_server(ip_port_ptr->server_ip,
-                                             ip_port_ptr->server_port);
+  // A failed connect is retried once a second until the deadline.
+  while ((oob_con = oob_client_->connect_to_server(ip_port_ptr->server_ip,
+                                                   ip_port_ptr->server_port))
+             .empty()) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      UCCL_LOG(ERROR) << "Timeout connecting to the OOB server "
+                      << ip_port_ptr->server_ip << ":"
+                      << ip_port_ptr->server_port << " for peer " << peer_id;
+      return "";
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(1000));
   }
   // Store conn_key for later use (e.g., notifications)
@@ -458,13 +472,13 @@ int RDMAEndpoint::build_control_channel(std::string const& oob_con,
     return -1;
   }
 
-  uint64_t recv_peer_id = future.get();
+  future.get();
 
   UCCL_LOG(INFO, UCCL_RDMA)
       << "Control channel handshake completed successfully for peer "
-      << recv_peer_id;
+      << peer_id;
 
-  return static_cast<int>(recv_peer_id);
+  return peer_id;
 }
 
 bool RDMAEndpoint::build_data_channels(std::string const& oob_con,
@@ -525,7 +539,15 @@ bool RDMAEndpoint::build_data_channels(std::string const& oob_con,
       return false;
     }
 
-    futures[i].get();
+    try {
+      futures[i].get();
+    } catch (std::future_error const&) {
+      // The response callback owns the promise and was dropped without running
+      // to completion, as happens when the OOB connection closes.
+      UCCL_LOG(ERROR) << "Handshake dropped before channel " << (i + 1)
+                      << " completed";
+      return false;
+    }
   }
 
   UCCL_LOG(INFO, UCCL_RDMA)
