@@ -3,7 +3,7 @@
 writev() while the send queues are full of write_async() WRs that have not been
 polled yet: it has to return, and every iov has to arrive.
 
-  python3 p2p/tests/test_engine_writev_sq_full.py [flush|raw ...]
+  python3 p2p/tests/test_engine_writev_sq_full.py [chunked|flush|raw ...]
 """
 
 from __future__ import annotations
@@ -24,8 +24,10 @@ TIMEOUT_S = 120
 
 # mode: (number of write_async calls, their size, writev iov sizes)
 CASES = {
-    # Chunked iovs, posted with retry, mixed with single-WR iovs, which are
-    # queued and posted by a batched flush.
+    # Chunked iovs only, each chunk posted on its own and retried.
+    "chunked": (3000, 256 * KiB, [8 * MiB] * 128),
+    # Chunked iovs mixed with single-WR iovs, which are queued and posted by a
+    # batched flush.
     "flush": (
         3000,
         256 * KiB,
@@ -37,21 +39,22 @@ CASES = {
 
 
 def layout(async_size, sizes):
-    """Large iovs and the async writes share offset 0; each small iov gets a
-    region of its own, so that a lost one cannot go unnoticed."""
-    end = max([async_size] + [s for s in sizes if s >= MiB])
-    offsets = []
+    """The async writes share offset 0; each iov gets a region of its own, so
+    that a lost write cannot go unnoticed."""
+    offsets, end = [], async_size
     for size in sizes:
-        if size >= MiB:
-            offsets.append(0)
-        else:
-            offsets.append(end)
-            end += size
+        offsets.append(end)
+        end += size
     return offsets, end
 
 
 def pattern(n):
-    return (torch.arange(n, device="cuda:0") % 251).to(torch.uint8)
+    buf = torch.empty(n, dtype=torch.uint8, device="cuda:0")
+    for i in range(0, n, 64 * MiB):  # arange is int64: build it in pieces
+        buf[i : i + 64 * MiB] = (
+            torch.arange(i, min(n, i + 64 * MiB), device="cuda:0") % 251
+        )
+    return buf
 
 
 def receiver(chan, mode):

@@ -89,11 +89,10 @@ int64_t RDMADataChannel::submit_request(std::shared_ptr<RDMASendRequest> req) {
 
 int RDMADataChannel::post_request(std::shared_ptr<RDMASendRequest> req) {
   std::lock_guard<std::mutex> post_lock(post_mu_);
-  if (uses_legacy_verbs_provider(ctx_->get_vendor_id())) {
-    // These NICs don't support ibv_wr_* extended posting API.
-    return __post_request(req);
-  }
-
+  // Only EFA needs ibv_wr_*. Elsewhere post with ibv_post_send: when the send
+  // queue is full, mlx5's ibv_wr_* writes the rejected WR's address and SGE
+  // into the last posted one, which silently loses that write.
+  if (!is_efa_transport()) return __post_request(req);
   return __post_request_ex(req);
 }
 
@@ -108,7 +107,7 @@ int RDMADataChannel::flush_batch() {
     queued.swap(batch_);
     batch_bytes_ = 0;
   }
-  bool use_legacy = uses_legacy_verbs_provider(ctx_->get_vendor_id());
+  bool const use_legacy = !is_efa_transport();  // see post_request()
   // Posted in bounded pieces, so that a backlog can still fit into the send
   // queue.
   for (size_t begin = 0; begin < queued.size(); begin += kMaxFlushWr) {
@@ -136,10 +135,7 @@ int RDMADataChannel::post_raw_batch(std::vector<RawSendRequest> const& batch,
                                     size_t& posted) {
   if (batch.empty()) return 0;
   std::lock_guard<std::mutex> post_lock(post_mu_);
-  bool use_legacy = uses_legacy_verbs_provider(ctx_->get_vendor_id());
-  if (use_legacy) {
-    return __post_raw_batch_legacy(batch, posted);
-  }
+  if (!is_efa_transport()) return __post_raw_batch_legacy(batch, posted);
   return __post_raw_batch_ex(batch);
 }
 
