@@ -2348,7 +2348,7 @@ int poll_cq_once(ibv_cq* cq, ibv_wc* wc, int max_cqes) {
     wc[n].src_qp = ibv_wc_read_src_qp(cqx);
     wc[n].slid = ibv_wc_read_slid(cqx);
     ++n;
-    // ibv_end_poll releases the entry ibv_next_poll moves to: never advance past the last copied one.
+    // ibv_end_poll releases the current CQE, so stop before advancing.
     if (n == max_cqes || ibv_next_poll(cqx)) break;
   }
   ibv_end_poll(cqx);
