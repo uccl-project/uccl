@@ -384,6 +384,27 @@
       "command": "python3 -m pytest -q ep/tests/test_runtime_config.py --junitxml=\"$CI_TEST_JUNIT\""
     },
     {
+      "id": "ep.cpu.gh200_atomic_buffer",
+      "sources": [
+        "ep/tests/test_gh200_atomic_buffer.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "ep/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q ep/tests/test_gh200_atomic_buffer.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
       "id": "ep.cpu.buffer_compatibility",
       "sources": [
         "ep/deep_ep_wrapper/tests/test_buffer_compatibility.py"

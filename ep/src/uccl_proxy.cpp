@@ -69,10 +69,17 @@ UcclProxy::UcclProxy(int thread_idx, uintptr_t gpu_buffer_addr,
     cudaMalloc(&atomic_buffer_ptr_, kAtomicBufferSize);
     atomic_buffer_is_host_allocated_ = false;
 #elif defined(USE_GRACE_HOPPER)
-    cudaMallocManaged(&atomic_buffer_ptr_, kAtomicBufferSize);
+    // Unified memory on Grace Hopper (so Alps clariden will use this). Without
+    // ODP ibv_reg_mr rejects managed memory: use pinned host memory then,
+    // which the CPU and GPU can both access.
     atomic_buffer_is_host_allocated_ =
-        false;  // Uses unified memory when we are in Grace hopper (so Alps
-                // clariden will use this)
+        !can_register_managed_memory_for_atomics(device_index_);
+    if (atomic_buffer_is_host_allocated_) {
+      cudaHostAlloc(&atomic_buffer_ptr_, kAtomicBufferSize,
+                    cudaHostAllocMapped);
+    } else {
+      cudaMallocManaged(&atomic_buffer_ptr_, kAtomicBufferSize);
+    }
 #elif defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
     hipExtMallocWithFlags(&atomic_buffer_ptr_, kAtomicBufferSize,
                           hipDeviceMallocUncached);
@@ -107,7 +114,7 @@ UcclProxy::~UcclProxy() {
   }
 
   if (thread_idx_ == 0 && atomic_buffer_ptr_) {
-#if defined(USE_LIBFABRIC_CXI) || defined(USE_GRACE_HOPPER)
+#if defined(USE_LIBFABRIC_CXI)
     cudaFree(atomic_buffer_ptr_);
 #elif defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
     hipFree(atomic_buffer_ptr_);

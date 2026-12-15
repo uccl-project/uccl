@@ -389,6 +389,11 @@ bool can_register_gpu_memory_for_rdma(int gpu_idx, size_t bytes);
 // signaling buffer path. If false, use host memory for the atomic buffer.
 bool can_register_gpu_memory_for_atomics(int gpu_idx);
 
+#ifdef USE_GRACE_HOPPER
+// Returns true if a cudaMallocManaged atomic buffer can be registered.
+bool can_register_managed_memory_for_atomics(int gpu_idx);
+#endif
+
 // Returns true if at least one IB verbs device is visible on this host.
 bool has_any_nic();
 
