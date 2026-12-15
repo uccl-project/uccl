@@ -3,7 +3,7 @@
 writev() while the send queues are full of write_async() WRs that have not been
 polled yet: it has to return, and every iov has to arrive.
 
-  python3 p2p/tests/test_engine_writev_sq_full.py [chunked|flush|raw ...]
+  python3 p2p/tests/test_engine_writev_sq_full.py [chunked|flush|raw|threads ...]
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import multiprocessing
 import os
 import sys
+import threading
 import time
 
 os.environ["UCCL_P2P_DISABLE_IPC"] = "1"  # the writes have to go through the NIC
@@ -23,6 +24,7 @@ KiB, MiB = 1 << 10, 1 << 20
 TIMEOUT_S = 120
 
 # mode: (number of write_async calls, their size, writev iov sizes)
+THREADS = {"threads": 8}  # concurrent writev() calls that share the iovs
 CASES = {
     # Chunked iovs only, each chunk posted on its own and retried.
     "chunked": (3000, 256 * KiB, [8 * MiB] * 128),
@@ -35,6 +37,8 @@ CASES = {
     ),
     # Small iovs only: posted as one raw batch per QP.
     "raw": (4080, 4 * KiB, [4 * KiB] * 32),
+    # Many queued WRs per QP, so that lists get more than one signaled WR.
+    "threads": (4080, 256 * KiB, ([64 * KiB] * 255 + [8 * MiB]) * 8),
 }
 
 
@@ -101,9 +105,24 @@ def sender(chan, mode):
         ok, tid = ep.write_async(conn_id, mr_id, src.data_ptr(), async_size, async_slot)
         assert ok, "write_async failed"
         transfers.append(tid)
-    n = len(sizes)
+    threads = THREADS.get(mode, 1)
+    n = len(sizes) // threads
     ptrs = [src.data_ptr() + o for o in offsets]
-    assert ep.writev(conn_id, [mr_id] * n, ptrs, sizes, slots, n), "writev failed"
+    results = []
+
+    def writev(part):
+        ok = ep.writev(conn_id, [mr_id] * n, ptrs[part], sizes[part], slots[part], n)
+        results.append(ok)
+
+    workers = [
+        threading.Thread(target=writev, args=(slice(i, i + n),))
+        for i in range(0, len(sizes), n)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    assert results == [True] * threads, "writev failed"
     print(f"[{mode}] writev returned", flush=True)
 
     deadline = time.monotonic() + TIMEOUT_S

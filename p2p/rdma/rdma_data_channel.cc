@@ -406,21 +406,48 @@ int RDMADataChannel::__flush_batch_ex(
   return 0;
 }
 
+int RDMADataChannel::__post_wr_list(std::vector<struct ibv_send_wr>& wrs,
+                                    size_t& posted) {
+  // Besides the last WR, every kSignalEvery-th unsignaled one is signaled: a
+  // queue filled by partly accepted lists still has a completion to wait for.
+  size_t unsignaled = partial_wr_ids_.size();
+  for (size_t i = posted; i < wrs.size(); ++i) {
+    bool const last = i + 1 == wrs.size();
+    bool const signal = last || unsignaled + 1 >= kSignalEvery;
+    wrs[i].send_flags = signal ? IBV_SEND_SIGNALED : 0;
+    wrs[i].next = last ? nullptr : &wrs[i + 1];
+    unsignaled = signal ? 0 : unsignaled + 1;
+  }
+  // Held across the post, so that no CQE is expanded before its group exists.
+  std::lock_guard<std::mutex> lock(pending_mu_);
+  struct ibv_send_wr* bad_wr = nullptr;
+  int ret = ibv_post_send(qp_, wrs.data() + posted, &bad_wr);
+  size_t end = wrs.size();
+  if (ret) end = bad_wr ? bad_wr - wrs.data() : posted;
+  // A signaled WR acknowledges the unsignaled ones posted before it.
+  for (; posted < end; ++posted) {
+    auto const& wr = wrs[posted];
+    if (!(wr.send_flags & IBV_SEND_SIGNALED)) {
+      partial_wr_ids_.push_back(wr.wr_id);
+    } else if (!partial_wr_ids_.empty()) {
+      pending_groups_.push_back({wr.wr_id, partial_wr_ids_});
+      partial_wr_ids_.clear();
+    }
+  }
+  return ret;
+}
+
 int RDMADataChannel::__flush_batch_legacy(
     std::vector<std::shared_ptr<RDMASendRequest>> const& batch,
     size_t& posted) {
   if (batch.empty()) return 0;
-  size_t const last = batch.size() - 1;
   std::vector<struct ibv_send_wr> wrs(batch.size());
   std::vector<struct ibv_sge> sges(batch.size());
-  std::vector<uint64_t> unsignaled;
-  unsignaled.reserve(last);
   for (size_t i = 0; i < batch.size(); ++i) {
     auto const& req = batch[i];
     auto& wr = wrs[i];
     std::memset(&wr, 0, sizeof(wr));
     wr.wr_id = req->wr_id;
-    wr.send_flags = (i == last) ? IBV_SEND_SIGNALED : 0;
     int num_sge = prepare_sge_list(&sges[i], req);
     wr.sg_list = &sges[i];
     wr.num_sge = num_sge;
@@ -441,33 +468,14 @@ int RDMADataChannel::__flush_batch_legacy(
       UCCL_LOG(ERROR) << "Unknown SendType in __flush_batch_legacy";
       return -1;
     }
-    wr.next = (i + 1 < batch.size()) ? &wrs[i + 1] : nullptr;
-    if (i != last) unsignaled.push_back(static_cast<uint64_t>(req->wr_id));
   }
-  struct ibv_send_wr* bad_wr = nullptr;
-  int ret = ibv_post_send(qp_, wrs.data(), &bad_wr);
-  if (ret) {
-    if (ret != ENOMEM) {  // a full send queue is retried
-      UCCL_LOG(ERROR) << "ibv_post_send failed in __flush_batch_legacy: " << ret
-                      << " " << strerror(ret) << ", batch_size=" << batch.size()
-                      << ", local_qpn=" << qp_->qp_num;
-    }
-    // The WRs before bad_wr are posted. None of them is signaled, so the next
-    // signaled batch has to acknowledge them.
-    if (bad_wr) posted = bad_wr - wrs.data();
-    partial_wr_ids_.insert(partial_wr_ids_.end(), unsignaled.begin(),
-                           unsignaled.begin() + posted);
-    return ret;
+  int ret = __post_wr_list(wrs, posted);
+  if (ret && ret != ENOMEM) {  // a full send queue is retried
+    UCCL_LOG(ERROR) << "ibv_post_send failed in __flush_batch_legacy: " << ret
+                    << " " << strerror(ret) << ", batch_size=" << batch.size()
+                    << ", local_qpn=" << qp_->qp_num;
   }
-  unsignaled.insert(unsignaled.begin(), partial_wr_ids_.begin(),
-                    partial_wr_ids_.end());
-  partial_wr_ids_.clear();
-  if (!unsignaled.empty()) {
-    std::lock_guard<std::mutex> lock(pending_mu_);
-    pending_groups_.push_back(
-        {static_cast<uint64_t>(batch[last]->wr_id), std::move(unsignaled)});
-  }
-  return 0;
+  return ret;
 }
 
 int RDMADataChannel::__post_raw_batch_ex(
@@ -523,17 +531,13 @@ int RDMADataChannel::__post_raw_batch_ex(
 int RDMADataChannel::__post_raw_batch_legacy(
     std::vector<RawSendRequest> const& batch, size_t& posted) {
   if (batch.empty()) return 0;
-  size_t const last = batch.size() - 1;
   std::vector<struct ibv_send_wr> wrs(batch.size());
   std::vector<struct ibv_sge> sges(batch.size());
-  std::vector<uint64_t> unsignaled;
-  unsignaled.reserve(last);
   for (size_t i = 0; i < batch.size(); ++i) {
     auto const& req = batch[i];
     auto& wr = wrs[i];
     std::memset(&wr, 0, sizeof(wr));
     wr.wr_id = req.wr_id;
-    wr.send_flags = (i == last) ? IBV_SEND_SIGNALED : 0;
     sges[i].addr = req.local_addr;
     sges[i].length = req.local_len;
     sges[i].lkey = req.local_key;
@@ -556,24 +560,13 @@ int RDMADataChannel::__post_raw_batch_legacy(
       UCCL_LOG(ERROR) << "Unknown SendType in __post_raw_batch_legacy";
       return -1;
     }
-    wr.next = (i + 1 < batch.size()) ? &wrs[i + 1] : nullptr;
-    if (i != last) unsignaled.push_back(req.wr_id);
   }
-  struct ibv_send_wr* bad_wr = nullptr;
-  int ret = ibv_post_send(qp_, wrs.data() + posted, &bad_wr);
-  if (ret) {
-    if (ret != ENOMEM) {  // a full send queue is retried
-      UCCL_LOG(ERROR) << "ibv_post_send failed in __post_raw_batch_legacy: "
-                      << ret << " " << strerror(ret)
-                      << ", batch_size=" << batch.size()
-                      << ", local_qpn=" << qp_->qp_num;
-    }
-    if (bad_wr) posted = bad_wr - wrs.data();
-    return ret;
+  int ret = __post_wr_list(wrs, posted);
+  if (ret && ret != ENOMEM) {  // a full send queue is retried
+    UCCL_LOG(ERROR) << "ibv_post_send failed in __post_raw_batch_legacy: "
+                    << ret << " " << strerror(ret)
+                    << ", batch_size=" << batch.size()
+                    << ", local_qpn=" << qp_->qp_num;
   }
-  if (!unsignaled.empty()) {
-    std::lock_guard<std::mutex> lock(pending_mu_);
-    pending_groups_.push_back({batch[last].wr_id, std::move(unsignaled)});
-  }
-  return 0;
+  return ret;
 }
