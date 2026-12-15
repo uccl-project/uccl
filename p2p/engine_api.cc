@@ -502,7 +502,7 @@ NB_MODULE(p2p, m) {
               throw std::runtime_error("Invalid op_name: " + op_name);
             }
 
-            Conn* conn = self.get_conn(conn_id);
+            auto conn = self.get_conn(conn_id);
             if (conn == nullptr) {
               throw std::runtime_error("Invalid conn_id");
             }

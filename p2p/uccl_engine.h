@@ -203,7 +203,8 @@ int uccl_engine_recv(uccl_conn_t* conn, uccl_mr_t mr, void* data,
  */
 bool uccl_engine_xfer_status(uccl_conn_t* conn, uint64_t transfer_id);
 /**
- * Cleanup connection.
+ * Cleanup connection. Its network resources are released once the transfers in
+ * flight on it have finished.
  * @param conn          Connection handle to destroy.
  */
 void uccl_engine_conn_destroy(uccl_conn_t* conn);

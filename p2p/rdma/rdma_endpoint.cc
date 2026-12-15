@@ -739,6 +739,17 @@ std::shared_ptr<SendConnection> RDMAEndpoint::get_or_create_send_group(
   }
 }
 
+std::shared_ptr<SendConnection> RDMAEndpoint::get_send_group(
+    uint64_t peer_id) const {
+  std::shared_lock<std::shared_mutex> lock(send_channel_mutex_);
+  auto it = send_channel_groups_.find(peer_id);
+  if (unlikely(it == send_channel_groups_.end())) {
+    throw std::runtime_error("Send channel group not found for peer_id: " +
+                             std::to_string(peer_id));
+  }
+  return it->second;
+}
+
 void RDMAEndpoint::add_one_send_channel(
     uint64_t peer_id, uint32_t channel_id,
     std::shared_ptr<RDMADataChannel> new_channel) {
@@ -748,8 +759,7 @@ void RDMAEndpoint::add_one_send_channel(
 
 void RDMAEndpoint::set_send_control_channel(
     uint64_t peer_id, std::shared_ptr<SendControlChannel>&& ctrl_channel) {
-  auto it = get_or_create_send_group(peer_id);
-  send_channel_groups_[peer_id]->set_control_channel(
+  get_or_create_send_group(peer_id)->set_control_channel(
       std::forward<std::shared_ptr<SendControlChannel>>(ctrl_channel));
 }
 
@@ -790,8 +800,7 @@ void RDMAEndpoint::add_one_recv_channel(
 
 void RDMAEndpoint::set_recv_control_channel(
     uint64_t peer_id, std::shared_ptr<RecvControlChannel>&& ctrl_channel) {
-  auto it = get_or_create_recv_group(peer_id);
-  recv_channel_groups_[peer_id]->set_control_channel(
+  get_or_create_recv_group(peer_id)->set_control_channel(
       std::forward<std::shared_ptr<RecvControlChannel>>(ctrl_channel));
 }
 
@@ -804,14 +813,7 @@ void RDMAEndpoint::set_recv_compression_peer_meta(
 
 // ── One-sided transfer and completion ────────────────────────────────────────
 int64_t RDMAEndpoint::write_or_read(std::shared_ptr<RDMASendRequest> req) {
-  uint64_t peer_id = req->to_peer_id;
-  auto it = send_channel_groups_.find(peer_id);
-  if (it == send_channel_groups_.end()) {
-    throw std::runtime_error("Send channel group not found for peer_id: " +
-                             std::to_string(peer_id));
-  }
-
-  auto send_group = it->second;
+  auto send_group = get_send_group(req->to_peer_id);
   int64_t wr_id = -1;
 
   // Blocking call until send succeeds
@@ -835,13 +837,7 @@ void RDMAEndpoint::check_send_complete(uint64_t peer_id, int64_t wr_id) {
   UCCL_LOG(INFO, UCCL_RDMA)
       << "check_send_complete - peer_id: " << peer_id << ", wr_id: " << wr_id;
 
-  auto it = send_channel_groups_.find(peer_id);
-  if (it == send_channel_groups_.end()) {
-    throw std::runtime_error("Send channel group not found for peer_id: " +
-                             std::to_string(peer_id));
-  }
-
-  auto send_group = it->second;
+  auto send_group = get_send_group(peer_id);
   while (!send_group->check_completion(wr_id)) {
     std::this_thread::sleep_for(std::chrono::microseconds(1));
   }
@@ -853,15 +849,7 @@ void RDMAEndpoint::check_send_complete(uint64_t peer_id, int64_t wr_id) {
 bool RDMAEndpoint::check_send_complete_once(uint64_t peer_id, int64_t wr_id) {
   // UCCL_LOG(INFO, UCCL_RDMA) << "check_send_complete - peer_id: " << peer_id
   //           << ", wr_id: " << wr_id;
-  std::shared_lock<std::shared_mutex> lock(send_channel_mutex_);
-  auto it = send_channel_groups_.find(peer_id);
-  if (unlikely(it == send_channel_groups_.end())) {
-    throw std::runtime_error("Send channel group not found for peer_id: " +
-                             std::to_string(peer_id));
-  }
-
-  auto send_group = it->second;
-  return send_group->check_completion(wr_id);
+  return get_send_group(peer_id)->check_completion(wr_id);
 }
 
 SendConnection* RDMAEndpoint::get_send_group_raw(uint64_t peer_id) {
@@ -869,6 +857,26 @@ SendConnection* RDMAEndpoint::get_send_group_raw(uint64_t peer_id) {
   auto it = send_channel_groups_.find(peer_id);
   if (it == send_channel_groups_.end()) return nullptr;
   return it->second.get();
+}
+
+void RDMAEndpoint::remove_peer(uint64_t peer_id) {
+  // Destroying a group closes its QPs and CQs, so do it after the locks drop.
+  std::shared_ptr<SendConnection> send_group;
+  std::shared_ptr<RecvConnection> recv_group;
+  {
+    std::unique_lock<std::shared_mutex> lock(send_channel_mutex_);
+    if (auto node = send_channel_groups_.extract(peer_id)) {
+      send_group = std::move(node.mapped());
+    }
+  }
+  {
+    std::unique_lock<std::shared_mutex> lock(recv_channel_mutex_);
+    if (auto node = recv_channel_groups_.extract(peer_id)) {
+      recv_group = std::move(node.mapped());
+    }
+  }
+  std::unique_lock<std::shared_mutex> lock(peer_oob_conn_keys_mutex_);
+  peer_oob_conn_keys_.erase(peer_id);
 }
 
 // ── Polling and batching ─────────────────────────────────────────────────────

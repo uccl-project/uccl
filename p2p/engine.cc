@@ -476,16 +476,8 @@ Endpoint::~Endpoint() {
   }
 
   {
-    std::shared_lock<std::shared_mutex> lock(conn_mu_);
-    for (auto& [conn_id, conn] : conn_id_to_conn_) {
-      auto& shm_channel_ = conn->remote_inbox_;
-
-      if (conn->shm_attached_) {
-        uccl::detach_shared_ring(shm_channel_.ring, shm_channel_.shm_fd,
-                                 shm_channel_.shm_size);
-      }
-      delete conn;
-    }
+    std::unique_lock<std::shared_mutex> lock(conn_mu_);
+    conn_id_to_conn_.clear();
   }
 
   for (auto& [bdf, handle] : inbox_rings_) {
@@ -542,8 +534,9 @@ bool Endpoint::connect(std::string ip_addr, int remote_gpu_idx, int remote_port,
   // Store the connection ID.
   {
     std::unique_lock<std::shared_mutex> lock(conn_mu_);
-    conn_id_to_conn_[conn_id] = new Conn{
-        conn_id, uccl_conn_id, ip_addr, static_cast<uint16_t>(remote_port), ""};
+    conn_id_to_conn_[conn_id] =
+        make_conn(new Conn{conn_id, uccl_conn_id, ip_addr,
+                           static_cast<uint16_t>(remote_port), ""});
   }
   return true;
 }
@@ -694,7 +687,8 @@ bool Endpoint::do_accept(std::string& ip_addr, int& remote_gpu_idx,
   // Store the connection ID.
   {
     std::unique_lock<std::shared_mutex> lock(conn_mu_);
-    conn_id_to_conn_[conn_id] = new Conn{conn_id, uccl_conn_id, ip_addr, 0, ""};
+    conn_id_to_conn_[conn_id] =
+        make_conn(new Conn{conn_id, uccl_conn_id, ip_addr, 0, ""});
   }
 
   return true;
@@ -865,7 +859,7 @@ bool Endpoint::read(uint64_t conn_id, uint64_t mr_id, void* dst, size_t size,
   UCCL_DCHECK(size <= 0xffffffff) << "size must be < 4 GB";
   if constexpr (uccl::device::Backend::staged_network)
     return staging_.read(conn_id, dst, size, slot_item);
-  auto* conn = get_conn(conn_id);
+  auto conn = get_conn(conn_id);
   if (unlikely(conn == nullptr)) {
     std::cerr << "[read] Error: Invalid conn_id " << conn_id << std::endl;
     return false;
@@ -888,7 +882,8 @@ bool Endpoint::read(uint64_t conn_id, uint64_t mr_id, void* dst, size_t size,
 
   int rc;
   do {
-    rc = uccl_read_async(ep_, conn, mhandle, dst, size, curr_slot_item, &ureq);
+    rc = uccl_read_async(ep_, conn.get(), mhandle, dst, size, curr_slot_item,
+                         &ureq);
   } while (is_retryable_post_failure(rc));
   if (is_terminal_post_failure(rc)) {
     UCCL_LOG(ERROR) << "read failed to post: rc=" << rc;
@@ -913,7 +908,7 @@ bool Endpoint::read_async(uint64_t conn_id, uint64_t mr_id, void* dst,
   *transfer_id = 0;
   if (!remote_extent_fits(size, slot_item)) return false;
   if (size <= kDirectAsyncNetThreshold) {
-    auto* conn = get_conn(conn_id);
+    auto conn = get_conn(conn_id);
     if (unlikely(conn == nullptr)) {
       std::cerr << "[read_async] Error: Invalid conn_id " << conn_id
                 << std::endl;
@@ -935,8 +930,8 @@ bool Endpoint::read_async(uint64_t conn_id, uint64_t mr_id, void* dst,
     curr_slot_item.size = size;
     int rc;
     do {
-      rc =
-          uccl_read_async(ep_, conn, mhandle, dst, size, curr_slot_item, &ureq);
+      rc = uccl_read_async(ep_, conn.get(), mhandle, dst, size, curr_slot_item,
+                           &ureq);
     } while (is_retryable_post_failure(rc));
     if (is_terminal_post_failure(rc)) {
       UCCL_LOG(ERROR) << "read_async failed to post: rc=" << rc;
@@ -946,6 +941,7 @@ bool Endpoint::read_async(uint64_t conn_id, uint64_t mr_id, void* dst,
     auto* status = new TransferStatus();
     status->poll_net_ureq = true;
     status->ureq = ureq;
+    status->conn = std::move(conn);
     *transfer_id = reinterpret_cast<uint64_t>(status);
     return true;
   }
@@ -989,7 +985,7 @@ bool Endpoint::readv(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
     return false;
   }
   if (!remote_extents_fit(size_v, slot_item_v, num_iovs)) return false;
-  auto* conn = get_conn(conn_id);
+  auto conn = get_conn(conn_id);
   if (unlikely(conn == nullptr)) {
     std::cerr << "[readv] Error: Invalid conn_id " << conn_id << std::endl;
     return false;
@@ -1046,14 +1042,14 @@ bool Endpoint::readv(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
       }
       UCCL_DCHECK(slot < kMaxInflightOps);
 
-      auto rc =
-          send_group != nullptr
-              ? uccl_read_async_on_group(send_group, conn, mhandle_v[next_iov],
-                                         dst_v[next_iov], size_v[next_iov],
-                                         slot_item_v[next_iov], &ureq[slot])
-              : uccl_read_async(ep_, conn, mhandle_v[next_iov], dst_v[next_iov],
-                                size_v[next_iov], slot_item_v[next_iov],
-                                &ureq[slot]);
+      auto rc = send_group != nullptr
+                    ? uccl_read_async_on_group(
+                          send_group, conn.get(), mhandle_v[next_iov],
+                          dst_v[next_iov], size_v[next_iov],
+                          slot_item_v[next_iov], &ureq[slot])
+                    : uccl_read_async(ep_, conn.get(), mhandle_v[next_iov],
+                                      dst_v[next_iov], size_v[next_iov],
+                                      slot_item_v[next_iov], &ureq[slot]);
       if (is_retryable_post_failure(rc)) {
         if (is_cxi_transport() && num_inflight == 0) {
           uccl_drive_send(ep_);
@@ -1201,7 +1197,7 @@ bool Endpoint::write(uint64_t conn_id, uint64_t mr_id, void* src, size_t size,
   UCCL_DCHECK(size <= 0xffffffff) << "size must be < 4 GB";
   if constexpr (uccl::device::Backend::staged_network)
     return staging_.write(conn_id, src, size, slot_item);
-  auto* conn = get_conn(conn_id);
+  auto conn = get_conn(conn_id);
   if (unlikely(conn == nullptr)) {
     std::cerr << "[write] Error: Invalid conn_id " << conn_id << std::endl;
     return false;
@@ -1220,10 +1216,10 @@ bool Endpoint::write(uint64_t conn_id, uint64_t mr_id, void* src, size_t size,
   int rc;
   do {
     rc = send_group != nullptr
-             ? uccl_write_async_on_group(send_group, conn, mhandle, src, size,
-                                         curr_slot_item, &ureq)
-             : uccl_write_async(ep_, conn, mhandle, src, size, curr_slot_item,
-                                &ureq);
+             ? uccl_write_async_on_group(send_group, conn.get(), mhandle, src,
+                                         size, curr_slot_item, &ureq)
+             : uccl_write_async(ep_, conn.get(), mhandle, src, size,
+                                curr_slot_item, &ureq);
   } while (is_retryable_post_failure(rc));
   if (is_terminal_post_failure(rc)) {
     UCCL_LOG(ERROR) << "write failed to post: rc=" << rc;
@@ -1247,7 +1243,7 @@ bool Endpoint::write_async(uint64_t conn_id, uint64_t mr_id, void* src,
   *transfer_id = 0;
   if (!remote_extent_fits(size, slot_item)) return false;
   if (size <= kDirectAsyncNetThreshold) {
-    auto* conn = get_conn(conn_id);
+    auto conn = get_conn(conn_id);
     if (unlikely(conn == nullptr)) {
       std::cerr << "[write_async] Error: Invalid conn_id " << conn_id
                 << std::endl;
@@ -1264,7 +1260,7 @@ bool Endpoint::write_async(uint64_t conn_id, uint64_t mr_id, void* src,
     curr_slot_item.size = size;
     int rc;
     do {
-      rc = uccl_write_async(ep_, conn, mhandle, src, size, curr_slot_item,
+      rc = uccl_write_async(ep_, conn.get(), mhandle, src, size, curr_slot_item,
                             &ureq);
     } while (is_retryable_post_failure(rc));
     if (is_terminal_post_failure(rc)) {
@@ -1275,6 +1271,7 @@ bool Endpoint::write_async(uint64_t conn_id, uint64_t mr_id, void* src,
     auto* status = new TransferStatus();
     status->poll_net_ureq = true;
     status->ureq = ureq;
+    status->conn = std::move(conn);
     *transfer_id = reinterpret_cast<uint64_t>(status);
     return true;
   }
@@ -1310,7 +1307,7 @@ bool Endpoint::writev(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
     return false;
   }
   if (!remote_extents_fit(size_v, slot_item_v, num_iovs)) return false;
-  auto* conn = get_conn(conn_id);
+  auto conn = get_conn(conn_id);
   if (unlikely(conn == nullptr)) {
     std::cerr << "[writev] Error: Invalid conn_id " << conn_id << std::endl;
     return false;
@@ -1384,14 +1381,14 @@ bool Endpoint::writev(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
       }
       UCCL_DCHECK(slot < kMaxInflightOps);
 
-      auto rc =
-          send_group != nullptr
-              ? uccl_write_async_on_group(send_group, conn, mhandle_v[next_iov],
-                                          src_v[next_iov], size_v[next_iov],
-                                          slot_item_v[next_iov], &ureq[slot])
-              : uccl_write_async(ep_, conn, mhandle_v[next_iov],
-                                 src_v[next_iov], size_v[next_iov],
-                                 slot_item_v[next_iov], &ureq[slot]);
+      auto rc = send_group != nullptr
+                    ? uccl_write_async_on_group(
+                          send_group, conn.get(), mhandle_v[next_iov],
+                          src_v[next_iov], size_v[next_iov],
+                          slot_item_v[next_iov], &ureq[slot])
+                    : uccl_write_async(ep_, conn.get(), mhandle_v[next_iov],
+                                       src_v[next_iov], size_v[next_iov],
+                                       slot_item_v[next_iov], &ureq[slot]);
       if (is_retryable_post_failure(rc)) {
         if (is_cxi_transport() && num_inflight == 0) {
           uccl_drive_send(ep_);
@@ -1623,7 +1620,7 @@ bool Endpoint::connect_local(std::string const& remote_gpu_bdf,
     ConnID dummy{nullptr, 0, 0, 0};
     conn->uccl_conn_id_ = dummy;
     conn->is_local_ = true;
-    conn_id_to_conn_[conn_id] = conn;
+    conn_id_to_conn_[conn_id] = make_conn(conn);
   }
 
   return true;
@@ -1714,7 +1711,7 @@ got:
     ConnID dummy{nullptr, 0, 0, 0};
     conn->uccl_conn_id_ = dummy;
     conn->is_local_ = true;
-    conn_id_to_conn_[conn_id] = conn;
+    conn_id_to_conn_[conn_id] = make_conn(conn);
   }
 
   return true;
@@ -1726,7 +1723,7 @@ bool Endpoint::write_ipc(uint64_t conn_id, void const* data, size_t size,
   UCCL_CHECK(data != nullptr) << "write_ipc: data pointer is null!";
 
   // Get connection info
-  Conn* conn = get_conn(conn_id);
+  auto conn = get_conn(conn_id);
   if (unlikely(conn == nullptr)) {
     std::cerr << "[write_ipc] Error: Invalid conn_id " << conn_id << std::endl;
     return false;
@@ -1741,7 +1738,8 @@ bool Endpoint::write_ipc(uint64_t conn_id, void const* data, size_t size,
       uccl::finally([&]() { GPU_RT_CHECK(gpuSetDevice(orig_device)); });
 
   int ipc_dev = uccl::device::ipc_open_device(
-      local_gpu_idx_, ipc_owner_device(local_gpu_idx_, conn, info.gpu_idx));
+      local_gpu_idx_,
+      ipc_owner_device(local_gpu_idx_, conn.get(), info.gpu_idx));
   void* raw_dst_ptr = nullptr;
   GPU_RT_CHECK(gpuSetDevice(ipc_dev));
   GPU_RT_CHECK(gpuIpcOpenMemHandle(&raw_dst_ptr, info.handle,
@@ -1787,7 +1785,7 @@ bool Endpoint::read_ipc(uint64_t conn_id, void* data, size_t size,
   UCCL_CHECK(data != nullptr) << "read_ipc: data pointer is null!";
 
   // Get connection info
-  Conn* conn = get_conn(conn_id);
+  auto conn = get_conn(conn_id);
   if (unlikely(conn == nullptr)) {
     std::cerr << "[read_ipc] Error: Invalid conn_id " << conn_id << std::endl;
     return false;
@@ -1802,7 +1800,8 @@ bool Endpoint::read_ipc(uint64_t conn_id, void* data, size_t size,
       uccl::finally([&]() { GPU_RT_CHECK(gpuSetDevice(orig_device)); });
 
   int ipc_dev = uccl::device::ipc_open_device(
-      local_gpu_idx_, ipc_owner_device(local_gpu_idx_, conn, info.gpu_idx));
+      local_gpu_idx_,
+      ipc_owner_device(local_gpu_idx_, conn.get(), info.gpu_idx));
   void* raw_src_ptr = nullptr;
   GPU_RT_CHECK(gpuSetDevice(ipc_dev));
   GPU_RT_CHECK(gpuIpcOpenMemHandle(&raw_src_ptr, info.handle,
@@ -1851,7 +1850,7 @@ bool Endpoint::writev_ipc(uint64_t conn_id, std::vector<void const*> data_v,
   UCCL_CHECK_EQ(size_v.size(), num_iovs) << "writev_ipc: size_v size mismatch";
   UCCL_CHECK_EQ(info_v.size(), num_iovs) << "writev_ipc: info_v size mismatch";
 
-  Conn* conn = get_conn(conn_id);
+  auto conn = get_conn(conn_id);
   if (unlikely(conn == nullptr)) {
     std::cerr << "[writev_ipc] Error: Invalid conn_id " << conn_id << std::endl;
     return false;
@@ -1866,7 +1865,7 @@ bool Endpoint::writev_ipc(uint64_t conn_id, std::vector<void const*> data_v,
 
   int ipc_dev_w = uccl::device::ipc_open_device(
       local_gpu_idx_,
-      ipc_owner_device(local_gpu_idx_, conn, info_v[0].gpu_idx));
+      ipc_owner_device(local_gpu_idx_, conn.get(), info_v[0].gpu_idx));
   GPU_RT_CHECK(gpuSetDevice(ipc_dev_w));
   std::vector<gpuStream_t>& streams = get_ipc_streams(ipc_dev_w);
 
@@ -1923,7 +1922,7 @@ bool Endpoint::readv_ipc(uint64_t conn_id, std::vector<void*> data_v,
   UCCL_CHECK_EQ(size_v.size(), num_iovs) << "readv_ipc: size_v size mismatch";
   UCCL_CHECK_EQ(info_v.size(), num_iovs) << "readv_ipc: info_v size mismatch";
 
-  Conn* conn = get_conn(conn_id);
+  auto conn = get_conn(conn_id);
   if (unlikely(conn == nullptr)) {
     std::cerr << "[readv_ipc] Error: Invalid conn_id " << conn_id << std::endl;
     return false;
@@ -1938,7 +1937,7 @@ bool Endpoint::readv_ipc(uint64_t conn_id, std::vector<void*> data_v,
 
   int ipc_dev_r = uccl::device::ipc_open_device(
       local_gpu_idx_,
-      ipc_owner_device(local_gpu_idx_, conn, info_v[0].gpu_idx));
+      ipc_owner_device(local_gpu_idx_, conn.get(), info_v[0].gpu_idx));
   GPU_RT_CHECK(gpuSetDevice(ipc_dev_r));
   std::vector<gpuStream_t>& streams = get_ipc_streams(ipc_dev_r);
 
@@ -1992,7 +1991,7 @@ bool Endpoint::write_ipc_async(uint64_t conn_id, void const* data, size_t size,
                                uint64_t* transfer_id) {
   *transfer_id = 0;
   if (!remote_extent_fits(size, info)) return false;
-  Conn* conn = get_conn(conn_id);
+  auto conn = get_conn(conn_id);
   if (unlikely(conn == nullptr)) {
     std::cerr << "[write_ipc_async] Error: Invalid conn_id " << conn_id
               << std::endl;
@@ -2008,7 +2007,8 @@ bool Endpoint::write_ipc_async(uint64_t conn_id, void const* data, size_t size,
       uccl::finally([&]() { GPU_RT_CHECK(gpuSetDevice(orig_device)); });
 
   int target_gpu = uccl::device::ipc_async_device(
-      local_gpu_idx_, ipc_owner_device(local_gpu_idx_, conn, info.gpu_idx),
+      local_gpu_idx_,
+      ipc_owner_device(local_gpu_idx_, conn.get(), info.gpu_idx),
       info.direct_addr != 0);
   GPU_RT_CHECK(gpuSetDevice(target_gpu));
 
@@ -2068,7 +2068,7 @@ bool Endpoint::read_ipc_async(uint64_t conn_id, void* data, size_t size,
                               uint64_t* transfer_id) {
   *transfer_id = 0;
   if (!remote_extent_fits(size, info)) return false;
-  Conn* conn = get_conn(conn_id);
+  auto conn = get_conn(conn_id);
   if (unlikely(conn == nullptr)) {
     std::cerr << "[read_ipc_async] Error: Invalid conn_id " << conn_id
               << std::endl;
@@ -2084,7 +2084,8 @@ bool Endpoint::read_ipc_async(uint64_t conn_id, void* data, size_t size,
       uccl::finally([&]() { GPU_RT_CHECK(gpuSetDevice(orig_device)); });
 
   int target_gpu = uccl::device::ipc_async_device(
-      local_gpu_idx_, ipc_owner_device(local_gpu_idx_, conn, info.gpu_idx),
+      local_gpu_idx_,
+      ipc_owner_device(local_gpu_idx_, conn.get(), info.gpu_idx),
       info.direct_addr != 0);
   GPU_RT_CHECK(gpuSetDevice(target_gpu));
 
@@ -2152,7 +2153,7 @@ bool Endpoint::writev_ipc_async(uint64_t conn_id,
   UCCL_CHECK_EQ(info_v.size(), num_iovs)
       << "writev_ipc_async: info_v size mismatch";
 
-  Conn* conn = get_conn(conn_id);
+  auto conn = get_conn(conn_id);
   if (unlikely(conn == nullptr)) {
     std::cerr << "[writev_ipc_async] Error: Invalid conn_id " << conn_id
               << std::endl;
@@ -2166,7 +2167,7 @@ bool Endpoint::writev_ipc_async(uint64_t conn_id,
 
   int target_gpu = uccl::device::ipc_async_device(
       local_gpu_idx_,
-      ipc_owner_device(local_gpu_idx_, conn,
+      ipc_owner_device(local_gpu_idx_, conn.get(),
                        num_iovs > 0 ? info_v[0].gpu_idx : -1),
       num_iovs > 0 && info_v[0].direct_addr != 0);
   GPU_RT_CHECK(gpuSetDevice(target_gpu));
@@ -2264,7 +2265,7 @@ bool Endpoint::readv_ipc_async(uint64_t conn_id, std::vector<void*> data_v,
   UCCL_CHECK_EQ(info_v.size(), num_iovs)
       << "readv_ipc_async: info_v size mismatch";
 
-  Conn* conn = get_conn(conn_id);
+  auto conn = get_conn(conn_id);
   if (unlikely(conn == nullptr)) {
     std::cerr << "[readv_ipc_async] Error: Invalid conn_id " << conn_id
               << std::endl;
@@ -2278,7 +2279,7 @@ bool Endpoint::readv_ipc_async(uint64_t conn_id, std::vector<void*> data_v,
 
   int target_gpu = uccl::device::ipc_async_device(
       local_gpu_idx_,
-      ipc_owner_device(local_gpu_idx_, conn,
+      ipc_owner_device(local_gpu_idx_, conn.get(),
                        num_iovs > 0 ? info_v[0].gpu_idx : -1),
       num_iovs > 0 && info_v[0].direct_addr != 0);
   GPU_RT_CHECK(gpuSetDevice(target_gpu));
@@ -2472,7 +2473,26 @@ bool Endpoint::add_remote_endpoint(std::vector<uint8_t> const& metadata,
   return false;
 }
 
+std::shared_ptr<Conn> Endpoint::make_conn(Conn* conn) {
+  // A transfer in flight holds its connection, so a removed connection is
+  // released by the last of its transfers. Every holder lets go inside an
+  // Endpoint call or before ~Endpoint() clears the registry, so `this` is valid
+  // here. Capturing the transport instead would keep it alive for a transfer
+  // that is never polled.
+  return std::shared_ptr<Conn>(conn, [this](Conn* conn) {
+    if (conn->shm_attached_) {
+      auto& shm = conn->remote_inbox_;
+      uccl::detach_shared_ring(shm.ring, shm.shm_fd, shm.shm_size);
+    }
+    if (!conn->is_local_) uccl_remove_peer(ep_, conn->uccl_conn_id_.peer_id);
+    delete conn;
+  });
+}
+
 bool Endpoint::remove_remote_endpoint(uint64_t conn_id) {
+  // Declared before the lock, so QPs are closed after it is released: transfers
+  // on other connections need conn_mu_.
+  std::shared_ptr<Conn> conn, loopback_conn;
   std::unique_lock<std::shared_mutex> lock(conn_mu_);
 
   auto it = conn_id_to_conn_.find(conn_id);
@@ -2482,14 +2502,8 @@ bool Endpoint::remove_remote_endpoint(uint64_t conn_id) {
     return false;
   }
 
-  Conn* conn = it->second;
-  uint64_t loopback_conn_id = conn->rdma_loopback_conn_id_;
-
-  // Detach shared memory if this was a local connection
-  if (conn->shm_attached_) {
-    auto& shm = conn->remote_inbox_;
-    uccl::detach_shared_ring(shm.ring, shm.shm_fd, shm.shm_size);
-  }
+  conn = std::move(it->second);
+  conn_id_to_conn_.erase(it);
 
   // Remove from the metadata memoization map
   for (auto mit = remote_endpoint_to_conn_id_.begin();
@@ -2500,20 +2514,10 @@ bool Endpoint::remove_remote_endpoint(uint64_t conn_id) {
     }
   }
 
-  delete conn;
-  conn_id_to_conn_.erase(it);
-
-  if (loopback_conn_id != UINT64_MAX) {
-    auto loopback_it = conn_id_to_conn_.find(loopback_conn_id);
-    if (loopback_it != conn_id_to_conn_.end()) {
-      Conn* loopback_conn = loopback_it->second;
-      if (loopback_conn->shm_attached_) {
-        auto& shm = loopback_conn->remote_inbox_;
-        uccl::detach_shared_ring(shm.ring, shm.shm_fd, shm.shm_size);
-      }
-      delete loopback_conn;
-      conn_id_to_conn_.erase(loopback_it);
-    }
+  auto loopback_it = conn_id_to_conn_.find(conn->rdma_loopback_conn_id_);
+  if (loopback_it != conn_id_to_conn_.end()) {
+    loopback_conn = std::move(loopback_it->second);
+    conn_id_to_conn_.erase(loopback_it);
   }
 
   return true;
@@ -2557,7 +2561,7 @@ bool Endpoint::take_passive_accept(bool local, std::string& peer,
     for (auto const& [id, conn] : conn_id_to_conn_) {
       if (conn->accept_pending_ && conn->is_local_ == local &&
           (oldest == nullptr || id < oldest->conn_id_)) {
-        oldest = conn;
+        oldest = conn.get();
       }
     }
     if (oldest != nullptr) {
@@ -2636,7 +2640,7 @@ std::string Endpoint::get_oob_conn_key(uint64_t conn_id) const {
 
 int Endpoint::send_notification(uint64_t conn_id,
                                 NotifyMsg const& notification) const {
-  Conn* conn = get_conn(conn_id);
+  auto conn = get_conn(conn_id);
   if (conn == nullptr) {
     return -1;
   }
@@ -2664,7 +2668,7 @@ P2PMhandle* Endpoint::get_mhandle(uint64_t mr_id) const {
   return mr->mhandle_;
 }
 
-Conn* Endpoint::get_conn(uint64_t conn_id) const {
+std::shared_ptr<Conn> Endpoint::get_conn(uint64_t conn_id) const {
   std::shared_lock<std::shared_mutex> lock(conn_mu_);
   auto it = conn_id_to_conn_.find(conn_id);
   if (it == conn_id_to_conn_.end()) {
@@ -2736,6 +2740,7 @@ struct Endpoint::ProxyTaskState {
 
   std::shared_ptr<UnifiedTask> task;
   uint64_t conn_id = 0;
+  std::shared_ptr<Conn> conn;  // Keeps group alive.
   SendConnection* group = nullptr;
   SendType send_type = SendType::Write;
   size_t num_iovs = 1;
@@ -2773,10 +2778,9 @@ struct Endpoint::CooperativeProxyBackend {
       std::shared_lock<std::shared_mutex> lock(endpoint.conn_mu_);
       auto it = endpoint.conn_id_to_conn_.find(task->conn_id);
       if (it == endpoint.conn_id_to_conn_.end()) return state;
-      // Do not retain a Conn pointer after dropping conn_mu_. SendConnection
-      // is owned by the transport endpoint for the lifetime of the proxy.
-      state->group = uccl_resolve_send_group(endpoint.ep_,
-                                             it->second->uccl_conn_id_.peer_id);
+      state->conn = it->second;
+      state->group = uccl_resolve_send_group(
+          endpoint.ep_, state->conn->uccl_conn_id_.peer_id);
     }
     if (!state->group ||
         !raw_one_sided_batch_eligible(*batch.size_ptr, batch.num_iovs) ||
@@ -2943,6 +2947,7 @@ struct Endpoint::CooperativeProxyBackend {
     auto* status = state->task->status_ptr;
     status->success = success;
     state->registrations.clear();
+    state->conn.reset();
     state->task.reset();
     status->task_ptr.reset();
     // poll_async may delete status immediately after this publication.

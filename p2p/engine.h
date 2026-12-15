@@ -189,6 +189,7 @@ struct TransferStatus {
   std::shared_ptr<UnifiedTask> task_ptr;
   bool poll_net_ureq{false};
   UcclRequest ureq{};
+  std::shared_ptr<Conn> conn;  // Set with poll_net_ureq: keeps ureq's QPs open.
 };
 
 struct alignas(64) UnifiedTask {
@@ -281,7 +282,10 @@ class Endpoint {
   bool add_remote_endpoint(std::vector<uint8_t> const& metadata,
                            uint64_t& conn_id);
 
-  /* Remove a remote endpoint previously added via add_remote_endpoint. */
+  /* Remove a remote endpoint previously added via add_remote_endpoint. New
+   * transfers on it fail. Its resources are released once the transfers already
+   * in flight have finished; small read_async() and write_async() transfers
+   * finish in poll_async(). */
   bool remove_remote_endpoint(uint64_t conn_id);
 
   /* Accept network and local IPC peers on background threads. accept() and
@@ -432,7 +436,8 @@ class Endpoint {
 
   P2PMhandle* get_mhandle(uint64_t mr_id) const;
 
-  Conn* get_conn(uint64_t conn_id) const;
+  // The connection stays open for as long as the result is held.
+  std::shared_ptr<Conn> get_conn(uint64_t conn_id) const;
 
   GenericEndpoint get_endpoint() const;
 
@@ -453,7 +458,8 @@ class Endpoint {
   std::atomic<uint64_t> next_transfer_id_ = 0;
   /* Accessed by both app thread and proxy thread. */
   mutable std::shared_mutex conn_mu_;
-  std::unordered_map<uint64_t, Conn*> conn_id_to_conn_;
+  std::unordered_map<uint64_t, std::shared_ptr<Conn>> conn_id_to_conn_;
+  std::shared_ptr<Conn> make_conn(Conn* conn);
   std::unordered_map<uint64_t, uint64_t> conn_id_to_conn_efa_;
   mutable std::shared_mutex mr_mu_;
   std::unordered_map<uint64_t, std::shared_ptr<MR>> mr_id_to_mr_;
