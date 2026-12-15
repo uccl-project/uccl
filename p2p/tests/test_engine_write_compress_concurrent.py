@@ -1,7 +1,7 @@
 """
 Compressed writes that overlap: writev() of several distinct payloads, first
-from rank 0 to rank 1, then in both directions at once over two connections.
-The receiver checks every byte.
+from rank 0 to rank 1, then in both directions at once, then from rank 0 over
+two connections at once. The receiver checks every byte.
 
 Usage (two nodes, or --nnodes=1 --nproc_per_node=2 on one):
   UCCL_P2P_COMPRESS_STRATEGY=split_only \\
@@ -15,10 +15,13 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import threading
 import time
 
 os.environ.setdefault("UCCL_P2P_COMPRESS_STRATEGY", "split_only")
 os.environ.setdefault("UCCL_P2P_COMPRESS_BUFFER_BYTES", str(256 << 20))
+# room for a decompression buffer per incoming connection
+os.environ.setdefault("UCCL_P2P_DECOMPRESS_MAX_BYTES", str(512 << 20))
 os.environ.setdefault("UCCL_P2P_DISABLE_IPC", "1")  # one node: use the NIC
 
 import torch
@@ -37,7 +40,9 @@ def main():
     ap.add_argument("--size", type=int, default=16 << 20, help="bytes per iov")
     ap.add_argument("--iovs", type=int, default=4)
     ap.add_argument("--rounds", type=int, default=8)
-    ap.add_argument("--phases", nargs="+", default=["one-way", "both-ways"])
+    ap.add_argument(
+        "--phases", nargs="+", default=["one-way", "both-ways", "two-connections"]
+    )
     args = ap.parse_args()
     n = args.size // 2
 
@@ -49,10 +54,11 @@ def main():
     metas = [None, None]
     dist.all_gather_object(metas, bytes(ep.get_metadata()))
     ip, port, r_gpu = p2p.Endpoint.parse_metadata(metas[1 - rank])
-    conn_id = None
-    for connecting_rank in (0, 1):
+    conns = []  # rank 0 opens two connections to rank 1, rank 1 one to rank 0
+    for connecting_rank in (0, 1, 0):
         if rank == connecting_rank:
             ok, conn_id = ep.connect(ip, r_gpu, remote_port=port)
+            conns.append(conn_id)
         else:
             ok = ep.accept()[0]
         assert ok, "connect or accept failed"
@@ -77,9 +83,22 @@ def main():
     blobs = [None, None]
     dist.all_gather_object(blobs, mine)
 
+    def send(conn_id, iovs, results):
+        results.append(
+            ep.writev(
+                conn_id,
+                [src_ids[i] for i in iovs],
+                [src[i].data_ptr() for i in iovs],
+                [src[i].nbytes for i in iovs],
+                [blobs[1 - rank][i] for i in iovs],
+                len(iovs),
+            )
+        )
+
     bad_total = 0
     for phase in args.phases:
-        senders = (0,) if phase == "one-way" else (0, 1)
+        senders = (0, 1) if phase == "both-ways" else (0,)
+        used = conns if phase == "two-connections" else conns[:1]
         for r in range(args.rounds):
 
             def expected(sender, i):
@@ -91,15 +110,19 @@ def main():
             torch.cuda.synchronize()
             dist.barrier()
             if rank in senders:
-                ok = ep.writev(
-                    conn_id,
-                    src_ids,
-                    [t.data_ptr() for t in src],
-                    [t.nbytes for t in src],
-                    blobs[1 - rank],
-                    args.iovs,
-                )
-                assert ok, "writev failed"
+                results = []
+                threads = [
+                    threading.Thread(
+                        target=send,
+                        args=(c, range(k, args.iovs, len(used)), results),
+                    )
+                    for k, c in enumerate(used)
+                ]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                assert results == [True] * len(used), "writev failed"
             dist.barrier()
             if 1 - rank in senders:
                 want = [expected(1 - rank, i) for i in range(args.iovs)]
