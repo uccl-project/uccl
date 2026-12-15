@@ -3,7 +3,9 @@
 This compiles the batch posting paths, the signal group expansion, the IB CQ
 poll with its recv WR filter, submit_request and poll_data_channels from the
 RDMA sources against a CQ and QP made of CPU test doubles. The doubles can
-deliver CQEs while the post call has not returned yet.
+deliver CQEs while the post call has not returned yet. It also compiles the
+compressed write path (compress_write_request_split_first and the metadata push
+that follows its completion), with the data WRs replaced by test doubles.
 """
 
 import os
@@ -26,6 +28,7 @@ STUBS = r"""
 #include <deque>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -105,15 +108,66 @@ struct RawSendRequest {
   uint32_t local_key; uint64_t remote_addr; uint32_t remote_key;
   uint32_t imm_data;
 };
+struct RegMemBlock { void* addr = nullptr; size_t size = 0; };
+struct RKeyArray {};
+enum class MemoryType { Host };
+enum class FloatType : uint32_t { kUndefined };
+struct CompressCtx {
+  FloatType get_float_type() const { return FloatType::kUndefined; }
+};
+struct RemoteMemInfo {
+  uint64_t addr = 0;
+  RKeyArray rkey_array;
+  size_t length = 0;
+  MemoryType type = MemoryType::Host;
+  RemoteMemInfo() = default;
+  RemoteMemInfo(uint64_t a, size_t len, RKeyArray const& rkey, MemoryType t)
+      : addr(a), rkey_array(rkey), length(len), type(t) {}
+  uint32_t get_rkey_by_context_id(size_t) const { return 0; }
+};
+struct ChunkSplitStrategy { static constexpr uint64_t kMaxSplitNum = 16; };
+struct WriteReqMeta {
+  uint64_t user_remote_addr, decompress_offset;
+  uint32_t user_rkey, total_uncomp_size, compressed_size, float_type, ack_slot;
+  int64_t wr_id;
+};
+struct AckSlot { std::atomic<uint64_t> value; };
+constexpr size_t kAckRingDepth = 8;
+struct SendControlChannel {
+  std::vector<std::pair<WriteReqMeta, uint32_t>> pushed;
+  bool push_write_meta(WriteReqMeta const& meta, uint32_t slot) {
+    pushed.emplace_back(meta, slot);
+    return true;
+  }
+};
+
 struct RDMASendRequest {
   int64_t wr_id = -1;
   SendType send_type = SendType::Write;
   uint32_t imm_data = 0;
+  uint32_t channel_id = 0;
+  std::shared_ptr<RegMemBlock> local_mem;
+  std::shared_ptr<RemoteMemInfo> remote_mem;
+  std::shared_ptr<CompressCtx> compress_ctx;
   uint32_t get_remote_key() const { return 0; }
   uint64_t get_remote_address() const { return 0; }
   size_t get_local_len() const { return 4096; }
 };
 struct ChannelMetaData { uint32_t qpn = 2; };
+
+struct Compressor {
+  static Compressor& get_instance() { static Compressor c; return c; }
+  // The split step leaves the first segment in the request, the encode step
+  // the second one.
+  void compress_split_one_batch(std::shared_ptr<RDMASendRequest> const& req) {
+    req->local_mem->size = 4096;
+  }
+  uint32_t compress_encode_one_batch(
+      std::shared_ptr<RDMASendRequest> const& req) {
+    req->local_mem->size = 1024;
+    return 1024;
+  }
+};
 
 struct RDMADataChannel {
   struct PendingSignalGroup {
@@ -182,7 +236,6 @@ struct SendConnection {
   std::atomic<uint32_t> chunk_tsc_counter_{0};
   std::unique_ptr<AtomicBitmapPacketTrackerMultiAck> tracker_ =
       std::make_unique<AtomicBitmapPacketTrackerMultiAck>(0);
-  void maybe_push_compressed_meta(int64_t) {}
   void poll_ack_ring() {}
   void flush_batches() {}
   void send_routine() {}
@@ -190,6 +243,51 @@ struct SendConnection {
                          std::shared_ptr<RDMASendRequest> const& req,
                          bool immediate);
   void poll_data_channels();
+  void maybe_push_compressed_meta(int64_t wr_id);
+  int64_t compress_write_request_split_first(
+      std::shared_ptr<RDMASendRequest> req);
+
+  static constexpr int kPostError = -3;
+  struct PendingCompressed {
+    WriteReqMeta meta;
+    uint64_t arena_offset = 0;
+    uint64_t arena_bytes = 0;
+    bool meta_pushed = false;
+  };
+  struct DecompressArena {
+    uint64_t size = 0;
+    uint64_t head = 0;
+    std::map<uint64_t, uint64_t> inflight;
+    std::mutex mu;
+    bool try_reserve(uint64_t bytes, uint64_t* offset);
+    void release(uint64_t offset);
+  };
+  std::shared_ptr<SendControlChannel> ctrl_channel_ =
+      std::make_shared<SendControlChannel>();
+  std::shared_mutex ctrl_channel_mutex_;
+  std::shared_ptr<RegMemBlock> ack_ring_ = std::make_shared<RegMemBlock>();
+  std::vector<AckSlot> ack_slots_ = std::vector<AckSlot>(kAckRingDepth);
+  RemoteMemInfo remote_decompress_buf_;
+  std::mutex pending_compressed_mu_;
+  std::unordered_map<uint32_t, PendingCompressed> pending_compressed_;
+  std::atomic<size_t> pending_compressed_count_{0};
+  DecompressArena decompress_arena_;
+  SendConnection() { ack_ring_->addr = ack_slots_.data(); }
+
+  // Doubles for the posting side: the data WRs are not on a real QP, so the
+  // test decides what the NIC does while a segment is being posted.
+  int drained = 0;
+  std::function<bool(size_t num_chunks, size_t posted_before)> on_segment;
+  size_t data_channel_count() const { return 1; }
+  std::pair<uint32_t, RDMADataChannel*> select_next_channel_round_robin_fast() {
+    return {1, channel(1)};
+  }
+  bool post_compressed_segment(std::shared_ptr<RDMASendRequest> const&, size_t,
+                               size_t num_chunks, size_t,
+                               size_t posted_before) {
+    return on_segment(num_chunks, posted_before);
+  }
+  void drain_failed_request(int64_t, size_t) { ++drained; }
 
   RDMADataChannel* channel(uint32_t id) {
     auto& slot = channels_[id];
@@ -323,8 +421,73 @@ void the_tsc_counter_crosses_31_bits() {
         "CC credit returned");
 }
 
+// A compressed write has three data chunks: two for the first segment and one
+// for the second. Until compress_write_request_split_first has posted them all
+// the expected ACK count is UINT32_MAX, so a poller that drains their CQEs in
+// the meantime cannot complete the write. `early`: the poller drains them
+// before the final count is set; `failed_chunk`: the chunk whose CQE failed.
+void a_compressed_write(bool early, int failed_chunk, std::string what) {
+  SendConnection conn;
+  RDMADataChannel* ch = conn.channel(1);
+  uint32_t const arena_bytes = 8192;
+  conn.decompress_arena_.size = arena_bytes;
+  uint32_t id = conn.message(1);
+  auto req = std::make_shared<RDMASendRequest>();
+  req->wr_id = id;
+  req->local_mem = std::make_shared<RegMemBlock>();
+  req->local_mem->size = arena_bytes;
+  req->remote_mem = std::make_shared<RemoteMemInfo>();
+  conn.on_segment = [&](size_t chunks, size_t posted_before) {
+    if (!early) return true;
+    for (size_t i = 0; i < chunks; ++i)
+      ch->complete(id, int(posted_before + i) == failed_chunk
+                           ? IBV_WC_RETRY_EXC_ERR
+                           : IBV_WC_SUCCESS);
+    // The poller is done with every CQE before the post call returns.
+    std::thread([&] { conn.poll_data_channels(); }).join();
+    return true;
+  };
+  check(conn.compress_write_request_split_first(req) == id, what + ": posted");
+  check(conn.drained == 0, what + ": the post was drained");
+  auto& pushed = conn.ctrl_channel_->pushed;
+  if (!early) {
+    // The CQEs come after the final count: they push the metadata.
+    expect(conn, id, "pending", what + ", before the CQEs");
+    check(pushed.empty(), what + ": metadata pushed before the CQEs");
+    for (int i = 0; i < 3; ++i) ch->complete(id, IBV_WC_SUCCESS);
+    conn.poll_data_channels();
+  }
+  if (failed_chunk >= 0) {
+    expect(conn, id, "failed", what);
+    check(pushed.empty(), what + ": metadata pushed for a failed write");
+    check(conn.pending_compressed_.empty() &&
+              conn.pending_compressed_count_ == 0,
+          what + ": the failed write is still pending");
+    uint64_t offset = 0;
+    check(conn.decompress_arena_.try_reserve(arena_bytes, &offset),
+          what + ": the arena stays reserved after the failed write");
+    return;
+  }
+  expect(conn, id, "done", what);
+  check(pushed.size() == 1, what + ": " + std::to_string(pushed.size()) +
+                                " metadata pushes, want 1");
+  if (pushed.size() != 1) return;
+  check(pushed[0].second == compressed_write_slot(id) &&
+            pushed[0].first.wr_id == int64_t(id) &&
+            pushed[0].first.compressed_size == 1024,
+        what + ": wrong metadata");
+  auto it = conn.pending_compressed_.find(compressed_write_slot(id));
+  check(it != conn.pending_compressed_.end() && it->second.meta_pushed,
+        what + ": the entry waits for the receiver's ACK");
+  conn.maybe_push_compressed_meta(id);
+  check(pushed.size() == 1, what + ": a second call pushed again");
+}
+
 int main() {
   poll_during_post();
+  a_compressed_write(false, -1, "late CQEs");
+  a_compressed_write(true, -1, "early CQEs");
+  a_compressed_write(true, 1, "early CQEs, one failed");
   a_flushed_recv_wr_retires_no_message();
   a_failed_batch_leaves_the_chunk_on_a_healthy_qp_pending();
   the_tsc_counter_crosses_31_bits();
@@ -364,8 +527,13 @@ class CompletionPathTests(unittest.TestCase):
             )
             + definitions(
                 "rdma/rdma_connection.cc",
+                "static constexpr uint32_t compressed_write_slot(",
                 "int64_t SendConnection::submit_request(",
                 "void SendConnection::poll_data_channels(",
+                "void SendConnection::maybe_push_compressed_meta(",
+                "int64_t SendConnection::compress_write_request_split_first(",
+                "bool SendConnection::DecompressArena::try_reserve(",
+                "void SendConnection::DecompressArena::release(",
             )
             + CHECKS
         )

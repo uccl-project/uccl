@@ -843,6 +843,9 @@ int64_t SendConnection::compress_write_request_split_first(
                                first_chunks))
     return kPostError;
   tracker_->update_expected_ack_count(wr_id, first_chunks + second_chunks);
+  // A poller may have drained every CQE while the count was still UINT32_MAX.
+  // No CQE is left to push the metadata (or drop a failed write), so do it now.
+  maybe_push_compressed_meta(wr_id);
   return wr_id;
 }
 
