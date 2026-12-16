@@ -78,18 +78,31 @@ class AtomicBitmapPacketTrackerMultiAck {
   // Seq_nums with a failed work request. Kept apart from the window slots, so
   // that an outcome does not depend on how many sends ran before it was read.
   // Only failures add to it; any_failed_ keeps the lock off the good path.
+  // A QP does not recover from a failed work request, so nothing trims the set:
+  // it goes with the connection, which the caller should remove.
   mutable std::mutex failed_mu_;
   std::unordered_set<uint32_t> failed_ids_;
   std::atomic<bool> any_failed_{false};
 
+  // Held to move the base, so that no slot is cleared after its reuse.
+  std::mutex slide_mu_;
   std::atomic<uint32_t> base_seq_num_;
   std::atomic<uint32_t> next_seq_num_;
 
  public:
   AtomicBitmapPacketTrackerMultiAck(uint32_t initial_seq = 0);
 
-  // Send a packet with expected number of ACKs required
-  uint32_t send_packet(size_t packet_size = 0, uint32_t expected_ack = 1);
+  // Send a packet with expected number of ACKs required. Returns its seq_num,
+  // or -1 if the window is full.
+  int64_t send_packet(size_t packet_size = 0, uint32_t expected_ack = 1);
+
+  // Take `count` consecutive seq_nums, all or none. Returns the first, or -1 if
+  // the last one would be a full window ahead of the oldest pending seq_num:
+  // such a seq_num would read as acknowledged before it completes. Call
+  // init_packet() for each before posting it.
+  int64_t reserve(uint32_t count);
+  void init_packet(uint32_t seq_num, size_t packet_size,
+                   uint32_t expected_ack = 1);
 
   // Acknowledge one “sub-ACK”. A failed sub-ACK still counts toward
   // completion, and marks the whole seq_num as failed.
@@ -117,5 +130,6 @@ class AtomicBitmapPacketTrackerMultiAck {
   void update_packet_size(uint32_t seq_num, size_t packet_size);
 
  private:
-  void slide_window();
+  // Mark seq_num as fully acknowledged and retire the oldest finished ones.
+  void complete(uint32_t seq_num);
 };

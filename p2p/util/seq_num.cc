@@ -175,15 +175,33 @@ AtomicBitmapPacketTrackerMultiAck::AtomicBitmapPacketTrackerMultiAck(
   }
 }
 
-uint32_t AtomicBitmapPacketTrackerMultiAck::send_packet(size_t packet_size,
-                                                        uint32_t expected_ack) {
-  uint32_t seq_num = next_seq_num_.fetch_add(1, std::memory_order_acq_rel);
-  uint32_t base = base_seq_num_.load(std::memory_order_acquire);
-
-  if (seq_num - base >= WINDOW_SIZE) {
-    slide_window();
+int64_t AtomicBitmapPacketTrackerMultiAck::send_packet(size_t packet_size,
+                                                       uint32_t expected_ack) {
+  int64_t seq_num = reserve(1);
+  if (seq_num >= 0) {
+    init_packet(static_cast<uint32_t>(seq_num), packet_size, expected_ack);
   }
+  return seq_num;
+}
 
+int64_t AtomicBitmapPacketTrackerMultiAck::reserve(uint32_t count) {
+  // The base only moves forward, so reading it first can only make the window
+  // look fuller than it is.
+  uint32_t base = base_seq_num_.load(std::memory_order_acquire);
+  uint32_t first = next_seq_num_.load(std::memory_order_acquire);
+  while (uint64_t{first - base} + count <= WINDOW_SIZE) {
+    if (next_seq_num_.compare_exchange_weak(first, first + count,
+                                            std::memory_order_acq_rel,
+                                            std::memory_order_acquire)) {
+      return first;
+    }
+  }
+  return -1;
+}
+
+void AtomicBitmapPacketTrackerMultiAck::init_packet(uint32_t seq_num,
+                                                    size_t packet_size,
+                                                    uint32_t expected_ack) {
   size_t pos = seq_num % WINDOW_SIZE;
 
   // The id comes round again after 2^32 sends; forget its old failure.
@@ -196,8 +214,6 @@ uint32_t AtomicBitmapPacketTrackerMultiAck::send_packet(size_t packet_size,
   expected_ack_count_[pos].store(expected_ack, std::memory_order_release);
   current_ack_count_[pos].store(0, std::memory_order_release);
   packet_sizes_[pos].store(packet_size, std::memory_order_release);
-
-  return seq_num;
 }
 
 void AtomicBitmapPacketTrackerMultiAck::acknowledge(uint32_t seq_num,
@@ -220,8 +236,7 @@ void AtomicBitmapPacketTrackerMultiAck::acknowledge(uint32_t seq_num,
 
   if (cur >= need) {
     // Fully acknowledged
-    ack_bitmap_[pos].store(true, std::memory_order_release);
-    slide_window();
+    complete(seq_num);
   }
 }
 
@@ -244,8 +259,7 @@ bool AtomicBitmapPacketTrackerMultiAck::update_expected_ack_count(
   uint32_t cur = current_ack_count_[pos].load(std::memory_order_acquire);
 
   if (cur >= new_expected_ack) {
-    ack_bitmap_[pos].store(true, std::memory_order_release);
-    slide_window();
+    complete(seq_num);
   }
 
   return true;
@@ -333,11 +347,15 @@ void AtomicBitmapPacketTrackerMultiAck::update_packet_size(uint32_t seq_num,
                                              std::memory_order_release);
 }
 
-void AtomicBitmapPacketTrackerMultiAck::slide_window() {
+void AtomicBitmapPacketTrackerMultiAck::complete(uint32_t seq_num) {
+  std::lock_guard<std::mutex> lock(slide_mu_);
   uint32_t base = base_seq_num_.load(std::memory_order_acquire);
-  uint32_t next = next_seq_num_.load(std::memory_order_acquire);
+  // The last ack and the final ack count can both complete a seq_num. Once one
+  // of them has retired it, the slot may belong to a newer seq_num.
+  if (seq_num - base >= WINDOW_SIZE) return;
+  ack_bitmap_[seq_num % WINDOW_SIZE].store(true, std::memory_order_release);
 
-  while (base != next) {
+  while (base != next_seq_num_.load(std::memory_order_acquire)) {
     size_t pos = base % WINDOW_SIZE;
 
     if (!ack_bitmap_[pos].load(std::memory_order_acquire)) break;
@@ -348,16 +366,7 @@ void AtomicBitmapPacketTrackerMultiAck::slide_window() {
     current_ack_count_[pos].store(0, std::memory_order_release);
     packet_sizes_[pos].store(0, std::memory_order_release);
 
-    // Advance base atomically
-    uint32_t new_base = base + 1;
-    if (base_seq_num_.compare_exchange_weak(base, new_base,
-                                            std::memory_order_acq_rel,
-                                            std::memory_order_acquire)) {
-      base = new_base;
-    } else {
-      base = base_seq_num_.load(std::memory_order_acquire);
-    }
-
-    next = next_seq_num_.load(std::memory_order_acquire);
+    // A sender may take the slot as soon as the base moves past it.
+    base_seq_num_.store(++base, std::memory_order_release);
   }
 }

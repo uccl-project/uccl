@@ -209,6 +209,10 @@ class SendConnection : public RDMAConnection {
   size_t current_inflight_bytes();
 
   // ── Internal posting ───────────────────────────────────────────────────────
+  // Reserve `count` consecutive wr_ids and return the first. Drives completions
+  // until the tracker window has room for all of them.
+  uint32_t reserve_wr_ids(uint32_t count);
+
   int64_t submit_request(RDMADataChannel* channel,
                          std::shared_ptr<RDMASendRequest> const& req,
                          bool immediate = false);

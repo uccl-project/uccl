@@ -1,9 +1,13 @@
 #include "util/seq_num.h"
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -134,6 +138,101 @@ void a_late_poll_succeeds_on_a_tracker_without_failures() {
   CHECK(!tracker.is_failed(first));
 }
 
+void a_full_window_hands_out_no_more_ids() {
+  // A request a full window ahead of a pending one would read as acknowledged
+  // before it completes, and its failure would be dropped.
+  for (uint32_t start : {0u, kNearWrap}) {
+    AtomicBitmapPacketTrackerMultiAck tracker(start);
+    uint32_t stalled = tracker.send_packet();
+    for (uint32_t i = 1; i < kWindow; ++i)
+      tracker.acknowledge(tracker.send_packet());
+    CHECK(tracker.send_packet() == -1);
+    CHECK(tracker.reserve(1) == -1);
+    CHECK(!tracker.is_acknowledged(stalled));
+
+    tracker.acknowledge(stalled);
+    int64_t next = tracker.send_packet();
+    CHECK(next == static_cast<uint32_t>(start + kWindow));
+    CHECK(!tracker.is_acknowledged(next));
+    tracker.acknowledge(next, /*failed=*/true);
+    CHECK(tracker.is_acknowledged(next));
+    CHECK(tracker.is_failed(next));
+  }
+}
+
+void a_reservation_takes_all_its_ids_or_none() {
+  AtomicBitmapPacketTrackerMultiAck tracker(0);
+  uint32_t first = tracker.send_packet();
+  for (uint32_t i = 1; i < kWindow - 2; ++i) tracker.send_packet();
+  CHECK(tracker.reserve(3) == -1);
+  CHECK(tracker.reserve(2) == kWindow - 2);  // nothing was taken above
+  CHECK(tracker.reserve(1) == -1);
+  tracker.acknowledge(first);
+  CHECK(tracker.reserve(1) == kWindow);
+}
+
+void concurrent_senders_stay_inside_the_window() {
+  AtomicBitmapPacketTrackerMultiAck tracker(0);
+  uint32_t stalled = tracker.send_packet();
+  std::atomic<uint32_t> sent{1};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < 8; ++t) {
+    threads.emplace_back([&] {
+      for (int64_t id; (id = tracker.send_packet()) >= 0;) {
+        sent.fetch_add(1);
+        tracker.acknowledge(id);
+      }
+    });
+  }
+  for (auto& thread : threads) thread.join();
+  CHECK(sent.load() == kWindow);
+  CHECK(!tracker.is_acknowledged(stalled));
+}
+
+void a_reused_slot_keeps_its_own_acks() {
+  // With the window full, a sender takes a slot the moment it is freed. Neither
+  // retiring the old request nor the second of two threads that find it
+  // complete may touch the new one.
+  constexpr uint32_t kRequests = 6 * kWindow;
+  AtomicBitmapPacketTrackerMultiAck tracker(0);
+  std::vector<std::atomic<bool>> posted(kWindow);
+  std::atomic<bool> stop{false};
+  auto send = [&] {
+    int64_t id = tracker.send_packet(1, std::numeric_limits<uint32_t>::max());
+    if (id < 0) return;
+    posted[id % kWindow].store(true);
+    tracker.update_expected_ack_count(static_cast<uint32_t>(id), 2);
+  };
+  for (uint32_t i = 0; i < kWindow; ++i) send();
+  std::vector<std::thread> senders;
+  for (int i = 0; i < 4; ++i) {
+    senders.emplace_back([&] {
+      while (!stop.load()) send();
+    });
+  }
+
+  uint32_t early = 0, lost = 0;
+  for (uint32_t id = 0; id < kRequests && lost == 0; ++id) {
+    while (!posted[id % kWindow].exchange(false)) std::this_thread::yield();
+    tracker.acknowledge(id);
+    if (tracker.is_acknowledged(id)) ++early;
+    tracker.acknowledge(id);
+    auto const deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!tracker.is_acknowledged(id)) {
+      if (std::chrono::steady_clock::now() > deadline) {
+        ++lost;
+        break;
+      }
+      std::this_thread::yield();
+    }
+  }
+  stop.store(true);
+  for (auto& sender : senders) sender.join();
+  CHECK(early == 0);
+  CHECK(lost == 0);
+}
+
 int main() {
   using Test = void (*)();
   std::vector<std::pair<char const*, Test>> tests = {
@@ -151,6 +250,13 @@ int main() {
        a_late_poll_keeps_its_outcome_after_another_request_failed},
       {"a late poll on a clean tracker succeeds",
        a_late_poll_succeeds_on_a_tracker_without_failures},
+      {"a full window hands out no more ids",
+       a_full_window_hands_out_no_more_ids},
+      {"a reservation takes all or none",
+       a_reservation_takes_all_its_ids_or_none},
+      {"concurrent senders stay inside the window",
+       concurrent_senders_stay_inside_the_window},
+      {"a reused slot keeps its own acks", a_reused_slot_keeps_its_own_acks},
   };
   size_t failures = 0;
   for (auto const& test : tests) {
