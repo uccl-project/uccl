@@ -204,7 +204,9 @@ int uccl_engine_recv(uccl_conn_t* conn, uccl_mr_t mr, void* data,
 bool uccl_engine_xfer_status(uccl_conn_t* conn, uint64_t transfer_id);
 /**
  * Cleanup connection. Its network resources are released once the transfers in
- * flight on it have finished.
+ * flight on it have finished. Small uccl_engine_read() and uccl_engine_write()
+ * transfers finish in uccl_engine_xfer_status(), which needs this handle, so
+ * poll them to completion first.
  * @param conn          Connection handle to destroy.
  */
 void uccl_engine_conn_destroy(uccl_conn_t* conn);
