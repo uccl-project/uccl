@@ -42,7 +42,7 @@ After three ReduceScatter rounds, GPU c has the full sum `s₂ = a₂ + b₂ + c
 * <u>NVLink:</u> During setup, NCCL's proxy helps allocate shareable GPU scratch buffers [^p2p]. The peer process maps them through CUDA IPC or CUDA virtual memory management. GPU a can then read GPU d's data over NVLink, or GPU d can write it to GPU a. Neither operation needs the CPU to move the data.
 * <u>RDMA:</u> The proxies set up the network connections and register the GPU scratch buffers [^net] with the NICs. At runtime, GPU a writes the partial sum into its send buffer. Its proxy posts the RDMA write, and the NIC reads the data directly from GPU memory. On the other server, GPU b's proxy tells GPU b when it can read the data. GPU a produces each chunk one slice at a time, so the proxy can start sending the first slice while GPU a is still reducing the next one. By reusing these scratch buffers, NCCL can transfer messages much larger than the buffers themselves.
 
-### Channels
+## Channels
 
 A single ring can leave most of the outgoing bandwidth on each server unused. Let's scale up to two servers with eight GPUs and eight NICs each. Suppose we connect all 16 GPUs in one ring, visiting all eight GPUs on server A before going to server B. The last GPU on server A sends data to server B, while the first GPU on server A receives data from server B. If we simply run eight copies of this ring, we may still be using just one outgoing NIC on server A!
 
