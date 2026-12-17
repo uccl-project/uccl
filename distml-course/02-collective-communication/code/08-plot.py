@@ -29,8 +29,10 @@ def save(ax, name):
     plt.close(ax.figure)
 
 
-def label(ax, x, y, text, color=INK, size=18, align="center"):
-    ax.text(x, y, text, ha=align, va="center", fontsize=size, color=color)
+def label(ax, x, y, text, color=INK, size=18, align="center", weight="normal"):
+    ax.text(
+        x, y, text, ha=align, va="center", fontsize=size, color=color, fontweight=weight
+    )
 
 
 def arrow(ax, start, end, color=INK):
@@ -69,26 +71,25 @@ def architecture():
             ),
         )
 
-    # The two ranks have local communicator handles and separate CPU proxies.
-    for rank, gpu, nic, server, left, right in (
-        ("a", 181, 373, "A", 5, 420),
-        ("b", 689, 497, "B", 450, 752),
-    ):
+    # Show the kernel and proxy in detail on the two ends of the RDMA hop.
+    for rank, gpu, nic, server in (("a", 174, 331, "A"), ("b", 594, 437, "B")):
+        sign = 1 if rank == "a" else -1
         center = (gpu + nic) / 2
-        mid = (left + right) / 2
-        ax.hlines([20, 20], [left, mid + 47], [mid - 47, right], color=GRAY, lw=1)
+        mid = WIDTH / 2 - sign * WIDTH / 4
+        ax.hlines(
+            [20, 20], [mid - 182, mid + 47], [mid - 47, mid + 182], color=GRAY, lw=1
+        )
         label(ax, mid, 20, f"Server {server}")
-        box(center, 69, 286, 48)
+        box(center, 69, 244, 48)
         label(ax, center, 59, "ncclAllReduce")
         label(ax, center, 80, f"ncclComm_t  ·  rank {rank}", GRAY, size=16)
         control((gpu, 93), (gpu, 148))
-        sign = 1 if rank == "a" else -1
         label(ax, gpu + sign * 34, 119, "Launch", GRAY, size=16)
         control((nic, 93), (nic, 188))
         label(ax, nic - sign * 47, 119, "Proxy work", GRAY, size=16)
 
-        box(gpu, 239, 126, 182)
-        label(ax, gpu, 167, f"GPU {rank}")
+        box(gpu, 239, 120, 182)
+        label(ax, gpu, 167, f"GPU {rank}", weight="bold")
         label(ax, gpu, 204, "NCCL kernel")
         label(ax, gpu, 226, "a₂ + d₂" if rank == "a" else "b₂ + (a₂ + d₂)", BLUE)
         box(gpu, 298, 106, 42, PALE, BLUE)
@@ -96,26 +97,31 @@ def architecture():
         start, end = (241, 277) if rank == "a" else (277, 241)
         arrow(ax, (gpu, start), (gpu, end), BLUE)
 
-        box(nic, 208, 94, 40)
+        box(nic, 208, 88, 40)
         label(ax, nic, 208, "CPU proxy")
-        control((gpu + sign * 63, 208), (nic - sign * 47, 208), both=True)
-        label(ax, center + sign * 8, 193, "head, tail", GRAY, size=16)
+        left, right = sorted((gpu + sign * 60, nic - sign * 44))
+        control((right, 201), (left, 201))
+        control((left, 215), (right, 215))
+        label(ax, (left + right) / 2, 187, "head", GRAY, size=16)
+        label(ax, (left + right) / 2, 229, "tail", GRAY, size=16)
         control((nic, 228), (nic, 277), both=True)
         label(ax, nic - sign * 49, 252, "Post, poll", GRAY, size=16)
         box(nic, 298, 54, 42)
         label(ax, nic, 298, "NIC")
         label(ax, center + sign * 13, 282, "PCIe", BLUE, size=16)
 
-    # The partial sum stays on the GPU/NIC data path.
-    box(34, 208, 58, 58)
-    label(ax, 34, 197, "GPU d", size=16)
-    label(ax, 34, 219, "d₂", BLUE)
-    arrow(ax, (63, 208), (118, 208), BLUE)
-    label(ax, 91, 191, "NVLink", BLUE, size=15)
-    arrow(ax, (234, 298), (346, 298), BLUE)
-    arrow(ax, (400, 298), (470, 298), BLUE)
-    label(ax, 435, 282, "RDMA", BLUE, size=16)
-    arrow(ax, (524, 298), (636, 298), BLUE)
+    # ReduceScatter for shard 2 runs from d to a to b to c.
+    for x, rank, value in ((33, "d", "d₂"), (735, "c", "s₂")):
+        box(x, 208, 56, 58)
+        label(ax, x, 197, f"GPU {rank}", size=16, weight="bold")
+        label(ax, x, 219, value, BLUE)
+    for start, end in ((61, 114), (654, 707)):
+        arrow(ax, (start, 208), (end, 208), BLUE)
+        label(ax, (start + end) / 2, 191, "NVLink", BLUE, size=15)
+    arrow(ax, (227, 298), (304, 298), BLUE)
+    arrow(ax, (358, 298), (410, 298), BLUE)
+    label(ax, 384, 282, "RDMA", BLUE, size=16)
+    arrow(ax, (464, 298), (541, 298), BLUE)
 
     arrow(ax, (260, 362), (305, 362), BLUE)
     label(ax, 313, 362, "Data", align="left")
