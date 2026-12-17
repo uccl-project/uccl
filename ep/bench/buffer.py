@@ -413,6 +413,18 @@ class Buffer:
         stream_ptr = int(torch.cuda.current_stream().cuda_stream)
         return EventOverlap(EventHandle(stream_ptr))
 
+    def _ll_recv_hook(self, hook, recv_tensors):
+        if hook is None:
+            return lambda: None
+
+        def receive():
+            return hook()
+
+        # The native hook borrows the buffer and raw tensor pointers until
+        # the receive phase is submitted on the original compute stream.
+        receive._keepalive = (self, recv_tensors)
+        return receive
+
     # noinspection PyTypeChecker
     def low_latency_dispatch(
         self,
@@ -635,9 +647,7 @@ class Buffer:
             x.size(1),
             num_experts,
         )
-        tensors_to_record = (
-            x,
-            topk_idx,
+        recv_tensors = (
             packed_recv_x,
             packed_recv_x_scales,
             packed_recv_count,
@@ -645,12 +655,11 @@ class Buffer:
             packed_recv_layout_range,
             packed_recv_x_scales_storage,
             cumulative_local_expert_recv_stats,
+            dispatch_wait_recv_cost_stats,
             packed_recv_x_gs,
         )
-        # The zero-token early-return path returns hook=None; substitute a
-        # no-op so callers can unconditionally invoke hook().
-        if return_recv_hook and hook is None:
-            hook = lambda: None
+        if return_recv_hook:
+            hook = self._ll_recv_hook(hook, recv_tensors)
         if fp4_mode == 1:
             recv_x = (packed_recv_x, packed_recv_x_scales, packed_recv_x_gs)
         elif fp4_mode == 2 or use_fp8:
@@ -661,7 +670,7 @@ class Buffer:
             recv_x,
             packed_recv_count,
             handle,
-            EventOverlap(event, tensors_to_record if async_finish else None),
+            EventOverlap(event, (x, topk_idx, *recv_tensors) if async_finish else None),
             hook,
         )
 
@@ -816,20 +825,24 @@ class Buffer:
             combined_x.data_ptr(),
             fp4_mode=int(fp4_mode),
         )
-        tensors_to_record = (
-            x_for_combine,
+        recv_tensors = (
             topk_idx,
             topk_weights,
-            src_info,
-            layout_range,
+            combine_wait_recv_cost_stats,
             combined_x,
         )
-        # See low_latency_dispatch — same zero-token hook=None no-op fix.
-        if return_recv_hook and hook is None:
-            hook = lambda: None
+        if return_recv_hook:
+            hook = self._ll_recv_hook(hook, recv_tensors)
         return (
             combined_x,
-            EventOverlap(event, tensors_to_record if async_finish else None),
+            EventOverlap(
+                event,
+                (
+                    (x_for_combine, src_info, layout_range, *recv_tensors)
+                    if async_finish
+                    else None
+                ),
+            ),
             hook,
         )
 
@@ -940,10 +953,7 @@ class Buffer:
             dedup_aux,
             (dedup_hdr_ptr, dedup_pos_ptr, dedup_count_ptr),
         )
-        tensors_to_record = (
-            x,
-            topk_idx,
-            topk_weights,
+        recv_tensors = (
             packed_recv_x,
             packed_recv_x_scales,
             packed_recv_count,
@@ -952,13 +962,16 @@ class Buffer:
             packed_recv_x_scales_storage,
             dedup_aux,
         )
-        if return_recv_hook and hook is None:
-            hook = lambda: None
+        if return_recv_hook:
+            hook = self._ll_recv_hook(hook, recv_tensors)
         return (
             (packed_recv_x, packed_recv_x_scales) if use_fp8 else packed_recv_x,
             packed_recv_count,
             handle,
-            EventOverlap(event, tensors_to_record if async_finish else None),
+            EventOverlap(
+                event,
+                (x, topk_idx, topk_weights, *recv_tensors) if async_finish else None,
+            ),
             hook,
         )
 
@@ -1019,8 +1032,8 @@ class Buffer:
             bool(compress),
         )
         tensors_to_record = (x, topk_idx, dedup_aux, combined_x)
-        if return_recv_hook and hook is None:
-            hook = lambda: None
+        if return_recv_hook:
+            hook = self._ll_recv_hook(hook, (topk_idx, combined_x))
         return (
             combined_x,
             EventOverlap(event, tensors_to_record if async_finish else None),
