@@ -213,12 +213,16 @@ void a_reused_slot_keeps_its_own_acks() {
 
   uint32_t early = 0, lost = 0;
   for (uint32_t id = 0; id < kRequests && lost == 0; ++id) {
-    while (!posted[id % kWindow].exchange(false)) std::this_thread::yield();
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!posted[id % kWindow].exchange(false) && lost == 0) {
+      if (std::chrono::steady_clock::now() > deadline) ++lost;
+      std::this_thread::yield();
+    }
+    if (lost != 0) break;
     tracker.acknowledge(id);
     if (tracker.is_acknowledged(id)) ++early;
     tracker.acknowledge(id);
-    auto const deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (!tracker.is_acknowledged(id)) {
       if (std::chrono::steady_clock::now() > deadline) {
         ++lost;

@@ -513,8 +513,9 @@ void a_full_window_waits_for_the_oldest_request() {
   check(conn.reserve_wr_ids(2) == kWindow, "full window: next wr_ids");
   check(!batched, "full window: the batch was not posted");
   expect(conn, 0, "done", "full window: the oldest request");
+  int const waited = rounds;
   check(conn.reserve_wr_ids(1) == kWindow + 2, "room left: next wr_id");
-  check(rounds == 1, "a sender with room in the window does not wait");
+  check(rounds == waited, "a sender with room in the window does not wait");
 }
 
 int main() {

@@ -498,9 +498,10 @@ uint32_t SendConnection::reserve_wr_ids(uint32_t count) {
   int64_t first;
   while (unlikely((first = tracker_->reserve(count)) < 0)) {
     // One stalled QP can hold back the oldest request while the others go on.
-    // The requests that must complete may still sit in an unposted batch.
-    flush_batches();
+    // Reap first, so that the flush finds room in the send queues; the requests
+    // that must complete may still sit in an unposted batch.
     send_routine();
+    flush_batches();
     std::this_thread::yield();
   }
   return static_cast<uint32_t>(first);

@@ -78,8 +78,9 @@ class AtomicBitmapPacketTrackerMultiAck {
   // Seq_nums with a failed work request. Kept apart from the window slots, so
   // that an outcome does not depend on how many sends ran before it was read.
   // Only failures add to it; any_failed_ keeps the lock off the good path.
-  // A QP does not recover from a failed work request, so nothing trims the set:
-  // it holds one ID per failed message until the endpoint is destroyed.
+  // A QP does not recover from a failed work request, so the set is not
+  // trimmed: a failed message's ID stays until it is reused after 2^32 sends,
+  // or until the endpoint is destroyed.
   mutable std::mutex failed_mu_;
   std::unordered_set<uint32_t> failed_ids_;
   std::atomic<bool> any_failed_{false};
