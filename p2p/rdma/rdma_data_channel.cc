@@ -117,9 +117,10 @@ int RDMADataChannel::flush_batch() {
     size_t posted = 0;
     int ret = use_legacy ? __flush_batch_legacy(local, posted)
                          : __flush_batch_ex(local);
-    if (ret == ENOMEM) {
-      // The send queue is full. Keep what was not posted: the requests are
-      // already tracked, and the next flush retries them.
+    if (is_retryable_post_error(ret)) {
+      // The send queue is full or the post was interrupted. Keep what was not
+      // posted: the requests are already tracked, and the next flush retries
+      // them.
       std::lock_guard<std::mutex> lock(batch_mu_);
       for (size_t i = begin + posted; i < queued.size(); ++i)
         batch_bytes_ += queued[i]->get_local_len();
@@ -391,7 +392,7 @@ int RDMADataChannel::__flush_batch_ex(
   }
   int ret = ibv_wr_complete(qpx);
   if (ret) {
-    if (ret != ENOMEM) {  // a full send queue is retried
+    if (!is_retryable_post_error(ret)) {
       UCCL_LOG(ERROR) << "ibv_wr_complete failed in __flush_batch_ex: " << ret
                       << " " << strerror(ret) << ", batch_size=" << batch.size()
                       << ", local_qpn=" << qp_->qp_num;
@@ -470,7 +471,7 @@ int RDMADataChannel::__flush_batch_legacy(
     }
   }
   int ret = __post_wr_list(wrs, posted);
-  if (ret && ret != ENOMEM) {  // a full send queue is retried
+  if (ret && !is_retryable_post_error(ret)) {
     UCCL_LOG(ERROR) << "ibv_post_send failed in __flush_batch_legacy: " << ret
                     << " " << strerror(ret) << ", batch_size=" << batch.size()
                     << ", local_qpn=" << qp_->qp_num;
@@ -513,7 +514,7 @@ int RDMADataChannel::__post_raw_batch_ex(
   }
   int ret = ibv_wr_complete(qpx);
   if (ret) {
-    if (ret != ENOMEM) {  // a full send queue is retried
+    if (!is_retryable_post_error(ret)) {
       UCCL_LOG(ERROR) << "ibv_wr_complete failed in __post_raw_batch_ex: "
                       << ret << " " << strerror(ret)
                       << ", batch_size=" << batch.size()
@@ -562,7 +563,7 @@ int RDMADataChannel::__post_raw_batch_legacy(
     }
   }
   int ret = __post_wr_list(wrs, posted);
-  if (ret && ret != ENOMEM) {  // a full send queue is retried
+  if (ret && !is_retryable_post_error(ret)) {
     UCCL_LOG(ERROR) << "ibv_post_send failed in __post_raw_batch_legacy: "
                     << ret << " " << strerror(ret)
                     << ", batch_size=" << batch.size()

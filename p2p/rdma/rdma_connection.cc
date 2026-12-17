@@ -417,10 +417,11 @@ bool SendConnection::post_write_or_read_batch(SendType send_type,
     size_t posted = 0;
     int ret = -1;
     if (likely(channel_ptrs[i] != nullptr)) {
-      // ENOMEM: the send queue is full of WRs whose completions have not been
-      // polled yet (e.g. earlier write_async() calls). Reap them and retry.
-      while ((ret = channel_ptrs[i]->post_raw_batch(channel_batches[i],
-                                                    posted)) == ENOMEM) {
+      // The send queue is full of WRs whose completions have not been polled
+      // yet (e.g. earlier write_async() calls), or the post was interrupted.
+      // Reap completions and post the rest again.
+      while (is_retryable_post_error(
+          ret = channel_ptrs[i]->post_raw_batch(channel_batches[i], posted))) {
         send_routine();
         std::this_thread::yield();
       }
@@ -529,7 +530,7 @@ int64_t SendConnection::submit_request(
     // Preserve QP order with smaller WRs queued before this chunk.
     ret = channel->flush_batch();
     if (ret == 0) ret = channel->post_request(req);
-    if (ret != ENOMEM && ret != EAGAIN && ret != EINTR) break;
+    if (!is_retryable_post_error(ret)) break;
     // The rejected WR has no CQE. Retry it without advancing chunk state or
     // reserving another CC credit, and make room by progressing earlier WRs.
     flush_batches();
