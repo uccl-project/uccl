@@ -1080,8 +1080,13 @@ bool Endpoint::readv(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
     // Flush batched WRs in one doorbell per channel, then drive send once.
     // (readv issues RDMA reads via the send path, so drive send here.)
     if (num_inflight > 0) {
-      uccl_flush_send(ep_);
-      uccl_drive_send(ep_);
+      if (send_group != nullptr) {
+        uccl_flush_send_group(send_group);
+        uccl_drive_send_group(send_group);
+      } else {
+        uccl_flush_send(ep_);
+        uccl_drive_send(ep_);
+      }
       uccl_drive_recv(ep_);
     }
 
@@ -1181,7 +1186,7 @@ bool Endpoint::run_raw_one_sided_pipeline(
     if (num_pending == 0) return post_ok;
 
     auto _ = inside_python ? (check_python_signals(), nullptr) : nullptr;
-    uccl_drive_send(ep_);
+    uccl_drive_send_group(send_group);
     auto end = std::remove_if(pending_waits.begin(),
                               pending_waits.begin() + num_pending,
                               [&](SendConnection::RawBatchWait const& wait) {
@@ -1418,8 +1423,13 @@ bool Endpoint::writev(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
     // Flush all batched WRs in one doorbell per channel, then drive the send
     // poller once for this pass.
     if (num_inflight > 0) {
-      uccl_flush_send(ep_);
-      uccl_drive_send(ep_);
+      if (send_group != nullptr) {
+        uccl_flush_send_group(send_group);
+        uccl_drive_send_group(send_group);
+      } else {
+        uccl_flush_send(ep_);
+        uccl_drive_send(ep_);
+      }
     }
 
     if (send_group != nullptr) {

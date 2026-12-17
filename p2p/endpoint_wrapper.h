@@ -121,6 +121,17 @@ inline bool uccl_check_wr_fast(SendConnection* send_group, int64_t wr_id) {
   return send_group->check_completion(wr_id);
 }
 
+// Progress only the connection a caller waits on. uccl_flush_send() and
+// uccl_drive_send() visit every connection of the endpoint, so their cost
+// grows with the number of peers.
+inline void uccl_flush_send_group(SendConnection* send_group) {
+  send_group->flush_batches();
+}
+
+inline void uccl_drive_send_group(SendConnection* send_group) {
+  send_group->send_routine();
+}
+
 inline void uccl_drive_recv(GenericEndpoint const& ep) {
   return std::visit(
       [&](auto const& s) {
