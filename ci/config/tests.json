@@ -3938,7 +3938,7 @@
       "nodes": 1,
       "gpus": 1,
       "timeout": 300,
-      "command": "make -C p2p notif_e2e ENABLE_EFA=0 ENABLE_CXI=1 && python3 ci/notification.py",
+      "command": "make -C p2p notif_e2e ENABLE_EFA=0 ENABLE_CXI=1 && python3 ci/notification.py && python3 ci/notification.py relay",
       "setup": [
         "p2p"
       ]
