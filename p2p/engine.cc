@@ -2489,6 +2489,53 @@ std::shared_ptr<Conn> Endpoint::make_conn(Conn* conn) {
   });
 }
 
+bool Endpoint::connect_loopback(Conn& parent) {
+  std::unique_lock lock(conn_mu_);
+  // Each successful connect also allocates a peer on the accepting endpoint.
+  // Elect one caller here; connect() needs conn_mu_ and can take the GIL.
+  while (parent.loopback_dialer_ != std::thread::id{}) {
+    if (parent.loopback_dialer_ == std::this_thread::get_id()) {
+      throw std::runtime_error("Recursive loopback connect");
+    }
+    if (!conn_id_to_conn_.count(parent.conn_id_)) break;
+    loopback_cv_.wait_for(lock, std::chrono::milliseconds(100));
+    if (inside_python) {
+      lock.unlock();
+      check_python_signals();
+      lock.lock();
+    }
+  }
+  if (!conn_id_to_conn_.count(parent.conn_id_)) {
+    throw std::runtime_error("Invalid conn_id before loopback connect");
+  }
+  if (parent.rdma_loopback_conn_id_ != UINT64_MAX) return true;
+
+  parent.loopback_dialer_ = std::this_thread::get_id();
+  lock.unlock();
+  auto finish = [&] {
+    lock.lock();
+    parent.loopback_dialer_ = {};
+    loopback_cv_.notify_all();
+  };
+  uint64_t id;
+  bool connected;
+  try {
+    connected = connect(parent.ip_addr_, 0, parent.remote_port_, id);
+  } catch (...) {
+    finish();
+    throw;
+  }
+  finish();
+  if (!connected) return false;
+  if (!conn_id_to_conn_.count(parent.conn_id_)) {
+    lock.unlock();
+    remove_remote_endpoint(id);
+    throw std::runtime_error("Invalid conn_id after loopback connect");
+  }
+  parent.rdma_loopback_conn_id_ = id;
+  return true;
+}
+
 bool Endpoint::remove_remote_endpoint(uint64_t conn_id) {
   // Declared before the lock, so QPs are closed after it is released: transfers
   // on other connections need conn_mu_.

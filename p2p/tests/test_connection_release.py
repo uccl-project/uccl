@@ -10,7 +10,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 
 DOUBLES = r"""
+#include <atomic>
 #include <cassert>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <future>
 #include <iostream>
@@ -18,14 +21,27 @@ DOUBLES = r"""
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
+
+thread_local bool inside_python = true;
+std::promise<void> waiter_polled;
+auto waiter_ready = waiter_polled.get_future().share();
+void check_python_signals() {
+  static std::once_flag once;
+  std::call_once(once, [] { waiter_polled.set_value(); });
+}
 
 struct Conn {
   struct { uint64_t peer_id = 0; } uccl_conn_id_;
   bool is_local_ = false;
   bool shm_attached_ = false;
-  uint64_t rdma_loopback_conn_id_ = UINT64_MAX;
+  uint64_t conn_id_ = 2;
+  std::string ip_addr_;
+  uint16_t remote_port_ = 0;
+  std::atomic<uint64_t> rdma_loopback_conn_id_{UINT64_MAX};
+  std::thread::id loopback_dialer_{};
   struct { void* ring = nullptr; int shm_fd = -1; size_t shm_size = 0; } remote_inbox_;
 };
 struct Endpoint {
@@ -35,6 +51,11 @@ struct Endpoint {
   std::unordered_map<std::string, uint64_t> remote_endpoint_to_conn_id_;
   std::shared_ptr<Conn> make_conn(Conn* conn);
   bool remove_remote_endpoint(uint64_t conn_id);
+  std::condition_variable_any loopback_cv_;
+  bool connect_loopback(Conn& parent);
+  bool remove_during_connect = false;
+  int dials = 0;
+  bool connect(std::string, int, int, uint64_t&);
 };
 struct uccl_engine { Endpoint* endpoint; };
 struct uccl_conn { uint64_t conn_id; uccl_engine* engine; };
@@ -62,6 +83,18 @@ Conn* network(uint64_t peer_id) {
   conn->uccl_conn_id_.peer_id = peer_id;
   return conn;
 }
+bool Endpoint::connect(std::string, int, int, uint64_t& id) {
+  if (remove_during_connect) {
+    remove_remote_endpoint(2);
+  } else if (waiter_ready.wait_for(std::chrono::seconds(2)) !=
+             std::future_status::ready) {
+    throw std::runtime_error("Second transfer did not wait for the first dial");
+  }
+  std::unique_lock lock(conn_mu_);
+  id = 2 + ++dials;
+  conn_id_to_conn_[id] = make_conn(network(id + 5));
+  return true;
+}
 int main() {
   Endpoint endpoint;
   uccl_engine engine{&endpoint};
@@ -80,12 +113,34 @@ int main() {
   // Its RDMA loopback connection is, and goes with it.
   auto* local = new Conn;
   local->is_local_ = local->shm_attached_ = true;
-  local->rdma_loopback_conn_id_ = 3;
   conns[2] = endpoint.make_conn(local);
-  conns[3] = endpoint.make_conn(network(8));
+  auto first = std::async(std::launch::async, [&] {
+    return endpoint.connect_loopback(*local);
+  });
+  if (!endpoint.connect_loopback(*local) || !first.get() || endpoint.dials != 1) {
+    std::cerr << "Expected one loopback dial for both transfers\n";
+    return 1;
+  }
   uccl_engine_conn_destroy(new uccl_conn{2, &engine});
   assert(conns.empty() && rings_detached == 1);
   assert((closed_peers == Peers{7, 8}));
+
+  // A transfer keeps the removed IPC parent alive while its dial finishes.
+  auto parent = endpoint.make_conn(new Conn);
+  parent->is_local_ = true;
+  conns[2] = parent;
+  endpoint.remove_during_connect = true;
+  try {
+    endpoint.connect_loopback(*parent);
+    std::cerr << "Expected removal to invalidate the transfer\n";
+    return 1;
+  } catch (std::runtime_error const& e) {
+    if (std::string(e.what()) != "Invalid conn_id after loopback connect") throw;
+  }
+  if (!conns.empty() || closed_peers != Peers{7, 8, 9}) {
+    std::cerr << "Expected to close the orphaned loopback\n";
+    return 1;
+  }
 
   uccl_engine_conn_destroy(nullptr);
 }
@@ -103,6 +158,7 @@ class ConnectionReleaseTests(unittest.TestCase):
         source = (
             DOUBLES
             + _function("p2p/engine.cc", "std::shared_ptr<Conn> Endpoint::make_conn(")
+            + _function("p2p/engine.cc", "bool Endpoint::connect_loopback(")
             + _function("p2p/engine.cc", "bool Endpoint::remove_remote_endpoint(")
             + _function("p2p/uccl_engine.cc", "void uccl_engine_conn_destroy(")
             + CHECKS

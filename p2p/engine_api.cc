@@ -10,8 +10,9 @@ namespace nb = nanobind;
 
 namespace {
 struct InsidePythonGuard {
+  bool const previous = inside_python;
   InsidePythonGuard() { inside_python = true; }
-  ~InsidePythonGuard() { inside_python = false; }
+  ~InsidePythonGuard() { inside_python = previous; }
 };
 
 struct XferDesc {
@@ -541,23 +542,14 @@ NB_MODULE(p2p, m) {
 
               if (use_loopback_rdma) {
                 if (conn->rdma_loopback_conn_id_ == UINT64_MAX) {
-                  uint64_t loopback_conn_id;
                   {
                     nb::gil_scoped_release release;
                     InsidePythonGuard guard;
-                    success =
-                        self.connect(conn->ip_addr_, 0, conn->remote_port_,
-                                     loopback_conn_id);
+                    success = self.connect_loopback(*conn);
                   }
                   if (!success) {
                     return nb::make_tuple(false, uint64_t{0});
                   }
-                  conn = self.get_conn(conn_id);
-                  if (conn == nullptr) {
-                    throw std::runtime_error(
-                        "Invalid conn_id after loopback connect");
-                  }
-                  conn->rdma_loopback_conn_id_ = loopback_conn_id;
                   // connect releases the GIL; the list lengths may have
                   // changed.
                   if (nb::len(local_desc_list) != n ||

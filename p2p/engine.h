@@ -78,7 +78,9 @@ struct Conn {
   // Ordinal of that GPU in this process, or -1 when it is not visible here.
   int remote_gpu_ordinal_ = -1;
   bool is_local_ = false;
-  uint64_t rdma_loopback_conn_id_ = UINT64_MAX;
+  // The transfer fast path reads the ID without taking conn_mu_.
+  std::atomic<uint64_t> rdma_loopback_conn_id_{UINT64_MAX};
+  std::thread::id loopback_dialer_{};  // Guarded by Endpoint::conn_mu_.
 
   ShmRingHandle remote_inbox_;
   bool shm_attached_ = false;
@@ -288,6 +290,9 @@ class Endpoint {
    * finish in poll_async(). */
   bool remove_remote_endpoint(uint64_t conn_id);
 
+  // Call without the GIL. First transfers share one dial per IPC peer.
+  bool connect_loopback(Conn& parent);
+
   /* Accept network and local IPC peers on background threads. accept() and
    * accept_local() may still be called afterwards: they return the peers those
    * threads accepted, oldest first within each path and each exactly once.
@@ -458,6 +463,7 @@ class Endpoint {
   std::atomic<uint64_t> next_transfer_id_ = 0;
   /* Accessed by both app thread and proxy thread. */
   mutable std::shared_mutex conn_mu_;
+  std::condition_variable_any loopback_cv_;
   std::unordered_map<uint64_t, std::shared_ptr<Conn>> conn_id_to_conn_;
   std::shared_ptr<Conn> make_conn(Conn* conn);
   std::unordered_map<uint64_t, uint64_t> conn_id_to_conn_efa_;
