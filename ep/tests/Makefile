@@ -21,6 +21,7 @@ COMMON_OBJ := ../src/common.o
 # Binaries
 CUDA_BIN := pcie_bench gpu_to_cpu_bench batched_gpu_to_cpu_bench barrier_concurrent
 HOST_TEST_BIN := rdma_addressing_test
+LL_PUT_TEST_BIN := ll_put_limits_test
 INTRANODE_TEST_BIN := intranode_combine_test
 FP4_TEST_BIN := fp4_cvt_test mx_cvt_test mxfp8_block_test ll_block_scaled_test
 # The hardware ue8m0/e2m1 cvt needs an arch- or family-specific target.  Use
@@ -72,7 +73,13 @@ $(HOST_TEST_BIN): rdma_addressing_test.cpp ../include/rdma_addressing.hpp
 test: $(HOST_TEST_BIN)
 	./$(HOST_TEST_BIN)
 
-clean:
-	rm -f $(CUDA_BIN) $(HOST_TEST_BIN) $(INTRANODE_TEST_BIN) $(FP4_TEST_BIN) $(COMMON_OBJ)
+$(LL_PUT_TEST_BIN): ll_put_limits_test.cpp ../include/ll_put_limits.hpp
+	$(CXX) $(HOST_TEST_CXXFLAGS) $< -o $@
 
-.PHONY: all clean test
+test_ll_put_limits: $(LL_PUT_TEST_BIN)
+	./$(LL_PUT_TEST_BIN)
+
+clean:
+	rm -f $(CUDA_BIN) $(HOST_TEST_BIN) $(LL_PUT_TEST_BIN) $(INTRANODE_TEST_BIN) $(FP4_TEST_BIN) $(COMMON_OBJ)
+
+.PHONY: all clean test test_ll_put_limits

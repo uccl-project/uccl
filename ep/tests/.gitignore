@@ -2,4 +2,5 @@ pcie_bench
 gpu_to_cpu_bench
 batched_gpu_to_cpu_bench
 rdma_addressing_test
+ll_put_limits_test
 barrier_concurrent

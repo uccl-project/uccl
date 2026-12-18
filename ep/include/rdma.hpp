@@ -313,6 +313,8 @@ class WriteImm {
  private:
   uint32_t imm_data_;
 };
+static_assert(WriteImm::kTOKENS_MASK == uccl::kLLPutTokensMaxReceiverBarrier,
+              "ll_put_limits.hpp must match the NUM_TOKENS field of WriteImm");
 
 struct BarrierImm {
   // [31]=0 (non-atomic), [30]=1 (control), [29]=ACK,

@@ -515,10 +515,18 @@ __global__ __launch_bounds__(1024, 1) void dispatch(
             rank * num_max_dispatch_tokens_per_rank * num_bytes_per_msg;
         __threadfence_system();
 
-        // A put command carries its length in 24 bits, so send the batch in
-        // pieces that fit, each counting the tokens it holds.
-        auto const max_tokens_per_put =
-            static_cast<int>(((1u << 24) - 1) / num_bytes_per_msg);
+        // A put command carries its length in 24 bits and its token count in
+        // a field of limited width (13 bits; 12 in the write immediate with
+        // the receiver barrier), so send the batch in pieces that fit both,
+        // each counting the tokens it holds.
+#ifdef USE_RECEIVER_BARRIER
+        constexpr bool kReceiverBarrier = true;
+#else
+        constexpr bool kReceiverBarrier = false;
+#endif
+        auto const max_tokens_per_put = static_cast<int>(
+            uccl::ll_max_tokens_per_put(num_bytes_per_msg, kReceiverBarrier));
+        EP_DEVICE_ASSERT(max_tokens_per_put > 0);
         for (int first = 0; first < num_tokens_to_send;
              first += max_tokens_per_put) {
           auto const num_tokens_in_put =
