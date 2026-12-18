@@ -460,8 +460,10 @@ void SendConnection::set_remote_decompress_buf(RemoteMemInfo const& m) {
   decompress_arena_.size = m.length;
 }
 
-void SendConnection::set_local_ack_ring(std::shared_ptr<RegMemBlock> ring) {
-  ack_ring_ = ring;
+void SendConnection::set_local_compression_buffers(
+    std::shared_ptr<RegMemBlock> ring, std::shared_ptr<RegMemBlock> buffer) {
+  ack_ring_ = std::move(ring);
+  compress_buffer_ = std::move(buffer);
 }
 
 // ── SendConnection: Completion ───────────────────────────────────────────────
@@ -732,6 +734,9 @@ bool SendConnection::post_compressed_segment(
     std::shared_ptr<RDMASendRequest> const& req, size_t seg_size,
     size_t num_chunks, size_t num_channels, size_t posted_before) {
   if (num_chunks == 0 || seg_size == 0) return true;
+  // Split and encode return slices of the shared codec buffer. Use this
+  // endpoint's keys when building the work requests for either segment.
+  req->local_mem->mr_array.copy_from(compress_buffer_->mr_array);
   size_t chunk_size = (seg_size + num_chunks - 1) / num_chunks;
   int dummy_expected = static_cast<int>(num_chunks);
   for (size_t i = 0; i < num_chunks; ++i) {
@@ -987,7 +992,14 @@ void SendConnection::DecompressArena::release(uint64_t offset) {
 
 RecvConnection::RecvConnection() = default;
 
-RecvConnection::~RecvConnection() = default;
+RecvConnection::~RecvConnection() {
+  if (decompress_buf_) {
+    // A host callback cannot free GPU memory. Drain pending decodes here
+    // and close the data QPs before dropping the peer's write target.
+    Compressor::get_instance().drain_decompression();
+    channels_.clear();
+  }
+}
 
 // ── RecvConnection: Channel registry ─────────────────────────────────────────
 

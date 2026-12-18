@@ -1,4 +1,4 @@
-"""Check retryable post errors and the rollback of a failed MR registration.
+"""Check retryable post errors and peer buffer registration lifetimes.
 
 The code under test is cut out of rdma_data_channel.cc and rdma_endpoint.cc and
 compiled against stand-ins for the verbs, so that errors can be injected.
@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 COMMON = r"""
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdint>
@@ -159,7 +160,7 @@ struct ibv_mr {
 };
 enum class MemoryType { GPU };
 constexpr uint32_t kNICContextNumber = 4;
-static size_t const kDecompressMaxBytes = 1 << 30;
+static size_t const kDecompressMaxBytes = 2 * 4096;
 struct RdmaContext {
   int id;
   bool fail = false;
@@ -175,6 +176,8 @@ struct RdmaContext {
 };
 std::vector<int> RdmaContext::deregistered;
 struct RegMemBlock {
+  RegMemBlock() = default;
+  RegMemBlock(void* ptr, size_t length, MemoryType) : addr(ptr), size(length) {}
   void* addr = nullptr;
   size_t size = 0;
   std::array<ibv_mr*, kNICContextNumber> mrs{};
@@ -184,29 +187,31 @@ struct RegMemBlock {
 struct Allocator {
   std::shared_ptr<RegMemBlock> allocate(size_t size, MemoryType) {
     auto block = std::make_shared<RegMemBlock>();
-    block->addr = &block;
+    block->addr = block.get();
     block->size = size;
     return block;
   }
 };
 struct Compressor {
   std::shared_ptr<RegMemBlock> first = std::make_shared<RegMemBlock>();
-  size_t claims = 1;
   static Compressor& get_instance() {
     static Compressor instance;
     return instance;
   }
+  std::shared_ptr<RegMemBlock> get_compress_buffer() const { return first; }
   std::shared_ptr<RegMemBlock> get_decompress_buffer() const { return first; }
-  size_t claim_decompress_buffer() { return claims++; }
 };
 #define GPU_RT_CHECK(call) (call)
 static int gpuSetDevice(int) { return 0; }
+namespace uccl { int get_dev_idx(void*) { return 0; } }
 struct RDMAEndpoint {
   int gpu_index_ = 0;
   std::vector<std::shared_ptr<RdmaContext>> contexts_;
   std::unique_ptr<Allocator> allocator_ = std::make_unique<Allocator>();
   bool reg_mem(std::shared_ptr<RegMemBlock> reg_block);
-  bool dereg_mem(std::shared_ptr<RegMemBlock> reg_block);
+  static bool dereg_mem(std::shared_ptr<RegMemBlock> reg_block);
+  std::shared_ptr<RegMemBlock> compress_buffer_;
+  void init_compressor();
   std::shared_ptr<RegMemBlock> new_decompress_buffer();
 };
 """
@@ -228,16 +233,44 @@ static std::vector<std::shared_ptr<RdmaContext>> make(
   return contexts;
 }
 int main() {
-  Compressor::get_instance().first->size = 4096;
+  auto storage = Compressor::get_instance().first;
+  storage->addr = storage.get();
+  storage->size = 4096;
+  {
+    RDMAEndpoint left, right;
+    left.contexts_ = make({1, 1}, -1);
+    right.contexts_ = make({2, 2}, -1);
+    left.init_compressor();
+    right.init_compressor();
+    require(left.compress_buffer_->mrs[0]->id == 1 &&
+            right.compress_buffer_->mrs[0]->id == 2 && !storage->mrs[0],
+            "each endpoint owns the registrations for its own contexts");
+  }
+  require(RdmaContext::deregistered.size() == 2, "send registrations released");
+  RdmaContext::deregistered.clear();
+  RDMAEndpoint owner;
+  owner.contexts_ = make({4}, -1);
+  auto first = owner.new_decompress_buffer();
+  require(first->addr == storage->addr && !storage->mrs[0],
+          "the first peer borrows storage with its own registration");
   int cases = 0;
   {
-    // Every context registers: nothing is deregistered.
     RDMAEndpoint ep;
     ep.contexts_ = make({1, 1, 2, 3}, -1);
-    auto buffer = ep.new_decompress_buffer();
-    require(buffer != nullptr, "a buffer is returned");
-    require(RdmaContext::deregistered.empty(), "nothing is deregistered");
-    ep.dereg_mem(buffer);
+    auto extra = ep.new_decompress_buffer();
+    require(extra && extra->addr != first->addr, "distinct live buffers");
+    require(!ep.new_decompress_buffer(), "limit reached");
+    first.reset();
+    first = owner.new_decompress_buffer();
+    require(first && first->addr == storage->addr, "first slot reclaimed");
+    auto held = extra;
+    extra.reset();
+    require(RdmaContext::deregistered == std::vector<int>{4}, "extra still held");
+    held.reset();
+    auto got = RdmaContext::deregistered;
+    std::sort(got.begin(), got.end());
+    require(got == std::vector<int>{1, 2, 3, 4},
+            "release each owned registration once");
     ++cases;
   }
   struct Case {
@@ -268,6 +301,8 @@ int main() {
     }
     ++cases;
   }
+  require(owner.new_decompress_buffer() != nullptr,
+          "failed registration returned the extra slot");
   std::cout << "registration cases passed: " << cases << std::endl;
   return 0;
 }
@@ -317,7 +352,7 @@ def main():
     endpoint = (args.rdma_dir / "rdma_endpoint.cc").read_text()
     decompress = cut(
         endpoint,
-        "std::shared_ptr<RegMemBlock> RDMAEndpoint::new_decompress_buffer()",
+        "static std::shared_ptr<RegMemBlock> own_peer_mrs(",
         "// ── Accessors",
     )
     registration = cut(

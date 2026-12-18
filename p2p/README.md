@@ -186,7 +186,7 @@ Notes:
 | UCCL_LIBFABRIC_SO | Override libfabric shared-library path for the CXI dlsym wrapper | auto-detect `libfabric.so` / `libfabric.so.1` |
 | UCCL_P2P_COMPRESS_STRATEGY | DietGPU compression strategy (requires `USE_DIETGPU=1` build) | none |
 | UCCL_P2P_COMPRESS_CODEC | Compression codec: `dietgpu` or `nfh` (NFH requires a `USE_NFH=1` build; bfloat16 only) | dietgpu, or nfh in a build without DietGPU |
-| UCCL_P2P_DECOMPRESS_MAX_BYTES | Limit on the GPU memory used for compressed writes received. Each sending connection takes one buffer of `UCCL_P2P_COMPRESS_BUFFER_BYTES` for the life of the process; the first is preallocated. A sender that gets none writes uncompressed, and its `reg_compress_only` writes fail | `UCCL_P2P_COMPRESS_BUFFER_BYTES` (one sender, 2 GiB) |
+| UCCL_P2P_DECOMPRESS_MAX_BYTES | Limit on the GPU memory used for compressed writes received. Each active sending peer holds one `UCCL_P2P_COMPRESS_BUFFER_BYTES` buffer until its receive connection is released. The process preallocates one buffer and reuses it across connections on the codec GPU. A sender that gets none writes uncompressed, and its `reg_compress_only` writes fail | `UCCL_P2P_COMPRESS_BUFFER_BYTES` (one sender, 2 GiB) |
 | UCCL_RDMA_ADAPTIVE_SLEEP | Enable adaptive sleeping on proxy threads, by putting the proxy threads into a sleeping state if there have been no new work requests / RDMA completion events after 120s. | null |
 
 `UCCL_P2P_COMPRESS_STRATEGY` accepted values:
