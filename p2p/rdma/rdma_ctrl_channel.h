@@ -36,7 +36,6 @@ class SendControlChannel : public RDMADataChannel {
   bool noblocking_poll();
 
  private:
-  std::shared_ptr<RegMemBlock> write_meta_local_;
   std::shared_ptr<RemoteMemInfo> write_meta_remote_;
 };
 
@@ -62,6 +61,5 @@ class RecvControlChannel : public RDMADataChannel {
   std::vector<WriteReqMeta> drain_pending_write_metas();
 
  private:
-  std::shared_ptr<RegMemBlock> write_meta_local_;
   std::vector<WriteReqMeta> pending_write_metas_;
 };

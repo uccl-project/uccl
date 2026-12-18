@@ -2,7 +2,6 @@
 #include "common.h"
 #include "memory_allocator.h"
 #include "util/gpu_rt.h"
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -141,6 +140,8 @@ class ICompressorBackend {
   virtual bool decompress(RemoteMemInfo const& input, RegMemBlock& output,
                           FloatType float_type) = 0;
 
+  virtual void drain_decompression() {}
+
   // Queue decompress asynchronously. on_done fires via gpuLaunchHostFunc after
   // the kernel completes; it must not call any GPU APIs.
   virtual void decompress_async(RemoteMemInfo const& input, RegMemBlock& output,
@@ -253,6 +254,10 @@ class DietGPUCompressorBackend : public ICompressorBackend {
   DietGPUCompressorBackend();
   ~DietGPUCompressorBackend() override;
 
+  void drain_decompression() override {
+    if (stream_) GPU_RT_CHECK(gpuStreamSynchronize(stream_));
+  }
+
   std::shared_ptr<RegMemBlock> get_compress_buffer() const override;
 
   std::shared_ptr<RegMemBlock> get_decompress_buffer() const override;
@@ -307,6 +312,10 @@ class NFHCompressorBackend : public ICompressorBackend {
  public:
   NFHCompressorBackend();
   ~NFHCompressorBackend() override;
+
+  void drain_decompression() override {
+    if (stream_) GPU_RT_CHECK(gpuStreamSynchronize(stream_));
+  }
 
   std::shared_ptr<RegMemBlock> get_compress_buffer() const override;
 
@@ -393,14 +402,7 @@ class Compressor {
    */
   std::shared_ptr<RegMemBlock> get_decompress_buffer() const;
 
-  /**
-   * @brief Count one more sender that needs a decompression buffer.
-   * @return How many came before it in this process; 0 is given the
-   * preallocated buffer.
-   */
-  size_t claim_decompress_buffer() {
-    return decompress_buffers_claimed_.fetch_add(1);
-  }
+  void drain_decompression() { backend_->drain_decompression(); }
 
   /**
    * @brief Compress a send request's data.
@@ -475,7 +477,6 @@ class Compressor {
 
   ~Compressor();
 
-  std::atomic<size_t> decompress_buffers_claimed_{0};
   std::unique_ptr<ICompressorBackend> backend_;
   std::mutex compress_buffer_mu_;
   // The sending threads and the receive proxy share the backend's stream and

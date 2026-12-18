@@ -97,6 +97,10 @@ class RDMADataChannel {
   uint64_t const get_context_id() const;
   uint32_t get_channel_id() const;
 
+ protected:
+  // The control QP can still access this ring until the base destructor.
+  std::shared_ptr<RegMemBlock> write_meta_local_;
+
  private:
   // ── Constants ──────────────────────────────────────────────────────────────
   static constexpr uint64_t kAckSignalMarker = 0xACCAFEFEull;

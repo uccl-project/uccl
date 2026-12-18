@@ -135,7 +135,8 @@ class SendConnection : public RDMAConnection {
   // ── Compression setup ──────────────────────────────────────────────────────
   void set_remote_decompress_buf(RemoteMemInfo const& m);
 
-  void set_local_ack_ring(std::shared_ptr<RegMemBlock> ring);
+  void set_local_compression_buffers(std::shared_ptr<RegMemBlock> ring,
+                                     std::shared_ptr<RegMemBlock> buffer);
 
   // ── Completion ─────────────────────────────────────────────────────────────
   bool check_completion(int64_t wr_id);
@@ -153,6 +154,9 @@ class SendConnection : public RDMAConnection {
 
  private:
   // ── Members ────────────────────────────────────────────────────────────────
+  // Destroy the control QP before releasing the peer's ACK target.
+  std::shared_ptr<RegMemBlock> ack_ring_;
+  std::shared_ptr<RegMemBlock> compress_buffer_;
   std::shared_ptr<SendControlChannel> ctrl_channel_;
   mutable std::shared_mutex ctrl_channel_mutex_;
   std::shared_ptr<AtomicBitmapPacketTrackerMultiAck> tracker_;
@@ -167,7 +171,6 @@ class SendConnection : public RDMAConnection {
   std::unordered_map<uint32_t, size_t> cc_send_bytes_;
 
   // Compressed-write state
-  std::shared_ptr<RegMemBlock> ack_ring_;
   RemoteMemInfo remote_decompress_buf_;
   struct PendingCompressed {
     WriteReqMeta meta;
@@ -324,9 +327,8 @@ class RecvConnection : public RDMAConnection {
 
  private:
   // ── Members ────────────────────────────────────────────────────────────────
+  std::shared_ptr<RegMemBlock> decompress_buf_;
   std::shared_ptr<RecvControlChannel> ctrl_channel_;
   std::mutex recv_routine_mu_;
   RemoteMemInfo remote_ack_ring_;  // peer (sender) ack ring — write target
-  // Where this peer alone places compressed data.
-  std::shared_ptr<RegMemBlock> decompress_buf_;
 };
