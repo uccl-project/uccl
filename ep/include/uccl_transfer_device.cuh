@@ -76,6 +76,8 @@ __device__ __forceinline__ void put_nbi_warp(
                                         "WRITE offset (low-latency mode)"));
     cmd.req_rptr = rptr_val >> kWriteAddrShift;
     cmd.req_lptr = lptr_val >> kWriteAddrShift;
+    // `cmd.bytes` is a 24-bit field: a longer put would be cut short silently.
+    EP_DEVICE_ASSERT((bytes_val >> 24) == 0 && "put of 16 MiB or more");
     cmd.bytes = bytes_val;
     cmd.dst_rank = dst_rank;
     if constexpr (use_normal_mode) {
