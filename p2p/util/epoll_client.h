@@ -37,8 +37,10 @@ class EpollClient {
   void stop();
 
   // Get or create a connection to server
-  // Returns connection key (server_ip:port)
-  std::string connect_to_server(std::string const& server_ip, int server_port);
+  // Returns connection key (server_ip:port), or "" if a new connection is not
+  // established within timeout_ms (negative: as long as a blocking connect).
+  std::string connect_to_server(std::string const& server_ip, int server_port,
+                                int timeout_ms = -1);
 
   // Send serialized payload to server with callback for response
   bool send_meta(std::string const& conn_key, std::string const& payload,

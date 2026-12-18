@@ -123,9 +123,11 @@ class RDMAEndpoint {
   std::string const build_oob_connect(uint64_t peer_id, int timeout_ms);
 
   int build_control_channel(std::string const& oob_con, uint64_t peer_id,
+                            std::shared_ptr<SendConnection> const& group,
                             bool sync = true, int timeout_ms = 10000);
 
   bool build_data_channels(std::string const& oob_con, uint64_t peer_id,
+                           std::shared_ptr<SendConnection> const& group,
                            bool sync = true, int timeout_ms = 10000);
 
   uint64_t handle_send_meta_response(std::shared_ptr<RDMADataChannel> channel,
@@ -136,15 +138,9 @@ class RDMAEndpoint {
                     std::string const& client_ip, int client_port);
 
   // ── SendConnection group registry ──────────────────────────────────────────
-  std::shared_ptr<SendConnection> get_or_create_send_group(uint64_t peer_id);
+  std::shared_ptr<SendConnection> new_send_group() const;
 
-  void add_one_send_channel(uint64_t peer_id, uint32_t channel_id,
-                            std::shared_ptr<RDMADataChannel> new_channel);
-
-  void set_send_control_channel(
-      uint64_t peer_id, std::shared_ptr<SendControlChannel>&& ctrl_channel);
-
-  void set_send_compression_peer_meta(uint64_t peer_id,
+  void set_send_compression_peer_meta(SendConnection& group,
                                       MetaInfoToExchange const& peer);
 
   // ── RecvConnection group registry ──────────────────────────────────────────

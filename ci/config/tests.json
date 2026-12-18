@@ -110,6 +110,27 @@
       "command": "python3 -m pytest -q p2p/tests/test_cnrt_staging.py --junitxml=\"$CI_TEST_JUNIT\""
     },
     {
+      "id": "p2p.cpu.connect_attempt",
+      "sources": [
+        "p2p/tests/test_connect_attempt.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_connect_attempt.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
       "id": "p2p.cpu.dmabuf_export",
       "sources": [
         "p2p/tests/test_dmabuf_export.py"

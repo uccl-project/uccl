@@ -1,5 +1,27 @@
 #include "epoll_client.h"
 #include "util/debug.h"
+#include <poll.h>
+
+namespace {
+bool connect_with_timeout(int sock, sockaddr_in const& srv, int timeout_ms) {
+  if (::connect(sock, (sockaddr const*)&srv, sizeof(srv)) == 0) return true;
+  if (errno != EINPROGRESS) return false;
+  pollfd pfd{sock, POLLOUT, 0};
+  int n;
+  do {
+    n = ::poll(&pfd, 1, timeout_ms);
+  } while (n < 0 && errno == EINTR);
+  if (n <= 0) {
+    if (n == 0) errno = ETIMEDOUT;
+    return false;
+  }
+  int err = 0;
+  socklen_t len = sizeof(err);
+  if (getsockopt(sock, SOL_SOCKET, SO_ERROR, &err, &len) < 0) return false;
+  errno = err;
+  return err == 0;
+}
+}  // namespace
 
 EpollClient::EpollClient(int max_events)
     : max_events_(max_events), running_(false) {}
@@ -47,7 +69,7 @@ void EpollClient::stop() {
 }
 
 std::string EpollClient::connect_to_server(std::string const& server_ip,
-                                           int server_port) {
+                                           int server_port, int timeout_ms) {
   std::string conn_key = server_ip + ":" + std::to_string(server_port);
 
   std::lock_guard<std::mutex> lk(conns_mtx_);
@@ -70,14 +92,14 @@ std::string EpollClient::connect_to_server(std::string const& server_ip,
   srv.sin_port = htons(server_port);
   inet_pton(AF_INET, server_ip.c_str(), &srv.sin_addr);
 
-  if (::connect(sock, (sockaddr*)&srv, sizeof(srv)) < 0) {
-    perror("connect");
+  if (make_socket_non_blocking(sock) < 0) {
+    perror("make_socket_non_blocking");
     ::close(sock);
     return "";
   }
 
-  if (make_socket_non_blocking(sock) < 0) {
-    perror("make_socket_non_blocking");
+  if (!connect_with_timeout(sock, srv, timeout_ms)) {
+    perror("connect");
     ::close(sock);
     return "";
   }

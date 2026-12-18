@@ -10,6 +10,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -99,6 +100,42 @@ static bool preserves_reconnected_peer() {
   return retired && sent && reply && count == 1;
 }
 
+// A listener that never accepts drops SYNs once its accept queue is full, so a
+// connect to it can only end by its timeout.
+static bool connect_stops_at_timeout() {
+  int listener = socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t address_len = sizeof(address);
+  if (listener < 0 || bind(listener, (sockaddr*)&address, address_len) ||
+      listen(listener, 0) ||
+      getsockname(listener, (sockaddr*)&address, &address_len))
+    return false;
+  std::vector<int> queued;
+  for (;;) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    make_socket_non_blocking(fd);
+    connect(fd, (sockaddr*)&address, address_len);
+    pollfd ready{fd, POLLOUT, 0};
+    if (poll(&ready, 1, 200) == 0) {
+      close(fd);
+      break;
+    }
+    queued.push_back(fd);
+  }
+  EpollClient client;
+  if (!client.start()) return false;
+  auto start = std::chrono::steady_clock::now();
+  auto key =
+      client.connect_to_server("127.0.0.1", ntohs(address.sin_port), 100);
+  auto elapsed = std::chrono::steady_clock::now() - start;
+  client.stop();
+  for (int fd : queued) close(fd);
+  close(listener);
+  return key.empty() && elapsed < std::chrono::seconds(1);
+}
+
 static void on_timeout(int) {
   static char const message[] = "FAIL: epoll client teardown timed out\n";
   (void)!write(STDERR_FILENO, message, sizeof(message) - 1);
@@ -109,6 +146,7 @@ int main() {
   std::signal(SIGALRM, on_timeout);
   alarm(60);
   if (!preserves_reconnected_peer()) return 1;
+  if (!connect_stops_at_timeout()) return 1;
   constexpr int kRounds = 40;
   constexpr int kConnections = 32;
   EpollClient client;
