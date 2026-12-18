@@ -152,6 +152,27 @@
       "command": "python3 -m pytest -q p2p/tests/test_endpoint_wrapper.py --junitxml=\"$CI_TEST_JUNIT\""
     },
     {
+      "id": "p2p.cpu.connection_release",
+      "sources": [
+        "p2p/tests/test_connection_release.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_connection_release.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
       "id": "p2p.cpu.gpu_ipc_export",
       "sources": [
         "p2p/tests/test_gpu_ipc_export.py"
@@ -1020,6 +1041,32 @@
       "gpus": 2,
       "timeout": 240,
       "command": "bash ci/torchrun.sh p2p/tests/test_ray_api.py",
+      "setup": [
+        "p2p"
+      ]
+    },
+    {
+      "id": "p2p.disconnect_release",
+      "sources": [
+        "p2p/tests/test_disconnect_release.py"
+      ],
+      "tier": "integration",
+      "enabled": true,
+      "targets": [
+        "l4",
+        "gh200",
+        "gb10"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cuda"
+      ],
+      "nodes": 1,
+      "gpus": 1,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_disconnect_release.py --junitxml=\"$CI_TEST_JUNIT\"",
       "setup": [
         "p2p"
       ]
@@ -3938,7 +3985,7 @@
       "nodes": 1,
       "gpus": 1,
       "timeout": 300,
-      "command": "make -C p2p notif_e2e ENABLE_EFA=0 ENABLE_CXI=1 && python3 ci/notification.py",
+      "command": "make -C p2p notif_e2e ENABLE_EFA=0 ENABLE_CXI=1 && python3 ci/notification.py && python3 ci/notification.py relay",
       "setup": [
         "p2p"
       ]

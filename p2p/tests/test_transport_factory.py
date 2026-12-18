@@ -177,6 +177,7 @@ int main() {
 #include <cstdint>
 #include <future>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
@@ -202,11 +203,11 @@ struct Endpoint {
   int local_gpu_idx_ = 0, ep_ = 0;
   std::atomic<uint64_t> next_conn_id_{0};
   std::shared_mutex conn_mu_;
-  std::unordered_map<uint64_t, Conn*> conn_id_to_conn_;
-  bool connect(std::string, int, int, uint64_t&);
-  ~Endpoint() {
-    for (auto const& item : conn_id_to_conn_) delete item.second;
+  std::unordered_map<uint64_t, std::shared_ptr<Conn>> conn_id_to_conn_;
+  std::shared_ptr<Conn> make_conn(Conn* conn) {
+    return std::shared_ptr<Conn>(conn);
   }
+  bool connect(std::string, int, int, uint64_t&);
 };
 """
             + connect
@@ -220,7 +221,7 @@ int main() {
     next_result = {nullptr, fd, 0, 0};
     uint64_t id = UINT64_MAX;
     assert(endpoint.connect("127.0.0.1", 0, 1234, id));
-    auto* saved = endpoint.conn_id_to_conn_.at(id);
+    auto saved = endpoint.conn_id_to_conn_.at(id);
     assert(saved->transport.peer_id == 0);
     assert(saved->port == 1234);
   }

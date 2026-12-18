@@ -558,6 +558,7 @@ void uccl_engine_stop_accept(uccl_engine_t* engine) {
 void uccl_engine_conn_destroy(uccl_conn_t* conn) {
   if (conn) {
     uccl_engine_stop_listener(conn);
+    conn->engine->endpoint->remove_remote_endpoint(conn->conn_id);
     delete conn;
   }
 }
