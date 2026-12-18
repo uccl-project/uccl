@@ -122,15 +122,17 @@ using Clock = std::chrono::steady_clock;
 // Answers the requests of the channel types in `answer` at once and queues
 // the others, in order, as the real client queues callbacks on a connection.
 struct OobClient {
-  std::function<std::string(int)> connect = [](int) { return "peer:1"; };
-  std::vector<int> timeouts;
+  std::function<std::string(Clock::time_point)> connect =
+      [](Clock::time_point) { return "peer:1"; };
+  std::vector<Clock::time_point> deadlines;
   std::vector<Clock::time_point> attempts;
   std::set<std::string> answer = {"control", "data"};
   std::deque<std::function<void(std::string const&)>> late;
-  std::string connect_to_server(std::string const&, int, int timeout_ms) {
-    timeouts.push_back(timeout_ms);
+  std::string connect_to_server(std::string const&, int,
+                                Clock::time_point deadline) {
+    deadlines.push_back(deadline);
     attempts.push_back(Clock::now());
-    return connect(timeout_ms);
+    return connect(deadline);
   }
   bool send_meta(std::string const&, std::string const& payload,
                  std::function<void(std::string const&)> callback) {
@@ -192,36 +194,41 @@ int main() {
   {
     RDMAEndpoint ep;
     auto& oob = *ep.oob_client_;
-    oob.connect = [&](int) { return oob.timeouts.size() == 1 ? "" : "peer:1"; };
+    oob.connect = [&](Clock::time_point) {
+      return oob.deadlines.size() == 1 ? "" : "peer:1";
+    };
     auto start = Clock::now();
     assert(ep.build_oob_connect(0, 20).empty());
-    assert(Clock::now() - start < milliseconds(500));
-    assert(oob.timeouts.size() == 1);
-    assert(oob.timeouts[0] > 0 && oob.timeouts[0] <= 20);
+    auto end = Clock::now();
+    assert(end - start < milliseconds(500));
+    assert(oob.deadlines.size() == 1);
+    assert(oob.deadlines[0] >= start + milliseconds(20) &&
+           oob.deadlines[0] <= end + milliseconds(20));
   }
-  // A connect that would never complete gets only the time left.
+  // A connect that would never complete waits until the call's deadline.
   {
     RDMAEndpoint ep;
     auto& oob = *ep.oob_client_;
-    oob.connect = [](int timeout_ms) {
-      std::this_thread::sleep_for(milliseconds(timeout_ms));
+    oob.connect = [](Clock::time_point deadline) {
+      std::this_thread::sleep_until(deadline);
       return "";
     };
     auto start = Clock::now();
     assert(ep.build_oob_connect(0, 50).empty());
     assert(Clock::now() - start < milliseconds(500));
-    assert(oob.timeouts.size() == 1);
-    assert(oob.timeouts[0] > 0 && oob.timeouts[0] <= 50);
+    assert(oob.deadlines.size() == 1);
   }
-  // A retry still happens while the budget lasts, with what is left of it.
+  // A retry still happens while the budget lasts, with the same deadline.
   {
     RDMAEndpoint ep;
     auto& oob = *ep.oob_client_;
-    oob.connect = [&](int) { return oob.timeouts.size() == 1 ? "" : "peer:1"; };
+    oob.connect = [&](Clock::time_point) {
+      return oob.deadlines.size() == 1 ? "" : "peer:1";
+    };
     assert(ep.build_oob_connect(0, 3000) == "peer:1");
-    assert(oob.timeouts.size() == 2);
+    assert(oob.deadlines.size() == 2);
     assert(oob.attempts[1] - oob.attempts[0] >= milliseconds(1000));
-    assert(oob.timeouts[1] > 0 && oob.timeouts[1] <= 2000);
+    assert(oob.deadlines[1] == oob.deadlines[0]);
   }
 }
 """

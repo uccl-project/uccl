@@ -3,17 +3,31 @@
 #include <poll.h>
 
 namespace {
-bool connect_with_timeout(int sock, sockaddr_in const& srv, int timeout_ms) {
+using Clock = std::chrono::steady_clock;
+
+// Each poll waits only for the time left, so a signal does not restart the
+// wait.
+bool connect_with_deadline(int sock, sockaddr_in const& srv,
+                           Clock::time_point deadline) {
   if (::connect(sock, (sockaddr const*)&srv, sizeof(srv)) == 0) return true;
   if (errno != EINPROGRESS) return false;
   pollfd pfd{sock, POLLOUT, 0};
-  int n;
-  do {
-    n = ::poll(&pfd, 1, timeout_ms);
-  } while (n < 0 && errno == EINTR);
-  if (n <= 0) {
-    if (n == 0) errno = ETIMEDOUT;
-    return false;
+  for (;;) {
+    int timeout_ms = -1;
+    if (deadline != Clock::time_point::max()) {
+      auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      deadline - Clock::now())
+                      .count();
+      if (left <= 0) {
+        errno = ETIMEDOUT;
+        return false;
+      }
+      timeout_ms = static_cast<int>(
+          std::min<int64_t>(left, std::numeric_limits<int>::max()));
+    }
+    int n = ::poll(&pfd, 1, timeout_ms);
+    if (n > 0) break;
+    if (n < 0 && errno != EINTR) return false;
   }
   int err = 0;
   socklen_t len = sizeof(err);
@@ -69,15 +83,22 @@ void EpollClient::stop() {
 }
 
 std::string EpollClient::connect_to_server(std::string const& server_ip,
-                                           int server_port, int timeout_ms) {
+                                           int server_port,
+                                           Clock::time_point deadline) {
   std::string conn_key = server_ip + ":" + std::to_string(server_port);
 
-  std::lock_guard<std::mutex> lk(conns_mtx_);
-  auto it = conns_.find(conn_key);
-  if (it != conns_.end() && it->second.connected) {
-    // Connection already exists and is connected
-    it->second.last_activity = std::chrono::steady_clock::now();
-    return conn_key;
+  // The lock is held only to look up and add the connection, never while
+  // connecting. A call that gets the lock after its deadline fails, so no
+  // connection is returned after the deadline.
+  {
+    std::lock_guard<std::mutex> lk(conns_mtx_);
+    if (Clock::now() >= deadline) return "";
+    auto it = conns_.find(conn_key);
+    if (it != conns_.end() && it->second.connected) {
+      // Connection already exists and is connected
+      it->second.last_activity = std::chrono::steady_clock::now();
+      return conn_key;
+    }
   }
 
   // Create new connection
@@ -98,10 +119,24 @@ std::string EpollClient::connect_to_server(std::string const& server_ip,
     return "";
   }
 
-  if (!connect_with_timeout(sock, srv, timeout_ms)) {
+  if (!connect_with_deadline(sock, srv, deadline)) {
     perror("connect");
     ::close(sock);
     return "";
+  }
+
+  std::lock_guard<std::mutex> lk(conns_mtx_);
+  // stop() may have closed the epoll instance while this call was connecting.
+  if (!running_ || Clock::now() >= deadline) {
+    ::close(sock);
+    return "";
+  }
+  auto it = conns_.find(conn_key);
+  if (it != conns_.end() && it->second.connected) {
+    // Another call connected to this server first.
+    ::close(sock);
+    it->second.last_activity = std::chrono::steady_clock::now();
+    return conn_key;
   }
 
   // Add to epoll

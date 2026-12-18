@@ -401,19 +401,18 @@ std::string const RDMAEndpoint::build_oob_connect(uint64_t peer_id,
   std::shared_ptr<OOBMetaData> ip_port_ptr = item->second;
   auto const deadline =
       std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-  // A failed connect is retried once a second. Each connect and each wait is
-  // cut to the time left, so no attempt starts or ends past the deadline.
+  // A failed connect is retried once a second. Every attempt and every wait
+  // shares this deadline, and connect_to_server fails rather than return a
+  // connection after it.
   for (;;) {
-    auto const left = std::chrono::duration_cast<std::chrono::milliseconds>(
-        deadline - std::chrono::steady_clock::now());
-    if (left.count() <= 0) {
+    if (std::chrono::steady_clock::now() >= deadline) {
       UCCL_LOG(ERROR) << "Timeout connecting to the OOB server "
                       << ip_port_ptr->server_ip << ":"
                       << ip_port_ptr->server_port << " for peer " << peer_id;
       return "";
     }
     std::string oob_con = oob_client_->connect_to_server(
-        ip_port_ptr->server_ip, ip_port_ptr->server_port, left.count());
+        ip_port_ptr->server_ip, ip_port_ptr->server_port, deadline);
     if (!oob_con.empty()) return oob_con;
     std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(
         std::chrono::seconds(1), deadline - std::chrono::steady_clock::now()));
