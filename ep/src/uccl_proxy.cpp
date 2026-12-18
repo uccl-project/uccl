@@ -250,7 +250,6 @@ FifoProxy::FifoProxy(int thread_idx, uintptr_t gpu_buffer_addr,
 
 FifoProxy::~FifoProxy() {
   stop();
-  if (proxy_->listen_fd_ >= 0) close(proxy_->listen_fd_);
   if (atomic_buffer_ptr_) cudaFreeHost(atomic_buffer_ptr_);
 }
 

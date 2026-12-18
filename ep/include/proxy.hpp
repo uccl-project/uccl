@@ -62,6 +62,7 @@ class Proxy {
   };
 
   Proxy(Config const& cfg);
+  ~Proxy();
 
   int get_listen_port() const { return listen_port_; }
 
