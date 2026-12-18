@@ -289,6 +289,8 @@ class RecvConnection : public RDMAConnection {
   // ────────────────────────────────────────────────────
   void set_remote_ack_ring(RemoteMemInfo const& m);
 
+  void set_decompress_buffer(std::shared_ptr<RegMemBlock> buffer);
+
   void handle_compressed_write_arrival(WriteReqMeta const& m);
 
   struct AsyncAckCtx {
@@ -311,4 +313,6 @@ class RecvConnection : public RDMAConnection {
   std::shared_ptr<RecvControlChannel> ctrl_channel_;
   std::mutex recv_routine_mu_;
   RemoteMemInfo remote_ack_ring_;  // peer (sender) ack ring — write target
+  // Where this peer alone places compressed data.
+  std::shared_ptr<RegMemBlock> decompress_buf_;
 };

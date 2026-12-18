@@ -414,8 +414,19 @@ bool SendConnection::post_write_or_read_batch(SendType send_type,
   bool const wait_all_wr_ids = is_efa_transport();
   for (size_t i = 0; i < num_channels; ++i) {
     if (channel_batches[i].empty()) continue;
-    if (unlikely(channel_ptrs[i] == nullptr ||
-                 channel_ptrs[i]->post_raw_batch(channel_batches[i]) != 0)) {
+    size_t posted = 0;
+    int ret = -1;
+    if (likely(channel_ptrs[i] != nullptr)) {
+      // The send queue is full of WRs whose completions have not been polled
+      // yet (e.g. earlier write_async() calls), or the post was interrupted.
+      // Reap completions and post the rest again.
+      while (is_retryable_post_error(
+          ret = channel_ptrs[i]->post_raw_batch(channel_batches[i], posted))) {
+        send_routine();
+        std::this_thread::yield();
+      }
+    }
+    if (unlikely(ret != 0)) {
       UCCL_LOG(FATAL) << "SendConnection::post_write_or_read_batch - failed to "
                          "post channel batch "
                       << (i + 1)
@@ -495,12 +506,6 @@ int64_t SendConnection::submit_request(
     bool immediate) {
   if (!cc_.enabled() && !immediate && g_uccl_batch_post)
     return channel->submit_request(req);
-  if (!cc_.enabled() && g_uccl_batch_post) {
-    // Preserve QP order with smaller WRs queued before this chunk.
-    int ret = channel->flush_batch();
-    if (ret != 0) return ret;
-  }
-
   uint32_t tsc_id = 0;
   size_t bytes = req->get_local_len();
   if (cc_.enabled()) {
@@ -522,8 +527,10 @@ int64_t SendConnection::submit_request(
   int ret;
   for (;;) {
     if (cc_.enabled()) cc_.recordSendTsc(tsc_id);
-    ret = channel->post_request(req);
-    if (ret != ENOMEM && ret != EAGAIN && ret != EINTR) break;
+    // Preserve QP order with smaller WRs queued before this chunk.
+    ret = channel->flush_batch();
+    if (ret == 0) ret = channel->post_request(req);
+    if (!is_retryable_post_error(ret)) break;
     // The rejected WR has no CQE. Retry it without advancing chunk state or
     // reserving another CC credit, and make room by progressing earlier WRs.
     flush_batches();
@@ -558,8 +565,8 @@ void SendConnection::drain_failed_request(int64_t wr_id, size_t posted_chunks) {
   // compression metadata before retiring it, and keep buffers live until DMA
   // completes, including the remote compression arena reservation.
   tracker_->update_expected_ack_count(wr_id, posted_chunks);
-  flush_batches();
   while (!check_completion(wr_id)) {
+    flush_batches();
     send_routine();
     std::this_thread::yield();
   }
@@ -796,6 +803,10 @@ int64_t SendConnection::compress_write_request_split_first(
                                       std::numeric_limits<uint32_t>::max());
 
   uint64_t slot_base = remote_decompress_buf_.addr + arena_offset;
+  // Held until this function returns, by which time the NIC is done with the
+  // buffer. Taken after the arena and ACK slot waits above, which depend on
+  // the peer.
+  auto buffer_lock = Compressor::get_instance().lock_compress_buffer();
   // Phase 1: split into compress_buffer, post to slot_base.
   Compressor::get_instance().compress_split_one_batch(req);
   uint32_t first_seg = req->local_mem->size;
@@ -837,6 +848,15 @@ int64_t SendConnection::compress_write_request_split_first(
                                first_chunks))
     return kPostError;
   tracker_->update_expected_ack_count(wr_id, first_chunks + second_chunks);
+  // The next message overwrites the bytes these WRs are still reading.
+  flush_batches();
+  while (!check_completion(wr_id)) {
+    send_routine();
+    std::this_thread::yield();
+  }
+  // Another thread may have polled every data CQE before the chunk count was
+  // final, in which case nothing else would push the metadata.
+  maybe_push_compressed_meta(wr_id);
   return wr_id;
 }
 
@@ -1006,6 +1026,11 @@ void RecvConnection::set_remote_ack_ring(RemoteMemInfo const& m) {
   remote_ack_ring_ = m;
 }
 
+void RecvConnection::set_decompress_buffer(
+    std::shared_ptr<RegMemBlock> buffer) {
+  decompress_buf_ = std::move(buffer);
+}
+
 void RecvConnection::handle_compressed_write_arrival(WriteReqMeta const& m) {
   UCCL_LOG(INFO, UCCL_RDMA)
       << "RecvConnection::handle_compressed_write_arrival - wr_id=" << m.wr_id
@@ -1013,7 +1038,7 @@ void RecvConnection::handle_compressed_write_arrival(WriteReqMeta const& m) {
       << " compressed_size=" << m.compressed_size
       << " total_uncomp=" << m.total_uncomp_size
       << " float_type=" << m.float_type << " ack_slot=" << m.ack_slot;
-  auto decomp_buf = Compressor::get_instance().get_decompress_buffer();
+  auto decomp_buf = decompress_buf_;
   if (unlikely(!decomp_buf || remote_ack_ring_.length == 0)) {
     UCCL_LOG(WARN) << "handle_compressed_write_arrival: missing infra";
     return;
