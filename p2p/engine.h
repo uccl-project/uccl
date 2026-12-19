@@ -78,7 +78,9 @@ struct Conn {
   // Ordinal of that GPU in this process, or -1 when it is not visible here.
   int remote_gpu_ordinal_ = -1;
   bool is_local_ = false;
-  uint64_t rdma_loopback_conn_id_ = UINT64_MAX;
+  // The transfer fast path reads the ID without taking conn_mu_.
+  std::atomic<uint64_t> rdma_loopback_conn_id_{UINT64_MAX};
+  std::thread::id loopback_dialer_{};  // Guarded by Endpoint::conn_mu_.
 
   ShmRingHandle remote_inbox_;
   bool shm_attached_ = false;
@@ -189,6 +191,7 @@ struct TransferStatus {
   std::shared_ptr<UnifiedTask> task_ptr;
   bool poll_net_ureq{false};
   UcclRequest ureq{};
+  std::shared_ptr<Conn> conn;  // Set with poll_net_ureq: keeps ureq's QPs open.
 };
 
 struct alignas(64) UnifiedTask {
@@ -281,8 +284,14 @@ class Endpoint {
   bool add_remote_endpoint(std::vector<uint8_t> const& metadata,
                            uint64_t& conn_id);
 
-  /* Remove a remote endpoint previously added via add_remote_endpoint. */
+  /* Remove a remote endpoint previously added via add_remote_endpoint. New
+   * transfers on it fail. Its resources are released once the transfers already
+   * in flight have finished; small read_async() and write_async() transfers
+   * finish in poll_async(). */
   bool remove_remote_endpoint(uint64_t conn_id);
+
+  // Call without the GIL. First transfers share one dial per IPC peer.
+  bool connect_loopback(Conn& parent);
 
   /* Accept network and local IPC peers on background threads. accept() and
    * accept_local() may still be called afterwards: they return the peers those
@@ -432,11 +441,12 @@ class Endpoint {
 
   P2PMhandle* get_mhandle(uint64_t mr_id) const;
 
-  Conn* get_conn(uint64_t conn_id) const;
+  // The connection stays open for as long as the result is held.
+  std::shared_ptr<Conn> get_conn(uint64_t conn_id) const;
 
   // get_conn() for network transfers: connections made by connect_local() or
   // accept_local() are refused.
-  Conn* get_net_conn(uint64_t conn_id, char const* op) const;
+  std::shared_ptr<Conn> get_net_conn(uint64_t conn_id, char const* op) const;
 
   GenericEndpoint get_endpoint() const;
 
@@ -457,7 +467,9 @@ class Endpoint {
   std::atomic<uint64_t> next_transfer_id_ = 0;
   /* Accessed by both app thread and proxy thread. */
   mutable std::shared_mutex conn_mu_;
-  std::unordered_map<uint64_t, Conn*> conn_id_to_conn_;
+  std::condition_variable_any loopback_cv_;
+  std::unordered_map<uint64_t, std::shared_ptr<Conn>> conn_id_to_conn_;
+  std::shared_ptr<Conn> make_conn(Conn* conn);
   std::unordered_map<uint64_t, uint64_t> conn_id_to_conn_efa_;
   mutable std::shared_mutex mr_mu_;
   std::unordered_map<uint64_t, std::shared_ptr<MR>> mr_id_to_mr_;

@@ -159,7 +159,7 @@ struct Endpoint {
   void send_proxy_thread_func();
   void recv_proxy_thread_func();
   std::shared_mutex conn_mu_, mr_mu_;
-  std::unordered_map<uint64_t, Conn*> conn_id_to_conn_;
+  std::unordered_map<uint64_t, std::shared_ptr<Conn>> conn_id_to_conn_;
   std::unordered_map<uint64_t, std::shared_ptr<MR>> mr_id_to_mr_;
   std::shared_ptr<MR> make_mr(uint64_t, P2PMhandle*);
   bool dereg(uint64_t);
@@ -215,13 +215,13 @@ CHECKS = r"""
 struct Fixture {
   Endpoint endpoint;
   P2PMhandle* handle;
-  Conn first_conn{{1}}, second_conn{{2}};
   SendConnection first, second;
   Fixture() {
     first.transport = second.transport = &endpoint.transport;
     first.label = 1; second.label = 2;
     endpoint.transport.groups = {{1, &first}, {2, &second}};
-    endpoint.conn_id_to_conn_ = {{1, &first_conn}, {2, &second_conn}};
+    for (uint64_t id : {1, 2})
+      endpoint.conn_id_to_conn_[id] = std::make_shared<Conn>(Conn{{id}});
     handle = add_mr(1);
   }
   P2PMhandle* add_mr(uint64_t id) {
@@ -322,6 +322,27 @@ void deregistered_while_queued() {
   assert(f.first.posted_counts.empty());
   backend.finish(state, false);
   assert(a.status->done && !a.status->success);
+}
+void connection_removed_in_flight() {
+  Fixture f;
+  Endpoint::CooperativeProxyBackend backend{f.endpoint, true};
+  auto a = request(TaskType::WRITEV, 1, {4096});
+  bool released = false;
+  f.endpoint.conn_id_to_conn_[1] =
+      std::shared_ptr<Conn>(new Conn{{1}}, [&](Conn* conn) {
+        // A caller that sees the transfer done may expect its QPs closed.
+        assert(!a.status->done);
+        released = true;
+        delete conn;
+      });
+  auto state = backend.prepare(a.task.get());
+  auto posted = backend.post(state, 0, 1);
+  f.endpoint.conn_id_to_conn_.erase(1);
+  for (int i = 0; i < 4; ++i) backend.drive();
+  assert(backend.poll(state, posted.waits[0]) == uccl::ProxyCompletion::Complete);
+  assert(!released);
+  backend.finish(state, true);
+  assert(released && a.status->done && a.status->success);
 }
 void exclusive_barrier() {
   Fixture f;
@@ -468,6 +489,7 @@ int main(int argc, char** argv) {
     case 7: independent_mr_release(); break;
     case 8: shared_mr_between_proxies(); break;
     case 9: production_loop_head_of_line(); break;
+    case 10: connection_removed_in_flight(); break;
     default: return 1;
   }
 }
@@ -523,6 +545,7 @@ class CooperativeProxyAdapterTests(unittest.TestCase):
             "independent MR releases and concurrent registration progress",
             "shared MR pins across proxies and failed pin acquisition",
             "production old/new send loops differ on head-of-line blocking",
+            "removed connection stays open until its request finishes",
         )
         for index, case in enumerate(cases):
             with self.subTest(case=case):

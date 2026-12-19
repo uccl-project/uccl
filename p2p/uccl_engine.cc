@@ -34,6 +34,7 @@ static_assert(sizeof(gpuIpcMemHandle_t) + sizeof(uintptr_t) + sizeof(size_t) +
 
 struct uccl_engine {
   std::unique_ptr<Endpoint> endpoint;
+  std::mutex registration_mu;
   std::thread local_accept_thread;
   std::atomic<bool> local_accept_started{false};
   // Standalone OOB client for cross-process local notifications when the
@@ -59,43 +60,32 @@ typedef struct {
 } fifo_item_t;
 
 typedef struct {
+  uccl_engine_t* owner;
   uint64_t mr_id;
   size_t size;
   IpcTransferInfo ipc_info = {};  // Pre-computed IPC handle for GPU buffers
   bool has_ipc = false;           // True if IPC handle is valid (GPU memory)
 } mem_reg_entry_t;
 
-std::unordered_map<uintptr_t, mem_reg_entry_t> mem_reg_info;
+// Scalar same-process transfers can target a peer engine's registration.
+// Keep one entry per live (engine, mr_id), even for identical base addresses.
+static std::mutex mem_reg_mu;
+static std::unordered_multimap<uintptr_t, mem_reg_entry_t> mem_reg_info;
 
-// Helper function to find the base address and mr_id for any address within a
-// registered region
-bool find_mem_reg(uintptr_t addr, uintptr_t& base_addr, uint64_t& mr_id) {
+static bool get_ipc_info_for_addr(uccl_conn_t const* conn, uintptr_t addr,
+                                  size_t size, IpcTransferInfo& out_info) {
+  std::lock_guard<std::mutex> lock(mem_reg_mu);
   for (auto const& [base, entry] : mem_reg_info) {
-    if (addr >= base && addr < base + entry.size) {
-      base_addr = base;
-      mr_id = entry.mr_id;
-      return true;
-    }
+    if (!conn->same_process && entry.owner != conn->engine) continue;
+    if (!entry.has_ipc || addr < base || addr - base >= entry.size ||
+        size > entry.size - (addr - base))
+      continue;
+    out_info = entry.ipc_info;
+    out_info.offset += addr - base;
+    out_info.size = size;
+    return true;
   }
   return false;
-}
-
-// Look up the pre-computed IpcTransferInfo for any address within a registered
-// GPU buffer region.  Adjusts offset and size to match the requested range.
-// Returns false if the address is not registered or has no IPC handle (e.g.
-// host memory).
-static bool get_ipc_info_for_addr(uintptr_t addr, size_t size,
-                                  IpcTransferInfo& out_info) {
-  uintptr_t base_addr;
-  uint64_t mr_id_unused;
-  if (!find_mem_reg(addr, base_addr, mr_id_unused)) return false;
-  auto const& entry = mem_reg_info.at(base_addr);
-  if (!entry.has_ipc) return false;
-  out_info = entry.ipc_info;
-  // Shift the offset within the IPC allocation to point at the sub-range.
-  out_info.offset += (addr - base_addr);
-  out_info.size = size;
-  return true;
 }
 
 // Deserialize IpcTransferInfo from an opaque buffer.
@@ -143,6 +133,15 @@ uccl_engine_t* uccl_engine_create(int num_cpus, bool in_python) {
 
 void uccl_engine_destroy(uccl_engine_t* engine) {
   if (engine) {
+    {
+      std::lock_guard<std::mutex> lock(mem_reg_mu);
+      for (auto it = mem_reg_info.begin(); it != mem_reg_info.end();) {
+        if (it->second.owner == engine)
+          it = mem_reg_info.erase(it);
+        else
+          ++it;
+      }
+    }
     engine->endpoint.reset();
     delete engine;
   }
@@ -274,11 +273,14 @@ uccl_conn_t* uccl_engine_accept(uccl_engine_t* engine, char* ip_addr_buf,
 int uccl_engine_reg(uccl_engine_t* engine, uintptr_t data, size_t size,
                     uccl_mr_t& mr_id) {
   if (!engine || !data) return -1;
+  // The first registration initializes this endpoint lazily.
+  std::lock_guard<std::mutex> registration(engine->registration_mu);
   bool ok = engine->endpoint->reg((void*)data, size, mr_id);
   if (!ok) {
     return -1;
   }
   mem_reg_entry_t entry;
+  entry.owner = engine;
   entry.mr_id = mr_id;
   entry.size = size;
 
@@ -300,7 +302,8 @@ int uccl_engine_reg(uccl_engine_t* engine, uintptr_t data, size_t size,
     }
   }
 
-  mem_reg_info[data] = entry;
+  std::lock_guard<std::mutex> lock(mem_reg_mu);
+  mem_reg_info.emplace(data, entry);
   return 0;
 }
 
@@ -310,7 +313,8 @@ int uccl_engine_read(uccl_conn_t* conn, uccl_mr_t mr, void const* data,
 
   if (conn->is_local) {
     IpcTransferInfo info;
-    if (!get_ipc_info_for_addr(fifo_item.addr, fifo_item.size, info)) {
+    if (!get_ipc_info_for_addr(conn, fifo_item.addr, fifo_item.size, info)) {
+      if (transfer_id) *transfer_id = 0;
       UCCL_LOG(ERROR) << "Failed to get IPC info";
       return -1;
     }
@@ -413,7 +417,8 @@ int uccl_engine_write(uccl_conn_t* conn, uccl_mr_t mr, void const* data,
     // uses the virtual address directly, while keeping its stream/event
     // optimizations.
     IpcTransferInfo info;
-    if (!get_ipc_info_for_addr(fifo_item.addr, fifo_item.size, info)) {
+    if (!get_ipc_info_for_addr(conn, fifo_item.addr, fifo_item.size, info)) {
+      if (transfer_id) *transfer_id = 0;
       UCCL_LOG(ERROR) << "Failed to get IPC info";
       return -1;
     }
@@ -558,24 +563,35 @@ void uccl_engine_stop_accept(uccl_engine_t* engine) {
 void uccl_engine_conn_destroy(uccl_conn_t* conn) {
   if (conn) {
     uccl_engine_stop_listener(conn);
+    conn->engine->endpoint->remove_remote_endpoint(conn->conn_id);
     delete conn;
   }
 }
 
 void uccl_engine_mr_destroy(uccl_engine_t* engine, uccl_mr_t mr) {
-  for (auto it = mem_reg_info.begin(); it != mem_reg_info.end(); ++it) {
-    if (it->second.mr_id == mr) {
-      engine->endpoint->dereg(mr);
-      mem_reg_info.erase(it);
-      break;
+  if (!engine) return;
+  std::lock_guard<std::mutex> registration(engine->registration_mu);
+  auto const* handle = engine->endpoint->get_mhandle(mr);
+  if (!handle) return;
+  {
+    std::lock_guard<std::mutex> lock(mem_reg_mu);
+    auto [it, end] = mem_reg_info.equal_range(
+        reinterpret_cast<uintptr_t>(handle->registered_addr));
+    for (; it != end; ++it) {
+      if (it->second.owner == engine && it->second.mr_id == mr) {
+        mem_reg_info.erase(it);
+        break;
+      }
     }
   }
+  engine->endpoint->dereg(mr);
 }
 
 int uccl_engine_prepare_fifo(uccl_engine_t* engine, uccl_mr_t mr,
                              void const* data, size_t size, char* fifo_buf) {
   if (!engine || !data || !fifo_buf) return -1;
 
+  std::lock_guard<std::mutex> registration(engine->registration_mu);
   return engine->endpoint->advertise(mr, const_cast<void*>(data), size,
                                      fifo_buf)
              ? 0
@@ -722,10 +738,17 @@ int uccl_engine_get_ipc_info(uccl_engine_t* engine, uintptr_t addr,
   if (!engine || !ipc_buf || !has_ipc) return -1;
   *has_ipc = false;
   if (ipc_disabled()) return 0;
-  auto it = mem_reg_info.find(addr);
-  if (it == mem_reg_info.end()) return -1;
-  if (!it->second.has_ipc) return 0;
-  serialize_ipc_info(it->second.ipc_info, ipc_buf);
+  std::lock_guard<std::mutex> lock(mem_reg_mu);
+  auto [it, end] = mem_reg_info.equal_range(addr);
+  mem_reg_entry_t const* latest = nullptr;
+  for (; it != end; ++it) {
+    auto const& entry = it->second;
+    if (entry.owner == engine && (!latest || entry.mr_id > latest->mr_id))
+      latest = &entry;
+  }
+  if (!latest) return -1;
+  if (!latest->has_ipc) return 0;
+  serialize_ipc_info(latest->ipc_info, ipc_buf);
   *has_ipc = true;
   return 0;
 }

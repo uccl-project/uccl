@@ -48,6 +48,8 @@ struct DirectEndpointOps {
     s->recv_routine();
   }
 
+  static void uccl_remove_peer(std::shared_ptr<T> const& s, uint64_t peer_id) {}
+
   // Called by the receive proxy when its task ring is empty.
   static void uccl_drive_recv_idle(std::shared_ptr<T> const& s) {
     s->recv_routine();

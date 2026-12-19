@@ -64,6 +64,8 @@
         case_macro(2048);                               \
       case 2560:                                        \
         case_macro(2560);                               \
+      case 3584:                                        \
+        case_macro(3584);                               \
       case 4096:                                        \
         case_macro(4096);                               \
       case 5120:                                        \
