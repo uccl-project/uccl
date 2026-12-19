@@ -124,6 +124,32 @@ make FP4_CUDAFLAGS='-gencode arch=compute_103a,code=sm_103a' \
 For a Blackwell GPU with compute capability 12.0, use
 `-gencode arch=compute_120a,code=sm_120a`.
 
+### Planning standard low-latency RDMA scratch
+
+Before creating a process group, use the same UCCL build and dimensions as the
+serving engine. From the repository root, check the engine's candidate token
+limits against a per-rank budget for **RDMA scratch only**:
+
+```sh
+python ep/bench/plan_low_latency.py --hidden 7168 --num-experts 384 --num-ranks 16 \
+  --tokens-per-rank 128 192 208 256 --rdma-budget-bytes 4294967296
+```
+
+With `PER_EXPERT_BATCHING=1`, 192 tokens per rank need 4,238,091,392 bytes.
+The next candidate, 208, needs 4,591,265,408 bytes. The command reads the
+installed size hint and exits with status 2 if no candidate fits. To account
+for uneven headroom, pass one budget per rank. The smallest budget applies to
+the whole group.
+
+First verify that your kernels support the model's hidden size and EP topology,
+that the signaling buffers can hold the required counters, and that the scheduler
+supports each candidate. The size hint checks only the RDMA layout. Apply the
+same token limit to the scheduler and LL dispatch on every rank, then size
+`Buffer` from that limit. The command leaves configuration and allocations
+unchanged. Reserve memory separately for NVL, dispatch outputs and scales,
+model weights, KV cache and workspaces. The deduplicated and alternating LL
+paths use different layouts and size hints.
+
 ## Benchmark
 In `ep` folder, the benchmark can be run with `torchrun`. 
 
