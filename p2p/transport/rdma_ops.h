@@ -17,6 +17,24 @@ struct EndpointOps<RDMAEndpoint> : DirectEndpointOps<RDMAEndpoint> {
     return true;
   }
 
+  static bool uccl_poll_ureq_once(std::shared_ptr<RDMAEndpoint> const& s,
+                                  UcclRequest* ureq) {
+    if (!DirectEndpointOps<RDMAEndpoint>::uccl_poll_ureq_once(s, ureq))
+      return false;
+    ureq->failed = s->send_request_failed(ureq->peer_id, ureq->engine_idx);
+    uccl_saw_cqe_error |= ureq->failed;
+    return true;
+  }
+
+  static bool uccl_check_ureq_once(std::shared_ptr<RDMAEndpoint> const& s,
+                                   UcclRequest* ureq) {
+    if (!DirectEndpointOps<RDMAEndpoint>::uccl_check_ureq_once(s, ureq))
+      return false;
+    ureq->failed = s->send_request_failed(ureq->peer_id, ureq->engine_idx);
+    uccl_saw_cqe_error |= ureq->failed;
+    return true;
+  }
+
   static SendConnection* uccl_resolve_send_group(
       std::shared_ptr<RDMAEndpoint> const& s, uint64_t peer_id) {
     return s->get_send_group_raw(peer_id);

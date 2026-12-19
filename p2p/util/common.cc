@@ -127,12 +127,14 @@ std::ostream& operator<<(std::ostream& os, OOBMetaData const& meta) {
   return os;
 }
 
-bool CQMeta::has_imm() const { return op_code == IBV_WC_RECV_RDMA_WITH_IMM; }
+bool CQMeta::has_imm() const {
+  return status == IBV_WC_SUCCESS && op_code == IBV_WC_RECV_RDMA_WITH_IMM;
+}
 
 std::ostream& operator<<(std::ostream& os, CQMeta const& meta) {
   os << "CQMeta{wr_id: " << meta.wr_id << ", op_code: " << meta.op_code
      << ", len: " << meta.len << ", imm: " << meta.imm
-     << ", has_imm: " << (meta.op_code == IBV_WC_RECV_RDMA_WITH_IMM) << "}";
+     << ", has_imm: " << meta.has_imm() << ", status: " << meta.status << "}";
   return os;
 }
 

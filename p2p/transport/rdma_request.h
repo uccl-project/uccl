@@ -60,7 +60,9 @@ static inline int set_request(std::shared_ptr<RDMAEndpoint> const& obj,
   if (wr_id == SendConnection::kPostError) return SendConnection::kPostError;
   ureq->engine_idx = wr_id;
   ureq->peer_id = conn->uccl_conn_id_.peer_id;
-  return ureq->engine_idx;
+  // A status, not the ID: a WR ID uses all 32 bits, so as an int it can read as
+  // a retry or an error.
+  return 0;
 }
 
 // Same as set_request() but skips RDMAEndpoint::write_or_read() (which does a
@@ -101,7 +103,7 @@ static inline int set_request_on_group(SendConnection* send_group, Conn* conn,
     if (wr_id == SendConnection::kPostError) return SendConnection::kPostError;
     if (wr_id < 0) std::this_thread::sleep_for(std::chrono::microseconds(10));
   }
-  ureq->engine_idx = static_cast<int>(wr_id);
+  ureq->engine_idx = wr_id;
   ureq->peer_id = conn->uccl_conn_id_.peer_id;
-  return ureq->engine_idx;
+  return 0;
 }

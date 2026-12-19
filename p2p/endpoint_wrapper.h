@@ -121,6 +121,13 @@ inline bool uccl_check_wr_fast(SendConnection* send_group, int64_t wr_id) {
   return send_group->check_completion(wr_id);
 }
 
+// After uccl_check_wr_fast returned true: whether the transfer failed.
+inline bool uccl_wr_failed(SendConnection* send_group, int64_t wr_id) {
+  bool const failed = send_group->request_failed(wr_id);
+  uccl_saw_cqe_error |= failed;
+  return failed;
+}
+
 inline void uccl_drive_recv(GenericEndpoint const& ep) {
   return std::visit(
       [&](auto const& s) {

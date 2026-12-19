@@ -38,7 +38,13 @@ struct UcclRequest {
   uint32_t engine_idx;
   // Transport-owned completion state, released when polling completes.
   void* context = nullptr;
+  // Set by the transport when polling completes a request that failed.
+  bool failed = false;
 };
+
+// Set when this thread polls a work request that completed in error. A proxy
+// thread clears it before a task and then records it in the TransferStatus.
+inline thread_local bool uccl_saw_cqe_error = false;
 
 struct Mhandle {
   struct ibv_mr* mr;
@@ -185,7 +191,9 @@ struct UnifiedTask;
 
 struct TransferStatus {
   std::atomic<bool> done{false};
-  bool success{true};  // Published by the release store to done.
+  bool success{true};          // Published by the release store to done.
+  bool cqe_error{false};       // Likewise: a work request completed in error.
+  bool failure_logged{false};  // Used by the polling thread only.
   std::shared_ptr<UnifiedTask> task_ptr;
   bool poll_net_ureq{false};
   UcclRequest ureq{};
@@ -417,7 +425,10 @@ class Endpoint {
   /***************************************************/
 
   /* Poll the status of the asynchronous receive. */
-  bool poll_async(uint64_t transfer_id, bool* is_done);
+  // A finished transfer is released. With keep_cqe_error, one that hit a
+  // completion queue error is kept and reported as not done.
+  bool poll_async(uint64_t transfer_id, bool* is_done,
+                  bool keep_cqe_error = false);
 
   int get_sock_fd(uint64_t conn_id) const;
 
@@ -431,6 +442,8 @@ class Endpoint {
   MR* get_mr(uint64_t mr_id) const;
 
   P2PMhandle* get_mhandle(uint64_t mr_id) const;
+  // Keeps the registration alive across dereg() for as long as it is held.
+  std::shared_ptr<MR> pin_mr(uint64_t mr_id) const;
 
   Conn* get_conn(uint64_t conn_id) const;
 

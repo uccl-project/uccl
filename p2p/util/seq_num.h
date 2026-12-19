@@ -1,6 +1,8 @@
 #pragma once
 #include <atomic>
 #include <bitset>
+#include <mutex>
+#include <unordered_set>
 #include <vector>
 
 class BitmapPacketTracker {
@@ -73,22 +75,48 @@ class AtomicBitmapPacketTrackerMultiAck {
   // Packet sizes (for inflight bytes calculation)
   std::vector<std::atomic<size_t>> packet_sizes_;
 
+  // Seq_nums with a failed work request. Kept apart from the window slots, so
+  // that an outcome does not depend on how many sends ran before it was read.
+  // Only failures add to it; any_failed_ keeps the lock off the good path.
+  // A QP does not recover from a failed work request, so the set is not
+  // trimmed: a failed message's ID stays until it is reused after 2^32 sends,
+  // or until the endpoint is destroyed.
+  mutable std::mutex failed_mu_;
+  std::unordered_set<uint32_t> failed_ids_;
+  std::atomic<bool> any_failed_{false};
+
+  // Held to move the base, so that no slot is cleared after its reuse.
+  std::mutex slide_mu_;
   std::atomic<uint32_t> base_seq_num_;
   std::atomic<uint32_t> next_seq_num_;
 
  public:
   AtomicBitmapPacketTrackerMultiAck(uint32_t initial_seq = 0);
 
-  // Send a packet with expected number of ACKs required
-  uint32_t send_packet(size_t packet_size = 0, uint32_t expected_ack = 1);
+  // Send a packet with expected number of ACKs required. Returns its seq_num,
+  // or -1 if the window is full.
+  int64_t send_packet(size_t packet_size = 0, uint32_t expected_ack = 1);
 
-  // Acknowledge one “sub-ACK”
-  void acknowledge(uint32_t seq_num);
+  // Take `count` consecutive seq_nums, all or none. Returns the first, or -1 if
+  // the last one would be a full window ahead of the oldest pending seq_num:
+  // such a seq_num would read as acknowledged before it completes. Call
+  // init_packet() for each before posting it.
+  int64_t reserve(uint32_t count);
+  void init_packet(uint32_t seq_num, size_t packet_size,
+                   uint32_t expected_ack = 1);
+
+  // Acknowledge one “sub-ACK”. A failed sub-ACK still counts toward
+  // completion, and marks the whole seq_num as failed.
+  void acknowledge(uint32_t seq_num, bool failed = false);
 
   bool update_expected_ack_count(uint32_t seq_num, uint32_t new_expected_ack);
 
   // Query if fully acked
   bool is_acknowledged(uint32_t seq_num) const;
+
+  // Query if any sub-ACK of seq_num failed. Stays exact after the slot is
+  // reused.
+  bool is_failed(uint32_t seq_num) const;
 
   std::vector<uint32_t> get_unacknowledged_packets() const;
 
@@ -103,5 +131,6 @@ class AtomicBitmapPacketTrackerMultiAck {
   void update_packet_size(uint32_t seq_num, size_t packet_size);
 
  private:
-  void slide_window();
+  // Mark seq_num as fully acknowledged and retire the oldest finished ones.
+  void complete(uint32_t seq_num);
 };

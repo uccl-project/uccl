@@ -19,10 +19,21 @@ STUB = r"""
 struct FifoItem { size_t size = 0; uint64_t addr = 0; };
 struct Conn { struct { uint64_t peer_id = 0; } uccl_conn_id_; };
 struct P2PMhandle {};
-struct UcclRequest {};
+struct UcclRequest { bool failed = false; };
 struct SendConnection {};
 inline bool inside_python = false;
 inline int allocations = 0;
+// The fail_request-th request polled to completion fails (1-based, 0 = none).
+inline int request_count = 0, fail_request = 0;
+// The fail_post-th post is rejected for good, the busy_post-th one only once
+// with the given transient code (1-based, 0 = none).
+constexpr int UCCL_POST_TRANSIENT = -2;
+inline int post_count = 0, fail_post = 0, busy_post = 0, busy_code = 0;
+inline int post_result() {
+  ++post_count;
+  if (post_count == busy_post) return busy_code;
+  return post_count == fail_post ? -3 : 0;
+}
 using CNaddr = uintptr_t;
 constexpr int cnrtSuccess = 0, cnrtMemcpyDevToDev = 0,
     cnrtMemcpyDevToHost = 1, cnrtMemcpyHostToDev = 2;
@@ -52,12 +63,26 @@ class Endpoint {
 };
 inline SendConnection* uccl_resolve_send_group(int, uint64_t) { return nullptr; }
 inline int uccl_write_async_on_group(SendConnection*, Conn*, P2PMhandle*, void*,
-                                    size_t, FifoItem const&, UcclRequest*) { return 0; }
+                                    size_t, FifoItem const&, UcclRequest*) {
+  return post_result();
+}
 inline int uccl_write_async(int, Conn*, P2PMhandle*, void*, size_t,
-                           FifoItem const&, UcclRequest*) { return 0; }
-inline int uccl_read_async(int, Conn*, P2PMhandle*, void*, size_t,
-                          FifoItem const&, UcclRequest*) { return 0; }
-inline bool uccl_poll_ureq_once(int, UcclRequest*) { return true; }
+                           FifoItem const&, UcclRequest*) {
+  return post_result();
+}
+inline int uccl_read_async(int, Conn*, P2PMhandle*, void* buf, size_t size,
+                          FifoItem const&, UcclRequest*) {
+  if (int const rc = post_result()) return rc;
+  if (size == sizeof(uint64_t)) {  // stands in for the peer: ack/ready already set
+    uint64_t const flag = ~uint64_t{0};
+    std::memcpy(buf, &flag, sizeof(flag));
+  }
+  return 0;
+}
+inline bool uccl_poll_ureq_once(int, UcclRequest* ureq) {
+  ureq->failed = (++request_count == fail_request);
+  return true;
+}
 inline void uccl_drive_recv(int) {}
 inline int prepare_fifo_metadata(int, P2PMhandle*, void*, size_t, char*) { return 0; }
 #define UCCL_LOG(...) std::cerr
@@ -99,6 +124,57 @@ int main() {
       assert(allocations == 0 && ep.registered.empty());
     }
   }
+  // A request that completes in error fails the staged transfer, whichever of
+  // its four requests it is (write: data, off/len, seq, ack; read: off/len,
+  // req, ready, data). With none failing the transfer succeeds.
+  for (bool is_write : {true, false}) {
+    for (int fail = 0; fail <= 4; ++fail) {
+      Endpoint ep;
+      uccl::device::NetworkStaging stage(ep);
+      char buffer[8]{};
+      request_count = 0;
+      fail_request = fail;
+      bool ok = is_write ? stage.write(0, buffer, sizeof(buffer), FifoItem{})
+                         : stage.read(0, buffer, sizeof(buffer), FifoItem{});
+      assert(ok == (fail == 0));
+      assert(request_count == (fail == 0 ? 4 : fail));
+      stage.shutdown();
+    }
+  }
+  fail_request = 0;
+  // A rejected post fails the transfer and leaves no request to poll for.
+  for (bool is_write : {true, false}) {
+    for (int fail = 1; fail <= 4; ++fail) {
+      Endpoint ep;
+      uccl::device::NetworkStaging stage(ep);
+      char buffer[8]{};
+      request_count = post_count = 0;
+      fail_post = fail;
+      bool ok = is_write ? stage.write(0, buffer, sizeof(buffer), FifoItem{})
+                         : stage.read(0, buffer, sizeof(buffer), FifoItem{});
+      assert(!ok);
+      assert(post_count == fail && request_count == fail - 1);
+      stage.shutdown();
+    }
+  }
+  fail_post = 0;
+  // A transient rejection is posted again and the transfer succeeds.
+  for (int code : {-1, UCCL_POST_TRANSIENT}) {
+    for (bool is_write : {true, false}) {
+      Endpoint ep;
+      uccl::device::NetworkStaging stage(ep);
+      char buffer[8]{};
+      request_count = post_count = 0;
+      busy_post = 2;
+      busy_code = code;
+      bool ok = is_write ? stage.write(0, buffer, sizeof(buffer), FifoItem{})
+                         : stage.read(0, buffer, sizeof(buffer), FifoItem{});
+      assert(ok);
+      assert(post_count == 5 && request_count == 4);
+      stage.shutdown();
+    }
+  }
+  busy_post = 0;
 }
 """
 
