@@ -647,8 +647,8 @@ struct nfh_encoder {
   int sms = 0, max_grid = 0;
   size_t max_chunks = 0;  // chunks per segment at BMIN
   unsigned long long* d_hist = nullptr;
-  uint32_t *d_slots = nullptr, *d_scratch = nullptr, *d_cnt = nullptr,
-           *d_offl = nullptr, *d_state = nullptr, *d_tab = nullptr;
+  uint32_t *d_workspace = nullptr, *d_cnt = nullptr, *d_offl = nullptr,
+           *d_state = nullptr, *d_tab = nullptr;
   void* d_cub = nullptr;
   size_t cub_bytes = 0;
   uint32_t* h_state = nullptr;
@@ -695,8 +695,7 @@ char const* nfh_error_string(int err) {
 void nfh_encoder_destroy(nfh_encoder* e) {
   if (!e) return;
   cudaFree(e->d_hist);
-  cudaFree(e->d_slots);
-  cudaFree(e->d_scratch);
+  cudaFree(e->d_workspace);
   cudaFree(e->d_cnt);
   cudaFree(e->d_offl);
   cudaFree(e->d_state);
@@ -729,16 +728,17 @@ int nfh_encoder_create(nfh_encoder** out) {
     return fail();
   e->max_grid = std::max(dev_sms, e->sms) * std::max(occ, 1);
   e->max_chunks = SEGV / BMIN;
-  size_t slot_words = 0, scratch_words = 0;
+  // Each chunk needs an output slot and each launched warp needs scratch.
+  // Both use the same chunk size, so their separate maxima need not coexist.
+  size_t workspace_words = 0;
   for (int b = BMIN; b <= BMAX; b <<= 1) {
     size_t chunks = SEGV / b,
            grid = std::min<size_t>(e->max_grid, (chunks + WPB - 1) / WPB);
-    slot_words = std::max(slot_words, chunks * sw_of(b));
-    scratch_words = std::max(scratch_words, grid * WPB * sw_of(b));
+    workspace_words =
+        std::max(workspace_words, (chunks + grid * WPB) * sw_of(b));
   }
   if (cudaMalloc(&e->d_hist, 256 * 8) != cudaSuccess ||
-      cudaMalloc(&e->d_slots, slot_words * 4) != cudaSuccess ||
-      cudaMalloc(&e->d_scratch, scratch_words * 4) != cudaSuccess ||
+      cudaMalloc(&e->d_workspace, workspace_words * 4) != cudaSuccess ||
       cudaMalloc(&e->d_cnt, e->max_chunks * 4) != cudaSuccess ||
       cudaMalloc(&e->d_offl, e->max_chunks * 4) != cudaSuccess ||
       cudaMalloc(&e->d_state, 8) != cudaSuccess ||
@@ -846,13 +846,15 @@ int nfh_encode_begin(nfh_encoder* e, void const* in, size_t n, void* out,
   for (size_t ch0 = 0; ch0 < C; ch0 += seg) {
     size_t nch = std::min<size_t>(seg, C - ch0);
     int g = (int)std::min<size_t>(e->max_grid, (nch + WPB - 1) / WPB);
-    encode_kernel<<<g, WPB * 32, 0, s>>>(x, e->d_tab, B, ch0, nch, e->d_scratch,
-                                         e->d_slots, e->d_cnt);
+    uint32_t* slots = e->d_workspace;
+    uint32_t* scratch = slots + nch * SW;
+    encode_kernel<<<g, WPB * 32, 0, s>>>(x, e->d_tab, B, ch0, nch, scratch,
+                                         slots, e->d_cnt);
     NFH_CK(cub::DeviceScan::ExclusiveSum(e->d_cub, e->cub_bytes, e->d_cnt,
                                          e->d_offl, (int)nch, s));
     compact_kernel<<<launch_grid(e->sms, nch, 8), 256, 0, s>>>(
-        e->d_slots, SW, e->d_cnt, e->d_offl, nch, e->d_state, words,
-        off_out + ch0, max_words, e->d_state + 1);
+        slots, SW, e->d_cnt, e->d_offl, nch, e->d_state, words, off_out + ch0,
+        max_words, e->d_state + 1);
     carry_kernel<<<1, 1, 0, s>>>(e->d_offl, e->d_cnt, nch, e->d_state,
                                  off_out + ch0 + nch);
   }

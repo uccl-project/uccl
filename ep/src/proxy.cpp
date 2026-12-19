@@ -128,13 +128,14 @@ Proxy::Proxy(Config const& cfg) : cfg_(cfg) {
   // Unset (-1) device/NIC ranks fall back to local_rank.
   if (cfg_.device_index < 0) cfg_.device_index = cfg_.local_rank;
   if (cfg_.nic_local_rank < 0) cfg_.nic_local_rank = cfg_.local_rank;
-  // Initialize state tracking for each ring buffer
-  listen_port_ = uccl::create_listen_socket(&listen_fd_);
 #ifndef USE_MSCCLPP_FIFO_BACKEND
   ring_tails_.resize(cfg_.d2h_queues.size(), 0);
   ring_seen_.resize(cfg_.d2h_queues.size(), 0);
 #endif
+  listen_port_ = uccl::create_listen_socket(&listen_fd_);
 }
+
+Proxy::~Proxy() { close(listen_fd_); }
 
 double Proxy::avg_rdma_write_us() const {
   if (kIterations == 0) return 0.0;

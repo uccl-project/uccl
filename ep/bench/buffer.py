@@ -84,12 +84,21 @@ def _require_dtype(name: str, tensor: Optional[torch.Tensor], *dtypes) -> None:
         raise ValueError(f"{name} must be {expected}, got {tensor.dtype}")
 
 
+def _require_packed(name: str, tensor: Optional[torch.Tensor], dtype) -> None:
+    """Low-latency kernels receive sizes and pointers without strides."""
+    _require_dtype(name, tensor, dtype)
+    if tensor is not None and not tensor.is_contiguous():
+        raise ValueError(f"{name} must be contiguous, got strides {tensor.stride()}")
+
+
 class Buffer:
     """
     The core expert-parallel (EP) communication buffers for Mixture of Experts (MoE) model, which supports:
         - high-throughput intranode all-to-all (dispatch and combine, using NVLink)
         - high-throughput internode all-to-all (dispatch and combine, using RDMA and NVLink)
         - low-latency all-to-all (dispatch and combine, using RDMA)
+
+    Low-latency dispatch and combine require contiguous tensors, including routing, output and statistics buffers.
 
     Attributes:
         num_sms: the SMs used in high-throughput kernels.
@@ -413,6 +422,18 @@ class Buffer:
         stream_ptr = int(torch.cuda.current_stream().cuda_stream)
         return EventOverlap(EventHandle(stream_ptr))
 
+    def _ll_recv_hook(self, hook, recv_tensors):
+        if hook is None:
+            return lambda: None
+
+        def receive():
+            return hook()
+
+        # The native hook borrows the buffer and raw tensor pointers until
+        # the receive phase is submitted on the original compute stream.
+        receive._keepalive = (self, recv_tensors)
+        return receive
+
     # noinspection PyTypeChecker
     def low_latency_dispatch(
         self,
@@ -494,14 +515,14 @@ class Buffer:
             event: the event after executing the kernel (valid only if `async_finish` is set).
             hook: the receiving hook function (valid only if `return_recv_hook` is set).
         """
-        _require_dtype("x", x, torch.bfloat16)
-        _require_dtype("topk_idx", topk_idx, torch.int64)
-        _require_dtype(
+        _require_packed("x", x, torch.bfloat16)
+        _require_packed("topk_idx", topk_idx, torch.int64)
+        _require_packed(
             "cumulative_local_expert_recv_stats",
             cumulative_local_expert_recv_stats,
             torch.int32,
         )
-        _require_dtype(
+        _require_packed(
             "dispatch_wait_recv_cost_stats", dispatch_wait_recv_cost_stats, torch.int64
         )
         if use_mxfp8 and (
@@ -635,9 +656,7 @@ class Buffer:
             x.size(1),
             num_experts,
         )
-        tensors_to_record = (
-            x,
-            topk_idx,
+        recv_tensors = (
             packed_recv_x,
             packed_recv_x_scales,
             packed_recv_count,
@@ -645,12 +664,11 @@ class Buffer:
             packed_recv_layout_range,
             packed_recv_x_scales_storage,
             cumulative_local_expert_recv_stats,
+            dispatch_wait_recv_cost_stats,
             packed_recv_x_gs,
         )
-        # The zero-token early-return path returns hook=None; substitute a
-        # no-op so callers can unconditionally invoke hook().
-        if return_recv_hook and hook is None:
-            hook = lambda: None
+        if return_recv_hook:
+            hook = self._ll_recv_hook(hook, recv_tensors)
         if fp4_mode == 1:
             recv_x = (packed_recv_x, packed_recv_x_scales, packed_recv_x_gs)
         elif fp4_mode == 2 or use_fp8:
@@ -661,7 +679,7 @@ class Buffer:
             recv_x,
             packed_recv_count,
             handle,
-            EventOverlap(event, tensors_to_record if async_finish else None),
+            EventOverlap(event, (x, topk_idx, *recv_tensors) if async_finish else None),
             hook,
         )
 
@@ -746,19 +764,16 @@ class Buffer:
                 "with DeepEP and SGLang SBO callers; enabling the overlap kernel path requires "
                 "changes to internode_ll::combine() that will land in a follow-up PR."
             )
-        _require_dtype("x", x, torch.bfloat16)
-        _require_dtype("topk_idx", topk_idx, torch.int64)
-        _require_dtype("topk_weights", topk_weights, torch.float32)
-        _require_dtype("out", out, torch.bfloat16)
-        _require_dtype(
+        _require_packed("topk_idx", topk_idx, torch.int64)
+        _require_packed("topk_weights", topk_weights, torch.float32)
+        _require_packed("out", out, torch.bfloat16)
+        _require_packed(
             "combine_wait_recv_cost_stats", combine_wait_recv_cost_stats, torch.int64
         )
         fp4_mode = {None: 0, "nvfp4": 1, "mxfp4": 2}[use_fp4]
         assert fp4_mode == 0 or not (
             use_logfmt or zero_copy
         ), "use_fp4 excludes use_logfmt and zero_copy"
-        for proxy in self.proxies:
-            proxy.notify_proxy_thread_adaptive_sleeper()
 
         (
             src_info,
@@ -769,6 +784,7 @@ class Buffer:
         ) = handle
         x_for_combine = x
         if zero_copy and self._next_low_latency_combine_buffer is not None:
+            _require_dtype("x", x, torch.bfloat16)
             staged = self._next_low_latency_combine_buffer
             # The caller filled `staged`, so combining `x` instead would send
             # different data without any error. Refuse a mismatch.
@@ -780,6 +796,9 @@ class Buffer:
                     f"shape {tuple(x.shape)}, device {x.device}"
                 )
             x_for_combine = staged
+        _require_packed("x", x_for_combine, torch.bfloat16)
+        for proxy in self.proxies:
+            proxy.notify_proxy_thread_adaptive_sleeper()
         combined_x = (
             out
             if out is not None
@@ -816,20 +835,24 @@ class Buffer:
             combined_x.data_ptr(),
             fp4_mode=int(fp4_mode),
         )
-        tensors_to_record = (
-            x_for_combine,
+        recv_tensors = (
             topk_idx,
             topk_weights,
-            src_info,
-            layout_range,
+            combine_wait_recv_cost_stats,
             combined_x,
         )
-        # See low_latency_dispatch — same zero-token hook=None no-op fix.
-        if return_recv_hook and hook is None:
-            hook = lambda: None
+        if return_recv_hook:
+            hook = self._ll_recv_hook(hook, recv_tensors)
         return (
             combined_x,
-            EventOverlap(event, tensors_to_record if async_finish else None),
+            EventOverlap(
+                event,
+                (
+                    (x_for_combine, src_info, layout_range, *recv_tensors)
+                    if async_finish
+                    else None
+                ),
+            ),
             hook,
         )
 
@@ -855,9 +878,9 @@ class Buffer:
         Returns the same tuple as `low_latency_dispatch`; the handle must be passed to
         `low_latency_combine_dedup`.
         """
-        _require_dtype("x", x, torch.bfloat16)
-        _require_dtype("topk_idx", topk_idx, torch.int64)
-        _require_dtype("topk_weights", topk_weights, torch.float32)
+        _require_packed("x", x, torch.bfloat16)
+        _require_packed("topk_idx", topk_idx, torch.int64)
+        _require_packed("topk_weights", topk_weights, torch.float32)
         for proxy in self.proxies:
             proxy.notify_proxy_thread_adaptive_sleeper()
         num_ranks = self.group.size()
@@ -904,7 +927,6 @@ class Buffer:
             packed_recv_x_scales = packed_recv_x_scales_storage.transpose(1, 2)
             packed_recv_x_scales_ptr = packed_recv_x_scales.data_ptr()
 
-        assert topk_weights.is_contiguous()
         compute_stream_ptr = self._ll_compute_stream_ptr(x.device)
         event, hook = self.runtime.low_latency_dispatch_dedup(
             x.data_ptr(),
@@ -940,10 +962,7 @@ class Buffer:
             dedup_aux,
             (dedup_hdr_ptr, dedup_pos_ptr, dedup_count_ptr),
         )
-        tensors_to_record = (
-            x,
-            topk_idx,
-            topk_weights,
+        recv_tensors = (
             packed_recv_x,
             packed_recv_x_scales,
             packed_recv_count,
@@ -952,13 +971,16 @@ class Buffer:
             packed_recv_x_scales_storage,
             dedup_aux,
         )
-        if return_recv_hook and hook is None:
-            hook = lambda: None
+        if return_recv_hook:
+            hook = self._ll_recv_hook(hook, recv_tensors)
         return (
             (packed_recv_x, packed_recv_x_scales) if use_fp8 else packed_recv_x,
             packed_recv_count,
             handle,
-            EventOverlap(event, tensors_to_record if async_finish else None),
+            EventOverlap(
+                event,
+                (x, topk_idx, topk_weights, *recv_tensors) if async_finish else None,
+            ),
             hook,
         )
 
@@ -979,9 +1001,9 @@ class Buffer:
         With `compress`, rows sent over RDMA use an exact per-row window code (3-bit exponent codes
         plus escapes); the result is bit-identical to the uncompressed combine.
         """
-        _require_dtype("x", x, torch.bfloat16)
-        _require_dtype("topk_idx", topk_idx, torch.int64)
-        _require_dtype("out", out, torch.bfloat16)
+        _require_packed("x", x, torch.bfloat16)
+        _require_packed("topk_idx", topk_idx, torch.int64)
+        _require_packed("out", out, torch.bfloat16)
         for proxy in self.proxies:
             proxy.notify_proxy_thread_adaptive_sleeper()
         (
@@ -1019,8 +1041,8 @@ class Buffer:
             bool(compress),
         )
         tensors_to_record = (x, topk_idx, dedup_aux, combined_x)
-        if return_recv_hook and hook is None:
-            hook = lambda: None
+        if return_recv_hook:
+            hook = self._ll_recv_hook(hook, (topk_idx, combined_x))
         return (
             combined_x,
             EventOverlap(event, tensors_to_record if async_finish else None),

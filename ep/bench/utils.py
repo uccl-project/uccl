@@ -123,48 +123,26 @@ def detect_group_topology(
     }
     all_info = [None] * world
     dist.all_gather_object(all_info, local_info, group=group)
-    same_node = [info for info in all_info if info["node_token"] == node_token]
-
-    if nic_local_rank < 0:
-        raise ValueError(
-            "Could not map CUDA device to UCCL physical GPU rank: "
-            + json.dumps(local_info, sort_keys=True)
-        )
-
-    ranks_by_physical_gpu = {}
-    for info in same_node:
+    # Every rank must reject the same bad mapping before the proxy metadata gather.
+    nodes = {}
+    for info in all_info:
         mapped_rank = info["nic_local_rank"]
         if mapped_rank < 0:
-            continue
-        ranks_by_physical_gpu.setdefault(mapped_rank, []).append(info)
+            raise ValueError(
+                "Could not map CUDA device to UCCL physical GPU rank: "
+                + json.dumps(info, sort_keys=True)
+            )
+        by_gpu = nodes.setdefault(info["node_token"], {})
+        if mapped_rank in by_gpu:
+            raise ValueError(
+                "Duplicate physical GPU rank mapping on node: "
+                + json.dumps({mapped_rank: [by_gpu[mapped_rank], info]}, sort_keys=True)
+            )
+        by_gpu[mapped_rank] = info
 
-    duplicate_physical_ranks = {
-        mapped_rank: infos
-        for mapped_rank, infos in ranks_by_physical_gpu.items()
-        if len(infos) > 1
-    }
-    if duplicate_physical_ranks:
-        raise ValueError(
-            "Duplicate physical GPU rank mapping on node: "
-            + json.dumps(duplicate_physical_ranks, sort_keys=True)
-        )
-
-    node_ranks = [
-        info["rank"]
-        for info in sorted(
-            same_node, key=lambda info: (info["nic_local_rank"], info["rank"])
-        )
-    ]
-    node_local_rank = node_ranks.index(rank)
-
-    token_to_idx = {}
-    for info in all_info:
-        token = info["node_token"]
-        if token not in token_to_idx:
-            token_to_idx[token] = len(token_to_idx)
-
-    node_idx = token_to_idx[node_token]
-    num_nodes = len(token_to_idx)
+    node_local_rank = sorted(nodes[node_token]).index(nic_local_rank)
+    node_idx = list(nodes).index(node_token)
+    num_nodes = len(nodes)
     is_intranode = num_nodes == 1
     return (
         local_rank,
@@ -681,11 +659,9 @@ def initialize_uccl(
     if not is_intranode:
         for proxy in proxies:
             proxy.start_dual()
+        time.sleep(3)
 
-    workers = None
-
-    time.sleep(3)
-    return proxies, workers
+    return proxies, None
 
 
 def destroy_uccl(proxies, workers):

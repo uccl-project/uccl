@@ -101,7 +101,12 @@ class RDMAEndpoint {
 
   // Resolve the SendConnection for a peer_id once so callers can poll many
   // completions without re-acquiring the mutex + map lookup per check.
+  // The pointer is valid until remove_peer().
   SendConnection* get_send_group_raw(uint64_t peer_id);
+
+  // Drops a peer's channel groups, which closes their QPs and CQs. The caller
+  // must have no transfer on them in flight.
+  void remove_peer(uint64_t peer_id);
 
   // ── Polling and batching ───────────────────────────────────────────────────
   // Driven by the engine proxy threads or by explicit poll calls.
@@ -140,6 +145,9 @@ class RDMAEndpoint {
   // ── SendConnection group registry ──────────────────────────────────────────
   std::shared_ptr<SendConnection> new_send_group() const;
 
+  // Throws if the peer has no group.
+  std::shared_ptr<SendConnection> get_send_group(uint64_t peer_id) const;
+
   void set_send_compression_peer_meta(SendConnection& group,
                                       MetaInfoToExchange const& peer);
 
@@ -175,8 +183,9 @@ class RDMAEndpoint {
   std::shared_ptr<RegMemBlock> write_meta_ring_;
   mutable std::shared_mutex accepted_meta_mutex_;
   std::unordered_map<uint64_t, AcceptedMeta> accepted_meta_;
-  std::atomic<int32_t> next_send_peer_id_;
-  std::atomic<int32_t> next_recv_peer_id_;
+  // One counter for connected and accepted peers: both share
+  // peer_oob_conn_keys_, so their ids must not overlap.
+  std::atomic<int32_t> next_peer_id_;
 
   std::atomic<bool> stop_accept_{false};
 };

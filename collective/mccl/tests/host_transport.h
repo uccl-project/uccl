@@ -45,6 +45,8 @@ struct ibv_wc {
   uint64_t wr_id;
   uint32_t imm_data;
   uint32_t qp_num;
+  int status = 0;
+  uint32_t vendor_err = 0;
 };
 struct ibv_cq {
   std::deque<ibv_wc> completions;
@@ -60,6 +62,9 @@ constexpr int IBV_WC_RECV_RDMA_WITH_IMM = 2;
 constexpr int IBV_WC_RDMA_READ = 3;
 constexpr int IBV_WR_RDMA_READ = 4;
 constexpr int IBV_SEND_SIGNALED = 1;
+constexpr int IBV_WC_SUCCESS = 0;
+constexpr int IBV_WC_WR_FLUSH_ERR = 5;
+inline char const* ibv_wc_status_str(int) { return "error"; }
 inline int ibv_poll_cq(ibv_cq* cq, int count, ibv_wc* wcs) {
   ++cq->polls;
   int n = 0;
@@ -76,7 +81,16 @@ inline int ibv_post_send(ibv_qp* qp, ibv_send_wr* wr, ibv_send_wr**) {
   return 0;
 }
 #define UCCL_INIT_CHECK(condition, message) assert(condition)
-#define UCCL_CHECK(condition) assert(condition)
+struct HostCheck {
+  bool ok;
+  ~HostCheck() { assert(ok); }
+  template <class T>
+  HostCheck& operator<<(T const&) {
+    return *this;
+  }
+};
+#define UCCL_CHECK(condition) \
+  HostCheck { static_cast<bool>(condition) }
 inline std::ostringstream host_log;
 #define UCCL_LOG_EP host_log
 #include "util_buffpool.h"
@@ -159,9 +173,12 @@ struct UcclFlow {
   int get_last_rc_size() { return 0; }
 #include "flush_check.inc"
 
-  void deliver_completions() {
+  // A failed completion has no valid opcode, so keeping READ here stands for
+  // the stale value a real CQE may carry.
+  void deliver_completions(int status = IBV_WC_SUCCESS) {
     for (auto const& wr : qp.pending) {
-      cq.completions.push_back({IBV_WC_RDMA_READ, wr.wr_id, 0, qp.qp_num});
+      cq.completions.push_back(
+          {IBV_WC_RDMA_READ, wr.wr_id, 0, qp.qp_num, status});
     }
     qp.pending.clear();
   }
