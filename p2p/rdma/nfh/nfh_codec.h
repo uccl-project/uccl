@@ -40,8 +40,8 @@ typedef struct nfh_decoder nfh_decoder;
 
 // Encoder / decoder state for the current device. Kernel grids are sized for
 // the SMs of the context current at creation (a green context's partition).
-// The encoder owns a fixed workspace (about 300 MB) independent of the
-// message size.
+// The encoder reserves a fixed workspace for the largest combined slot and
+// scratch requirement across chunk sizes, independent of the message size.
 int nfh_encoder_create(nfh_encoder** enc);
 void nfh_encoder_destroy(nfh_encoder* enc);
 int nfh_decoder_create(nfh_decoder** dec);
