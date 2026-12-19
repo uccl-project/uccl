@@ -902,6 +902,30 @@
       ]
     },
     {
+      "id": "p2p.engine_registrations",
+      "sources": [
+        "p2p/tests/scenario_engine_registrations.cc"
+      ],
+      "tier": "integration",
+      "enabled": true,
+      "targets": [
+        "l4"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cuda"
+      ],
+      "nodes": 1,
+      "gpus": 1,
+      "timeout": 60,
+      "command": "g++ -std=c++17 -O2 -Ip2p -Ip2p/util -I\"$CUDA_HOME/include\" p2p/tests/scenario_engine_registrations.cc -Lp2p -luccl_p2p -L\"$CUDA_HOME/lib64\" -lcudart -o \"$CI_ARTIFACTS/engine_registrations\" && UCCL_P2P_TRANSPORT=nccl \"$CI_ARTIFACTS/engine_registrations\"",
+      "setup": [
+        "p2p"
+      ]
+    },
+    {
       "id": "p2p.host_registration_device",
       "sources": [
         "p2p/tests/test_host_registration_device.py"
