@@ -79,6 +79,19 @@ struct FlushFixture {
     assert(ep->flow.cq.completions.empty());
   }
 
+  // test() must not return for a flush whose READ failed; the runner expects
+  // this case to die with SIGABRT.
+  void test_failed_completion() {
+    void* request = nullptr;
+    assert(mcclPluginIflush(&comm, 1, data, sizes, handles, &request) ==
+           mcclSuccess);
+    ep->flow.deliver_completions(IBV_WC_WR_FLUSH_ERR);
+    int done = -1;
+    mcclPluginTest(request, &done, nullptr);
+    std::cerr << "test() returned done=" << done << " for a failed flush\n";
+    std::exit(1);
+  }
+
   void test_recv_consumed() {
     auto available = comm.base.request_pool->size();
     ucclRequest* request = nullptr;
@@ -116,6 +129,8 @@ int main(int argc, char** argv) {
     fixture.run(true, false, false, true);
   else if (test == "recv_consumed")
     fixture.test_recv_consumed();
+  else if (test == "failed")
+    fixture.test_failed_completion();
   else
     assert(false);
   std::cout << test << ": PASS\n";
