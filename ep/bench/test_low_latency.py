@@ -16,6 +16,7 @@ torchrun --nnodes=2 --nproc_per_node=8 --node_rank=1 \
 import argparse
 import random
 import time
+import weakref
 import os
 import torch
 import torch.distributed as dist
@@ -151,6 +152,9 @@ def test_main(
             # Preserve the XOR aggregation behavior at per-label granularity.
             hash_details[label] = hash_details.get(label, 0) ^ hv
 
+    def wait_stats():
+        return torch.zeros((num_ranks, num_ranks), dtype=torch.int64, device="cuda")
+
     for current_x in x_list:
         for return_recv_hook in (False, True):
             for dispatch_use_fp8_case in (False, True):
@@ -172,6 +176,8 @@ def test_main(
                                 cumulative_local_expert_recv_stats = torch.zeros(
                                     (num_local_experts,), dtype=torch.int, device="cuda"
                                 )
+                                stats = wait_stats()
+                                stats_ref = weakref.ref(stats)
                                 (
                                     packed_recv_x,
                                     packed_recv_count,
@@ -187,9 +193,15 @@ def test_main(
                                     round_scale=round_scale,
                                     use_ue8m0=use_ue8m0,
                                     cumulative_local_expert_recv_stats=cumulative_local_expert_recv_stats,
+                                    dispatch_wait_recv_cost_stats=stats,
                                     async_finish=not return_recv_hook,
                                     return_recv_hook=return_recv_hook,
                                 )
+                                del stats
+                                if stats_ref() is None:
+                                    raise RuntimeError(
+                                        "LL dispatch released wait stats before receive"
+                                    )
                                 (
                                     hook()
                                     if return_recv_hook
@@ -345,17 +357,25 @@ def test_main(
                                     dtype=torch.bfloat16,
                                     device="cuda",
                                 )
+                                stats = wait_stats()
+                                stats_ref = weakref.ref(stats)
                                 combined_x, event, hook = buffer.low_latency_combine(
                                     simulated_gemm_x,
                                     topk_idx,
                                     topk_weights,
                                     handle,
                                     use_logfmt=use_logfmt,
+                                    combine_wait_recv_cost_stats=stats,
                                     async_finish=not return_recv_hook,
                                     zero_copy=zero_copy,
                                     return_recv_hook=return_recv_hook,
                                     out=out,
                                 )
+                                del stats
+                                if stats_ref() is None:
+                                    raise RuntimeError(
+                                        "LL combine released wait stats before receive"
+                                    )
                                 (
                                     hook()
                                     if return_recv_hook

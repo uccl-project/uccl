@@ -98,6 +98,15 @@ inline void uccl_drive_send(GenericEndpoint const& ep) {
       ep);
 }
 
+inline void uccl_remove_peer(GenericEndpoint const& ep, uint64_t peer_id) {
+  return std::visit(
+      [&](auto const& s) {
+        using T = std::decay_t<decltype(*s)>;
+        return EndpointOps<T>::uccl_remove_peer(s, peer_id);
+      },
+      ep);
+}
+
 inline void uccl_flush_send(GenericEndpoint const& ep) {
   return std::visit(
       [&](auto const& s) {

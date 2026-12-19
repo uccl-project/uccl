@@ -230,7 +230,10 @@ typedef enum uccl_xfer_state {
 uccl_xfer_state_t uccl_engine_xfer_poll(uccl_conn_t* conn,
                                         uint64_t transfer_id);
 /**
- * Cleanup connection.
+ * Cleanup connection. Its network resources are released once the transfers in
+ * flight on it have finished. Small uccl_engine_read() and uccl_engine_write()
+ * transfers finish in uccl_engine_xfer_status(), which needs this handle, so
+ * poll them to completion first.
  * @param conn          Connection handle to destroy.
  */
 void uccl_engine_conn_destroy(uccl_conn_t* conn);

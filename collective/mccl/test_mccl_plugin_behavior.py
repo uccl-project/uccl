@@ -6,6 +6,7 @@ import os
 import pathlib
 import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
 
@@ -93,7 +94,9 @@ def main():
                     "noop_stale",
                     "last",
                     "recv_consumed",
-                ],
+                ]
+                # HIP flushes synchronously, so there is no READ to fail.
+                + (["failed"] if args.backend != "hip" else []),
             ),
         ):
             executable = tmp / test
@@ -116,7 +119,9 @@ def main():
             for case in cases:
                 command = [str(executable)] + ([case] if case else [])
                 result = subprocess.run(command, timeout=120)
-                if result.returncode:
+                # A failed completion must abort instead of reporting done.
+                expected = -signal.SIGABRT if case == "failed" else 0
+                if result.returncode != expected:
                     failures.append((test, case, result.returncode))
         if failures:
             raise SystemExit(f"Behavior tests failed: {failures}")

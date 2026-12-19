@@ -25,6 +25,7 @@ struct Task {
   size_t fail_after = static_cast<size_t>(-1);
   bool fail_completion = false;
   bool overlaps = false;
+  int conflict_checks = 0;
   size_t posted = 0;
   size_t outstanding = 0;
   int first_post = -1;
@@ -100,6 +101,7 @@ struct Transport {
   }
 
   bool conflicts(Handle const& a, Handle const& b) const {
+    ++b->conflict_checks;
     return a->lane == b->lane || (a->overlaps && b->overlaps);
   }
 
@@ -351,6 +353,42 @@ static void empty_request_preserves_dependencies() {
   }
 }
 
+// conflicts() walks the ranges of both requests, so its cost must not grow with
+// the number of scheduling passes.
+static void dependencies_are_resolved_once() {
+  Scheduler scheduler({4, 4, 1, 8});
+  Transport transport;
+  auto first = make_task(1, 1, 50);
+  auto follow_up = make_task(2, 1, 5);
+  auto independent = make_task(3, 2, 50);
+  CHECK(scheduler.enqueue(first, first->count));
+  CHECK(scheduler.enqueue(follow_up, follow_up->count));
+  CHECK(scheduler.enqueue(independent, independent->count));
+  drain(scheduler, transport);
+  CHECK(follow_up->first_post >= first->finished);
+  CHECK(follow_up->conflict_checks == 1);
+  CHECK(independent->conflict_checks == 2);
+}
+
+// A request with two blockers waits for both, whichever finishes first.
+static void request_waits_for_all_its_blockers() {
+  for (bool overlap_finishes_first : {false, true}) {
+    Scheduler scheduler({8, 4, 1, 8});
+    Transport transport;
+    auto overlapping = make_task(1, 1, 1);
+    auto same_lane = make_task(2, 2, 1);
+    auto last = make_task(3, 2, 1);
+    overlapping->overlaps = last->overlaps = true;
+    (overlap_finishes_first ? same_lane : overlapping)->release = 20;
+    CHECK(scheduler.enqueue(overlapping, overlapping->count));
+    CHECK(scheduler.enqueue(same_lane, same_lane->count));
+    CHECK(scheduler.enqueue(last, last->count));
+    drain(scheduler, transport);
+    CHECK(last->first_post >=
+          std::max(overlapping->finished, same_lane->finished));
+  }
+}
+
 int main() {
   using Test = void (*)();
   std::vector<std::pair<char const*, Test>> tests = {
@@ -373,6 +411,8 @@ int main() {
       {"shutdown drain", stopping_admission_drains_owned_requests},
       {"empty and failed requests", zero_iov_and_immediate_failure_finish_once},
       {"empty request ordering", empty_request_preserves_dependencies},
+      {"dependencies resolved once", dependencies_are_resolved_once},
+      {"several blockers", request_waits_for_all_its_blockers},
   };
   size_t failures = 0;
   for (auto const& test : tests) {
