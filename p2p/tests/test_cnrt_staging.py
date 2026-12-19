@@ -13,6 +13,7 @@ STUB = r"""
 #include <cassert>
 #include <cstring>
 #include <iostream>
+#include <memory>
 #include <unordered_set>
 #include <vector>
 #include "device/cnrt/staging.h"
@@ -40,14 +41,14 @@ class Endpoint {
   int local_gpu_idx_ = 0, ep_ = 0, fail_registration = 0, registration_calls = 0;
   uint64_t next_mr = 0;
   std::unordered_set<uint64_t> registered;
-  Conn connection;
+  std::shared_ptr<Conn> connection = std::make_shared<Conn>();
   P2PMhandle memory;
   bool reg(void*, size_t, uint64_t& id) {
     if (++registration_calls == fail_registration) return false;
     id = ++next_mr; registered.insert(id); return true;
   }
   void dereg(uint64_t id) { assert(registered.erase(id) == 1); }
-  Conn* get_conn(uint64_t) { return &connection; }
+  std::shared_ptr<Conn> get_conn(uint64_t) { return connection; }
   P2PMhandle* get_mhandle(uint64_t id) { return registered.count(id) ? &memory : nullptr; }
 };
 inline SendConnection* uccl_resolve_send_group(int, uint64_t) { return nullptr; }

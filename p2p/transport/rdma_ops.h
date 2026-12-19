@@ -17,6 +17,11 @@ struct EndpointOps<RDMAEndpoint> : DirectEndpointOps<RDMAEndpoint> {
     return true;
   }
 
+  static void uccl_remove_peer(std::shared_ptr<RDMAEndpoint> const& s,
+                               uint64_t peer_id) {
+    s->remove_peer(peer_id);
+  }
+
   static SendConnection* uccl_resolve_send_group(
       std::shared_ptr<RDMAEndpoint> const& s, uint64_t peer_id) {
     return s->get_send_group_raw(peer_id);

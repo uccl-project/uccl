@@ -73,7 +73,7 @@ bool NetworkStaging::ensure_tx() {
 bool NetworkStaging::rdma_blocking(uint64_t conn_id, uint64_t mr_id, void* buf,
                                    size_t size, FifoItem const& item,
                                    bool is_write) {
-  Conn* conn = endpoint_.get_conn(conn_id);
+  auto conn = endpoint_.get_conn(conn_id);
   P2PMhandle* mhandle = endpoint_.get_mhandle(mr_id);
   if (conn == nullptr || mhandle == nullptr) return false;
   UcclRequest ureq = {};
@@ -84,17 +84,17 @@ bool NetworkStaging::rdma_blocking(uint64_t conn_id, uint64_t mr_id, void* buf,
     SendConnection* send_group =
         uccl_resolve_send_group(endpoint_.ep_, conn->uccl_conn_id_.peer_id);
     while ((send_group != nullptr
-                ? uccl_write_async_on_group(send_group, conn, mhandle, buf,
-                                            size, slot, &ureq)
-                : uccl_write_async(endpoint_.ep_, conn, mhandle, buf, size,
-                                   slot, &ureq)) == -1)
+                ? uccl_write_async_on_group(send_group, conn.get(), mhandle,
+                                            buf, size, slot, &ureq)
+                : uccl_write_async(endpoint_.ep_, conn.get(), mhandle, buf,
+                                   size, slot, &ureq)) == -1)
       ;
     while (!done) {
       if (inside_python) check_python_signals();
       if (uccl_poll_ureq_once(endpoint_.ep_, &ureq)) done = true;
     }
   } else {
-    while (uccl_read_async(endpoint_.ep_, conn, mhandle, buf, size, slot,
+    while (uccl_read_async(endpoint_.ep_, conn.get(), mhandle, buf, size, slot,
                            &ureq) == -1)
       ;
     while (!done) {

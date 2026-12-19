@@ -101,7 +101,12 @@ class RDMAEndpoint {
 
   // Resolve the SendConnection for a peer_id once so callers can poll many
   // completions without re-acquiring the mutex + map lookup per check.
+  // The pointer is valid until remove_peer().
   SendConnection* get_send_group_raw(uint64_t peer_id);
+
+  // Drops a peer's channel groups, which closes their QPs and CQs. The caller
+  // must have no transfer on them in flight.
+  void remove_peer(uint64_t peer_id);
 
   // ── Polling and batching ───────────────────────────────────────────────────
   // Driven by the engine proxy threads or by explicit poll calls.
@@ -137,6 +142,9 @@ class RDMAEndpoint {
 
   // ── SendConnection group registry ──────────────────────────────────────────
   std::shared_ptr<SendConnection> get_or_create_send_group(uint64_t peer_id);
+
+  // Throws if the peer has no group.
+  std::shared_ptr<SendConnection> get_send_group(uint64_t peer_id) const;
 
   void add_one_send_channel(uint64_t peer_id, uint32_t channel_id,
                             std::shared_ptr<RDMADataChannel> new_channel);
