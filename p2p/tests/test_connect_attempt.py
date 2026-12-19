@@ -77,8 +77,10 @@ struct SendControlChannel {
   void bind_write_meta_ring(std::shared_ptr<RegMemBlock>,
                             RemoteMemInfo const&) {}
 };
+int live_channels = 0;
 struct RDMADataChannel {
-  RDMADataChannel(std::shared_ptr<RdmaContext>, uint32_t) {}
+  RDMADataChannel(std::shared_ptr<RdmaContext>, uint32_t) { ++live_channels; }
+  ~RDMADataChannel() { --live_channels; }
   std::shared_ptr<ChannelMetaData> get_local_meta() { return nullptr; }
   void establish_channel(ChannelMetaData const&) {}
 };
@@ -101,6 +103,7 @@ struct SendConnection {
   std::shared_ptr<SendControlChannel> ctrl_;
   std::map<uint32_t, std::shared_ptr<RDMADataChannel>> channels_;
 };
+struct RecvConnection {};
 namespace uccl::cc {
 double get_link_bandwidth_bps(void*, char const*) { return 1.0; }
 }
@@ -119,27 +122,46 @@ struct OobServer {
   uint16_t get_port() { return 1; }
 };
 using Clock = std::chrono::steady_clock;
-// Answers the requests of the channel types in `answer` at once and queues
-// the others, in order, as the real client queues callbacks on a connection.
+// As the real client does, queues the callbacks of each connection and gives
+// a response to the oldest one. The peer answers the requests of the channel
+// types in `answer` and leaves the others unanswered.
 struct OobClient {
   std::function<std::string(Clock::time_point)> connect =
       [](Clock::time_point) { return "peer:1"; };
   std::vector<Clock::time_point> deadlines;
   std::vector<Clock::time_point> attempts;
   std::set<std::string> answer = {"control", "data"};
-  std::deque<std::function<void(std::string const&)>> late;
-  std::string connect_to_server(std::string const&, int,
-                                Clock::time_point deadline) {
+  std::map<std::string, std::deque<std::function<void(std::string const&)>>>
+      waiting;
+  int unshared = 0;
+  std::string open(Clock::time_point deadline, bool reuse) {
     deadlines.push_back(deadline);
     attempts.push_back(Clock::now());
-    return connect(deadline);
+    std::string key = connect(deadline);
+    if (key.empty()) return key;
+    if (!reuse) key += "#" + std::to_string(unshared++);
+    waiting[key];
+    return key;
   }
-  bool send_meta(std::string const&, std::string const& payload,
+  std::string connect_to_server(
+      std::string const&, int,
+      Clock::time_point deadline = Clock::time_point::max()) {
+    return open(deadline, true);
+  }
+  std::string connect_unshared(std::string const&, int,
+                               Clock::time_point deadline) {
+    return open(deadline, false);
+  }
+  void disconnect(std::string const& key) { waiting.erase(key); }
+  bool send_meta(std::string const& key, std::string const& payload,
                  std::function<void(std::string const&)> callback) {
-    if (answer.count(payload))
-      callback("");
-    else
-      late.push_back(callback);
+    auto& callbacks = waiting.at(key);
+    callbacks.push_back(callback);
+    if (answer.count(payload)) {
+      auto oldest = callbacks.front();
+      callbacks.pop_front();
+      oldest("");
+    }
     return true;
   }
 };
@@ -151,9 +173,9 @@ class RDMAEndpoint {
   }
   int build_connect(uint64_t peer_id, bool sync = true, int timeout_ms = 10000);
   std::string const build_oob_connect(uint64_t peer_id, int timeout_ms);
-  int build_control_channel(std::string const& oob_con, uint64_t peer_id,
-                            std::shared_ptr<SendConnection> const& group,
-                            bool sync = true, int timeout_ms = 10000);
+  bool build_control_channel(std::string const& oob_con, uint64_t peer_id,
+                             std::shared_ptr<SendConnection> const& group,
+                             bool sync = true, int timeout_ms = 10000);
   bool build_data_channels(std::string const& oob_con, uint64_t peer_id,
                            std::shared_ptr<SendConnection> const& group,
                            bool sync = true, int timeout_ms = 10000);
@@ -163,6 +185,7 @@ class RDMAEndpoint {
   void set_send_compression_peer_meta(SendConnection& group,
                                       MetaInfoToExchange const& peer);
   void send_routine();
+  void remove_peer(uint64_t peer_id);
   void fill_compression_meta(MetaInfoToExchange&) const {}
   std::shared_ptr<RdmaContext> get_context_by_channel_id(uint32_t) const {
     return contexts_[0];
@@ -180,6 +203,9 @@ class RDMAEndpoint {
   mutable std::shared_mutex send_channel_mutex_;
   std::unordered_map<uint64_t, std::shared_ptr<SendConnection>>
       send_channel_groups_;
+  mutable std::shared_mutex recv_channel_mutex_;
+  std::unordered_map<uint64_t, std::shared_ptr<RecvConnection>>
+      recv_channel_groups_;
   std::unordered_map<uint64_t, std::shared_ptr<OOBMetaData>> peer_oob_meta_;
   mutable std::shared_mutex peer_oob_conn_keys_mutex_;
   std::unordered_map<uint64_t, std::string> peer_oob_conn_keys_;
@@ -225,7 +251,7 @@ int main() {
     oob.connect = [&](Clock::time_point) {
       return oob.deadlines.size() == 1 ? "" : "peer:1";
     };
-    assert(ep.build_oob_connect(0, 3000) == "peer:1");
+    assert(ep.build_oob_connect(0, 3000) == "peer:1#0");
     assert(oob.deadlines.size() == 2);
     assert(oob.attempts[1] - oob.attempts[0] >= milliseconds(1000));
     assert(oob.deadlines[1] == oob.deadlines[0]);
@@ -237,8 +263,14 @@ ATTEMPT_CHECKS = r"""
 int main() {
   RDMAEndpoint ep;
   auto& oob = *ep.oob_client_;
-  // Peers 0 and 1 answer the control request but not the data requests,
-  // peers 2 and 3 answer neither, and peer 4 completes the handshake.
+  // Peer 9 was accepted from the same server; its notifications use the
+  // connection that connect_to_server shares.
+  std::string const shared = oob.connect_to_server("ip", 1);
+  ep.peer_oob_conn_keys_[9] = shared;
+
+  // Peers 0 to 3 keep the connection open and leave requests unanswered: 0 and
+  // 1 the data requests, 2 and 3 the control request too. Peer 4, the next
+  // attempt to the same server, gets every response.
   for (uint64_t peer = 0; peer < 5; ++peer) {
     ep.peer_oob_meta_[peer] = ep.peer_oob_meta_[0];
     oob.answer = peer < 2   ? std::set<std::string>{"control"}
@@ -246,20 +278,24 @@ int main() {
                             : std::set<std::string>{"control", "data"};
     assert(ep.build_connect(peer, true, 5) == (peer < 4 ? -1 : 4));
   }
+
+  // The failed attempts kept no group, channel or connection.
+  assert(live_groups == 1 && live_channels == kQpNumPerChannel);
   ep.send_routine();
   assert(polled_groups == 1);
-
-  // The abandoned attempts' responses arrive after they gave up.
-  while (!oob.late.empty()) {
-    oob.late.front()("");
-    oob.late.pop_front();
-  }
-  polled_groups = 0;
-  ep.send_routine();
-  assert(polled_groups == 1 && live_groups == 1);
   auto& group = *ep.send_channel_groups_.at(4);
   assert(group.ctrl_ && group.channels_.size() == kQpNumPerChannel);
-  assert(ep.peer_oob_conn_keys_.size() == 1 && ep.peer_oob_conn_keys_.count(4));
+  std::string const own = ep.peer_oob_conn_keys_.at(4);
+  assert(oob.waiting.size() == 2 && oob.waiting.count(shared) &&
+         oob.waiting.count(own));
+
+  // Removing a peer closes the connection only if it is the peer's own.
+  ep.remove_peer(9);
+  assert(oob.waiting.size() == 2);
+  ep.remove_peer(4);
+  assert(live_groups == 0 && live_channels == 0);
+  assert(oob.waiting.size() == 1 && oob.waiting.count(shared));
+  assert(ep.peer_oob_conn_keys_.empty());
 }
 """
 
@@ -297,12 +333,13 @@ class ConnectAttemptTests(unittest.TestCase):
             ATTEMPT_CHECKS,
             "int RDMAEndpoint::build_connect(",
             "std::string const RDMAEndpoint::build_oob_connect(",
-            "int RDMAEndpoint::build_control_channel(",
+            "bool RDMAEndpoint::build_control_channel(",
             "bool RDMAEndpoint::build_data_channels(",
             "uint64_t RDMAEndpoint::handle_send_meta_response(",
             "std::shared_ptr<SendConnection> RDMAEndpoint::new_send_group(",
             "void RDMAEndpoint::set_send_compression_peer_meta(",
             "void RDMAEndpoint::send_routine() {",
+            "void RDMAEndpoint::remove_peer(",
         )
 
 

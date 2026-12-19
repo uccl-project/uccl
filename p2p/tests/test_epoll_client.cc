@@ -343,6 +343,83 @@ static bool concurrent_connects_keep_one() {
   return !first.empty() && first == second && count == 1 && closed == 1;
 }
 
+// A peer keeps a connection open and leaves its request unanswered.
+// disconnect() destroys the request's callback without running it and leaves
+// the shared connection to the same server open. The peer's response to the
+// next unshared connection reaches that connection's callback; on one
+// connection it would go to the unanswered request's callback, the oldest.
+static bool disconnect_isolates_the_next_connection() {
+  Listener server(8);
+  std::atomic<bool> finish{false};
+  std::thread peer([&] {
+    char frame[8];
+    int shared = accept(server.fd, nullptr, nullptr);
+    int silent = accept(server.fd, nullptr, nullptr);
+    if (recv(silent, frame, 8, MSG_WAITALL) != 8) std::abort();
+    int answered = accept(server.fd, nullptr, nullptr);
+    if (recv(answered, frame, 8, MSG_WAITALL) != 8) std::abort();
+    send(silent, frame, 8, MSG_NOSIGNAL);  // late: the client has closed it
+    send(answered, frame, 8, MSG_NOSIGNAL);
+    while (!finish) std::this_thread::yield();
+    for (int fd : {shared, silent, answered}) close(fd);
+  });
+  EpollClient client;
+  if (!client.start()) std::abort();
+  auto shared = client.connect_to_server("127.0.0.1", server.port);
+  auto first = client.connect_unshared("127.0.0.1", server.port, budget(1000));
+  auto owned = std::make_shared<int>(0);
+  std::atomic<int> first_calls{0}, second_calls{0};
+  bool sent = client.send_meta(
+      first, "ping",
+      [owned, &first_calls](std::string const&) { first_calls++; });
+  client.disconnect(first);
+  bool released = owned.use_count() == 1 && !client.send_meta(first, "ping");
+  auto second = client.connect_unshared("127.0.0.1", server.port, budget(1000));
+  sent = sent && client.send_meta(second, "ping",
+                                  [&](std::string const&) { second_calls++; });
+  auto start = Clock::now();
+  while (second_calls == 0 && ms_since(start) < 2000) std::this_thread::yield();
+  bool ok = sent && released && first_calls == 0 && second_calls == 1 &&
+            !shared.empty() && !first.empty() && !second.empty() &&
+            shared != first && first != second && shared != second &&
+            client.connect_to_server("127.0.0.1", server.port) == shared &&
+            client.get_connection_count() == 2;
+  finish = true;
+  peer.join();
+  client.stop();
+  return ok;
+}
+
+// send_meta() accepts 8 MiB while the peer is not reading, so most of it
+// waits in the client. disconnect() frees the key at once, and the peer still
+// reads every byte before the connection closes.
+static bool disconnect_sends_accepted_bytes() {
+  Listener server(8);
+  std::string const payload(8 << 20, 'x');
+  std::atomic<bool> read_now{false};
+  size_t received = 0;
+  std::thread peer([&] {
+    int fd = accept(server.fd, nullptr, nullptr);
+    while (!read_now) std::this_thread::yield();
+    std::vector<char> buf(1 << 16);
+    for (ssize_t n; (n = recv(fd, buf.data(), buf.size(), 0)) > 0;)
+      received += n;
+    close(fd);
+  });
+  EpollClient client;
+  if (!client.start()) std::abort();
+  auto key = client.connect_unshared("127.0.0.1", server.port, budget(1000));
+  bool sent = client.send_meta(key, payload);
+  client.disconnect(key);
+  bool key_gone = !client.send_meta(key, "ping");
+  read_now = true;
+  peer.join();
+  size_t open = client.get_connection_count();
+  client.stop();
+  return sent && key_gone && received == sizeof(uint32_t) + payload.size() &&
+         open == 0;
+}
+
 static void on_timeout(int) {
   static char const message[] = "FAIL: epoll client teardown timed out\n";
   (void)!write(STDERR_FILENO, message, sizeof(message) - 1);
@@ -359,6 +436,8 @@ int main() {
   if (!late_lock_fails_the_call()) return 1;
   if (!stop_during_connect_adds_nothing()) return 1;
   if (!concurrent_connects_keep_one()) return 1;
+  if (!disconnect_isolates_the_next_connection()) return 1;
+  if (!disconnect_sends_accepted_bytes()) return 1;
   constexpr int kRounds = 40;
   constexpr int kConnections = 32;
   EpollClient client;

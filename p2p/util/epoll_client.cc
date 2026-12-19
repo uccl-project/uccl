@@ -85,6 +85,38 @@ void EpollClient::stop() {
 std::string EpollClient::connect_to_server(std::string const& server_ip,
                                            int server_port,
                                            Clock::time_point deadline) {
+  return open_connection(server_ip, server_port, deadline, true);
+}
+
+std::string EpollClient::connect_unshared(std::string const& server_ip,
+                                          int server_port,
+                                          Clock::time_point deadline) {
+  return open_connection(server_ip, server_port, deadline, false);
+}
+
+void EpollClient::disconnect(std::string const& conn_key) {
+  // The callbacks are destroyed after the lock drops: they can own QPs.
+  decltype(ClientConnection::response_callbacks) dropped;
+  std::lock_guard<std::mutex> lk(conns_mtx_);
+  auto it = conns_.find(conn_key);
+  if (it == conns_.end()) return;
+  dropped.swap(it->second.response_callbacks);
+  if (it->second.out_buf.empty()) {
+    close_connection(conn_key);
+    return;
+  }
+  // send_meta() accepted these bytes, so handle_write() closes the connection
+  // once they are sent. Until then it has a key no caller knows.
+  it->second.connected = false;
+  auto node = conns_.extract(it);
+  node.key() = "closing#" + std::to_string(node.mapped().event_id);
+  events_[node.mapped().event_id] = conns_.insert(std::move(node)).position;
+}
+
+std::string EpollClient::open_connection(std::string const& server_ip,
+                                         int server_port,
+                                         Clock::time_point deadline,
+                                         bool reuse) {
   std::string conn_key = server_ip + ":" + std::to_string(server_port);
 
   // The lock is held only to look up and add the connection, never while
@@ -93,7 +125,7 @@ std::string EpollClient::connect_to_server(std::string const& server_ip,
   {
     std::lock_guard<std::mutex> lk(conns_mtx_);
     if (Clock::now() >= deadline) return "";
-    auto it = conns_.find(conn_key);
+    auto it = reuse ? conns_.find(conn_key) : conns_.end();
     if (it != conns_.end() && it->second.connected) {
       // Connection already exists and is connected
       it->second.last_activity = std::chrono::steady_clock::now();
@@ -131,7 +163,7 @@ std::string EpollClient::connect_to_server(std::string const& server_ip,
     ::close(sock);
     return "";
   }
-  auto it = conns_.find(conn_key);
+  auto it = reuse ? conns_.find(conn_key) : conns_.end();
   if (it != conns_.end() && it->second.connected) {
     // Another call connected to this server first.
     ::close(sock);
@@ -142,6 +174,7 @@ std::string EpollClient::connect_to_server(std::string const& server_ip,
   // Add to epoll
   epoll_event ev{};
   ev.data.u64 = next_event_id_++;
+  if (!reuse) conn_key += "#" + std::to_string(ev.data.u64);
   ev.events = EPOLLIN | EPOLLET | EPOLLOUT;
   if (epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, sock, &ev) < 0) {
     perror("epoll_ctl add");
@@ -343,6 +376,7 @@ void EpollClient::handle_write(std::string const& conn_key) {
       conn.last_activity = std::chrono::steady_clock::now();
     }
   }
+  if (conn.out_buf.empty() && !conn.connected) close_connection(conn_key);
 }
 
 void EpollClient::close_connection(std::string const& conn_key) {

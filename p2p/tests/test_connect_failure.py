@@ -27,30 +27,62 @@ def test_connect_to_silent_peer_fails():
     _run(_ENDPOINT + "s.listen()\nassert not ep.connect(ip, bdf, port)[0]\n")
 
 
+# A relay in front of a real receiver's OOB port.
+_RELAY = (
+    "import socket, struct, threading, time\n"
+    "from uccl import p2p\n"
+    "receiver = p2p.Endpoint(0)\n"
+    "sender = p2p.Endpoint(0)\n"
+    "receiver.start_passive_accept()\n"
+    "ip, port, bdf = receiver.parse_metadata(receiver.get_metadata())\n"
+    "front = socket.create_server(('', 0))\n"
+    "target = ip, bdf, front.getsockname()[1]\n"
+    "def forward(src, dst):\n"
+    "    header = src.recv(4, socket.MSG_WAITALL)\n"
+    "    size, = struct.unpack('!I', header)\n"
+    "    dst.sendall(header + src.recv(size, socket.MSG_WAITALL))\n"
+    "def spawn(target, *args):\n"
+    "    threading.Thread(target=target, args=args, daemon=True).start()\n"
+    "def control_only():\n"
+    "    client = front.accept()[0]\n"
+    "    server = socket.create_connection((ip, port))\n"
+    "    forward(client, server)\n"
+    "    forward(server, client)\n"
+    "    return client\n"
+)
+
+
 def test_connect_to_peer_that_closes_mid_handshake_fails():
-    # A relay passes the control handshake on to a real receiver and closes the
-    # connection instead of answering the data channel requests.
+    # The relay passes the control handshake and closes the connection instead
+    # of answering the data channel requests.
     _run(
-        "import socket, struct, threading, time\n"
-        "from uccl import p2p\n"
-        "receiver = p2p.Endpoint(0)\n"
-        "sender = p2p.Endpoint(0)\n"
-        "ip, port, bdf = receiver.parse_metadata(receiver.get_metadata())\n"
-        "front = socket.create_server(('', 0))\n"
-        "def forward(src, dst):\n"
-        "    header = src.recv(4, socket.MSG_WAITALL)\n"
-        "    size, = struct.unpack('!I', header)\n"
-        "    dst.sendall(header + src.recv(size, socket.MSG_WAITALL))\n"
-        "def relay():\n"
-        "    client = front.accept()[0]\n"
-        "    server = socket.create_connection((ip, port))\n"
-        "    forward(client, server)\n"
-        "    forward(server, client)\n"
+        _RELAY + "def relay():\n"
+        "    client = control_only()\n"
         # Let the sender issue every data channel request first.
         "    time.sleep(1)\n"
         "    client.close()\n"
-        "threading.Thread(target=relay, daemon=True).start()\n"
-        "assert not sender.connect(ip, bdf, front.getsockname()[1])[0]\n"
+        "spawn(relay)\n"
+        "assert not sender.connect(*target)[0]\n"
+    )
+
+
+def test_connect_after_silent_peer_succeeds():
+    # The relay passes the control handshake of its first connection, then
+    # keeps it open and answers nothing more. It passes the next connection
+    # through.
+    _run(
+        _RELAY + "def pump(src, dst):\n"
+        "    while data := src.recv(65536):\n"
+        "        dst.sendall(data)\n"
+        "def relay():\n"
+        "    silent = control_only()\n"
+        "    client = front.accept()[0]\n"
+        "    server = socket.create_connection((ip, port))\n"
+        "    spawn(pump, server, client)\n"
+        "    pump(client, server)\n"
+        "spawn(relay)\n"
+        "assert not sender.connect(*target)[0]\n"
+        "assert sender.connect(*target)[0]\n"
     )
 
 
