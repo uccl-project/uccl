@@ -24,6 +24,7 @@ STUBS = r"""
 
 #define UCCL_LOG(...) std::cerr
 
+struct Conn {};
 struct UnifiedTask {};
 struct UcclRequest { bool failed = false; };
 struct uccl_ep_t {};
