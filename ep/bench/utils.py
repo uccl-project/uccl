@@ -659,11 +659,9 @@ def initialize_uccl(
     if not is_intranode:
         for proxy in proxies:
             proxy.start_dual()
+        time.sleep(3)
 
-    workers = None
-
-    time.sleep(3)
-    return proxies, workers
+    return proxies, None
 
 
 def destroy_uccl(proxies, workers):
