@@ -119,7 +119,9 @@ class _FakeTensor:
     def size(self, dim=None):
         return self.shape if dim is None else self.shape[dim]
 
-    def stride(self, dim):
+    def stride(self, dim=None):
+        if dim is None:
+            return self._strides
         if dim >= len(self._strides):
             raise AssertionError("one-dimensional scale tensor queried for stride(1)")
         return self._strides[dim]
@@ -372,8 +374,12 @@ class _LLTensor(_FakeTensor):
     def __init__(self, shape, *, dtype="bf16", device="cuda:0"):
         super().__init__(shape, dtype=dtype)
         self.device = device
+        self.contiguous = True
         _LLTensor._next_ptr += 0x1000
         self._ptr = _LLTensor._next_ptr
+
+    def is_contiguous(self):
+        return self.contiguous
 
     def data_ptr(self):
         return self._ptr
@@ -611,13 +617,17 @@ _LL_REFUSED = {"bf16": "fp16", "float32": "bf16", "int32": "int64", "int64": "in
     ("method", "name"),
     [(method, name) for method, dtypes in _LL_DTYPES.items() for name in dtypes],
 )
-def test_ll_rejects_wrong_dtype(isolated_deep_ep_import, method, name):
+@pytest.mark.parametrize("invalid", ["dtype", "layout"])
+def test_ll_rejects_invalid_tensor(isolated_deep_ep_import, method, name, invalid):
     deep_ep, buffer, runtime, handle = _ll_setup(
         isolated_deep_ep_import, handle_device="cuda:0"
     )
-    dtypes = dict(_LL_DTYPES[method])
-    dtypes[name] = _LL_REFUSED[dtypes[name]]
+    dtypes = _LL_DTYPES[method]
     kwargs = {arg: _LLTensor((3, 2), dtype=dtype) for arg, dtype in dtypes.items()}
+    if invalid == "dtype":
+        kwargs[name].dtype = _LL_REFUSED[dtypes[name]]
+    else:
+        kwargs[name].contiguous = False
     if "combine" in method:
         kwargs["handle"] = handle
     else:

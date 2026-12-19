@@ -83,6 +83,7 @@ class ProxyScheduler {
   template <class Backend>
   void progress(Backend& backend) {
     if (requests_.empty()) return;
+    resolve_dependencies(backend);
     backend.drive();
 
     for (auto& state : requests_) {
@@ -115,7 +116,7 @@ class ProxyScheduler {
       size_t const index = (start + visit) % count;
       auto& state = requests_[index];
       if (state.failed || state.exclusive_finished) continue;
-      if (blocked(index, backend)) continue;
+      if (!state.blockers.empty()) continue;
 
       if (state.exclusive) {
         // An exclusive request blocks every successor. All predecessors
@@ -166,19 +167,27 @@ class ProxyScheduler {
     size_t inflight = 0;
     bool failed = false;
     bool exclusive_finished = false;
+    bool resolved = false;
+    std::vector<uint64_t> blockers;  // ids of older requests it must wait for
     std::vector<ProxyWait> waits;
   };
 
+  // Dependencies do not change after admission, so compare each new request
+  // with the older ones once. conflicts() walks both requests' ranges, which is
+  // too slow to repeat on every pass.
   template <class Backend>
-  bool blocked(size_t index, Backend& backend) const {
-    for (size_t earlier = 0; earlier < index; ++earlier) {
-      auto const& older = requests_[earlier];
-      auto const& newer = requests_[index];
-      if (older.exclusive || newer.exclusive ||
-          backend.conflicts(older.task, newer.task))
-        return true;
+  void resolve_dependencies(Backend& backend) {
+    for (size_t index = requests_.size(); index-- > 0;) {
+      auto& newer = requests_[index];
+      if (newer.resolved) break;
+      newer.resolved = true;
+      for (size_t earlier = 0; earlier < index; ++earlier) {
+        auto const& older = requests_[earlier];
+        if (older.exclusive || newer.exclusive ||
+            backend.conflicts(older.task, newer.task))
+          newer.blockers.push_back(older.id);
+      }
     }
-    return false;
   }
 
   template <class Backend>
@@ -191,12 +200,18 @@ class ProxyScheduler {
               : (it->failed || it->next == it->total) && it->inflight == 0;
       // Even a zero-IOV request must not publish completion ahead of an
       // earlier request on its connection, or across an exclusive barrier.
-      if (!finished || blocked(index, backend)) {
+      if (!finished || !it->blockers.empty()) {
         ++index;
         continue;
       }
       backend.finish(it->task, !it->failed);
+      uint64_t const id = it->id;
       requests_.erase(it);
+      for (size_t later = index; later < requests_.size(); ++later) {
+        auto& blockers = requests_[later].blockers;
+        blockers.erase(std::remove(blockers.begin(), blockers.end(), id),
+                       blockers.end());
+      }
     }
   }
 
