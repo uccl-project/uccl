@@ -135,7 +135,8 @@ class SendConnection : public RDMAConnection {
 
   // ── Completion ─────────────────────────────────────────────────────────────
   bool check_completion(int64_t wr_id);
-  // True once wr_id has completed and one of its WRs completed in error.
+  // After check_completion() returned true: whether one of wr_id's WRs
+  // completed in error.
   bool request_failed(int64_t wr_id) const;
 
   // ── Polling ────────────────────────────────────────────────────────────────

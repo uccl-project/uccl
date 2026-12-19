@@ -63,8 +63,10 @@ class AtomicBitmapPacketTrackerMultiAck {
  private:
   static constexpr size_t WINDOW_SIZE = 65536;
 
-  // Whether fully acknowledged (true means seq finished)
-  std::vector<std::atomic<bool>> ack_bitmap_;
+  // The seq_num that last completed in each slot. A slot is never cleared, so a
+  // completed seq_num cannot read as pending again while the base moves past
+  // it.
+  std::vector<std::atomic<uint32_t>> acked_seq_;
 
   // Expected ack count per seq_num
   std::vector<std::atomic<uint32_t>> expected_ack_count_;

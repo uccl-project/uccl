@@ -460,7 +460,7 @@ bool SendConnection::check_completion(int64_t wr_id) {
 }
 
 bool SendConnection::request_failed(int64_t wr_id) const {
-  return tracker_->is_acknowledged(wr_id) && tracker_->is_failed(wr_id);
+  return tracker_->is_failed(wr_id);
 }
 
 // ── SendConnection: Polling ──────────────────────────────────────────────────

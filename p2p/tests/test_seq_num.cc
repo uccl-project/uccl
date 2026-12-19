@@ -237,6 +237,43 @@ void a_reused_slot_keeps_its_own_acks() {
   CHECK(lost == 0);
 }
 
+void an_acknowledged_request_never_reads_as_pending_again() {
+  // Of each pair the odd request fails first and the even one retires both. A
+  // poller that saw the odd request complete then reads it again while the base
+  // moves past it, as the code that reports its outcome does.
+  constexpr uint32_t kPairs = 300000;
+  AtomicBitmapPacketTrackerMultiAck tracker(0);
+  std::atomic<uint32_t> failed{0}, seen{0};
+  std::atomic<bool> stop{false};
+  std::thread retire([&] {
+    for (uint32_t i = 0; i < kPairs; ++i) {
+      uint32_t even = tracker.send_packet();
+      uint32_t odd = tracker.send_packet();
+      tracker.acknowledge(odd, /*failed=*/true);
+      failed.store(odd, std::memory_order_release);
+      while (seen.load(std::memory_order_acquire) != odd) {
+      }
+      tracker.acknowledge(even);
+    }
+    stop.store(true);
+  });
+  uint32_t pending_again = 0, successes = 0;
+  for (uint32_t last = 0; !stop.load();) {
+    uint32_t odd = failed.load(std::memory_order_acquire);
+    if (odd == last) {
+      if (odd != 0 && !tracker.is_acknowledged(odd)) ++pending_again;
+      continue;
+    }
+    last = odd;
+    if (!tracker.is_acknowledged(odd)) ++pending_again;
+    if (!tracker.is_failed(odd)) ++successes;
+    seen.store(odd, std::memory_order_release);
+  }
+  retire.join();
+  CHECK(pending_again == 0);
+  CHECK(successes == 0);
+}
+
 int main() {
   using Test = void (*)();
   std::vector<std::pair<char const*, Test>> tests = {
@@ -261,6 +298,8 @@ int main() {
       {"concurrent senders stay inside the window",
        concurrent_senders_stay_inside_the_window},
       {"a reused slot keeps its own acks", a_reused_slot_keeps_its_own_acks},
+      {"an acknowledged request never reads as pending again",
+       an_acknowledged_request_never_reads_as_pending_again},
   };
   size_t failures = 0;
   for (auto const& test : tests) {
