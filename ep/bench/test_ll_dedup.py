@@ -659,8 +659,6 @@ def main(args):
             "combine_rows_bad": rows_bad,
             "seed_diag": seed_diag,
             "zip_rows_not_bit_identical": zip_mismatch if args.compress else None,
-            "combine_pass": worst_diff
-            < ((9e-4 if use_fp8 else 1e-5) if args.dedup_only else 1e-5),
         }
     )
 
@@ -1066,8 +1064,10 @@ def main(args):
         order = [("dedup", run_dedup)]
     if args.compress:
         order.append(("dedupz", partial(run_dedup, compress=True)))
+    uncompressed_ok = worst_diff < (9e-4 if args.dedup_only and use_fp8 else 1e-5)
     for name, fn in order:
         r = dict(results, impl=name)
+        r["combine_pass"] = uncompressed_ok and (name != "dedupz" or zip_mismatch == 0)
         avg_t, min_t, max_t = bench(partial(fn, False))
         r.update(avg_us=avg_t * 1e6, min_us=min_t * 1e6, max_us=max_t * 1e6)
         # Host issue time per step (no sync inside the loop) against wall time
