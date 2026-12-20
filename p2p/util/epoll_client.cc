@@ -108,9 +108,10 @@ void EpollClient::disconnect(std::string const& conn_key) {
   // send_meta() accepted these bytes, so handle_write() closes the connection
   // once they are sent. Until then it has a key no caller knows.
   it->second.connected = false;
+  uint64_t const event_id = it->second.event_id;
   auto node = conns_.extract(it);
-  node.key() = "closing#" + std::to_string(node.mapped().event_id);
-  events_[node.mapped().event_id] = conns_.insert(std::move(node)).position;
+  node.key() = "closing#" + std::to_string(event_id);
+  events_[event_id] = conns_.insert(std::move(node)).position;
 }
 
 std::string EpollClient::open_connection(std::string const& server_ip,
