@@ -24,6 +24,9 @@ PROGRAM = r"""
 #include <memory>
 #include <unordered_map>
 #include <vector>
+#if __has_include("ll_put_limits.hpp")
+#include "ll_put_limits.hpp"  // limits the copied block may assert on
+#endif
 
 #define __host__
 #define __device__
@@ -136,8 +139,9 @@ class LowLatencyWriteImmTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             source, binary = Path(tmp, "test.cpp"), Path(tmp, "test")
             source.write_text(program)
+            flags = ["-std=c++17", f"-I{EP / 'include'}"]
             subprocess.run(
-                [*compiler, "-std=c++17", str(source), "-o", str(binary)], check=True
+                [*compiler, *flags, str(source), "-o", str(binary)], check=True
             )
             # Put the barrier and atomic type bits on a batch tail, then wrap.
             for first in (5, 2**30 - 1, 2**31 - 1, 2**31 + 8191, 2**32 - 2):
