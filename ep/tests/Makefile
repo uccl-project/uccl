@@ -20,7 +20,7 @@ COMMON_OBJ := ../src/common.o
 
 # Binaries
 CUDA_BIN := pcie_bench gpu_to_cpu_bench batched_gpu_to_cpu_bench barrier_concurrent
-HOST_TEST_BIN := rdma_addressing_test
+HOST_TEST_BIN := rdma_addressing_test cpu_wait_test
 INTRANODE_TEST_BIN := intranode_combine_test
 FP4_TEST_BIN := fp4_cvt_test mx_cvt_test mxfp8_block_test ll_block_scaled_test
 # The hardware ue8m0/e2m1 cvt needs an arch- or family-specific target.  Use
@@ -66,11 +66,15 @@ ll_block_scaled_test: ll_block_scaled_test.cu ../src/internode_ll.cu $(wildcard 
 	$(NVCC) $(FP4_CUDAFLAGS) $(CXXFLAGS) --expt-relaxed-constexpr \
 		ll_block_scaled_test.cu ../src/internode_ll.cu -o $@
 
-$(HOST_TEST_BIN): rdma_addressing_test.cpp ../include/rdma_addressing.hpp
+rdma_addressing_test: rdma_addressing_test.cpp ../include/rdma_addressing.hpp
+	$(CXX) $(HOST_TEST_CXXFLAGS) $< -o $@
+
+cpu_wait_test: cpu_wait_test.cpp ../include/cpu_wait.hpp
 	$(CXX) $(HOST_TEST_CXXFLAGS) $< -o $@
 
 test: $(HOST_TEST_BIN)
-	./$(HOST_TEST_BIN)
+	./rdma_addressing_test
+	./cpu_wait_test
 
 clean:
 	rm -f $(CUDA_BIN) $(HOST_TEST_BIN) $(INTRANODE_TEST_BIN) $(FP4_TEST_BIN) $(COMMON_OBJ)
