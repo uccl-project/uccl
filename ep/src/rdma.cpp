@@ -2230,12 +2230,6 @@ static void post_rdma_async_batched_fast_mode(
       wrs[w].next = (w + 1 < wrs.size()) ? &wrs[w + 1] : nullptr;
     }
 
-    // Last WR in the list gets IMM.
-    size_t const last = wrs.size() - 1;
-    uint64_t const batch_tail_wr = wr_ids[k - 1];
-    wrs[last].send_flags |= IBV_SEND_SIGNALED;
-    wrs[last].opcode = IBV_WR_RDMA_WRITE_WITH_IMM;
-    wrs[last].imm_data = htonl(static_cast<uint32_t>(batch_tail_wr));
     ibv_send_wr* bad = nullptr;
     int ret = ibv_post_send(ctx->qp, &wrs[0], &bad);
     if (ret) {
