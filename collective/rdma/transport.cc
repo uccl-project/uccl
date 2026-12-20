@@ -1911,10 +1911,7 @@ RDMAContext::RDMAContext(TimerManager* rto, uint32_t* engine_unacked_bytes,
       engine_unacked_bytes_(engine_unacked_bytes),
       eqds_(eqds),
       io_ctx_(io_ctx),
-      engine_offset_(engine_offset),
-      wheel_({freq_ghz, us_to_cycles(kWheelSlotWidthUs, freq_ghz),
-              us_to_cycles(kWheelHorizonUs, freq_ghz), kBktPoolSize,
-              RDMAFactory::get_factory_dev(dev)->link_bw}) {
+      engine_offset_(engine_offset) {
   int ret;
   auto* factory_dev = RDMAFactory::get_factory_dev(dev);
 
@@ -2060,7 +2057,13 @@ RDMAContext::RDMAContext(TimerManager* rto, uint32_t* engine_unacked_bytes,
   }
 
   // Timing wheel.
-  wheel_.catchup();
+  if (!io_ctx_->bypass_pacing()) {
+    wheel_.emplace(
+        timing_wheel_args_t{freq_ghz, us_to_cycles(kWheelSlotWidthUs, freq_ghz),
+                            us_to_cycles(kWheelHorizonUs, freq_ghz),
+                            kBktPoolSize, factory_dev->link_bw});
+    wheel_->catchup();
+  }
 }
 
 RDMAContext::~RDMAContext() {
@@ -2369,7 +2372,6 @@ bool RDMAContext::senderCC_tx_message(struct ucclRequest* ureq) {
       wr->wr_id = 0;
     bool roce = is_roce();
     {
-      auto wheel = &wheel_;
       uint32_t hdr_overhead;
       if (likely(chunk_size == chunk_size_ && mtu_bytes_ == 4096)) {
         hdr_overhead = roce ? MAX_CHUNK_IB_4096_HDR_OVERHEAD
@@ -2983,7 +2985,7 @@ int RDMAContext::poll_credit_cq(void) {
 }
 
 void RDMAContext::burst_timing_wheel(void) {
-  auto wheel = &wheel_;
+  auto wheel = &*wheel_;
 
   wheel->reap(rdtsc());
 
