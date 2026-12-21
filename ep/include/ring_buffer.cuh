@@ -2,6 +2,7 @@
 #define RING_BUFFER_CUH
 
 #include "common.hpp"
+#include "ll_put_limits.hpp"
 #include "util/gpu_rt.h"
 #include <infiniband/verbs.h>
 #include <atomic>
@@ -104,6 +105,8 @@ static constexpr uint32_t kLLNumTokensMax =
 static constexpr uint32_t kLLNumTokensHighBits = kLLNumTokensBits - 8;  // 5
 static constexpr uint32_t kLLNumTokensHighMask =
     (1u << kLLNumTokensHighBits) - 1;  // 0x1F
+static_assert(kLLNumTokensMax == uccl::kLLPutTokensMax,
+              "ll_put_limits.hpp must match the packed token count field");
 
 __host__ __device__ inline uint16_t pack_ll_expert_slot(uint32_t expert_idx,
                                                         uint32_t num_tokens) {

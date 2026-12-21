@@ -513,18 +513,34 @@ __global__ __launch_bounds__(1024, 1) void dispatch(
             static_cast<size_t>(dst_expert_local_idx) * num_ranks *
                 num_max_dispatch_tokens_per_rank * num_bytes_per_msg +
             rank * num_max_dispatch_tokens_per_rank * num_bytes_per_msg;
-        // Total bytes: all tokens for this expert
-        auto const total_bytes = num_tokens_to_send * num_bytes_per_msg;
-
         __threadfence_system();
 
-        uccl::put_nbi_warp(
-            dst_ptr - reinterpret_cast<uint64_t>(rdma_buffer_ptr),
-            src_ptr - reinterpret_cast<uint64_t>(rdma_buffer_ptr), total_bytes,
-            dst_rank,
-            /*warp_id=*/dst_expert_local_idx,  // NOTE(Yang): for selecting rb.
-            lane_id, /*slot=*/0, d2h_channel_addrs, num_d2h_channel_addrs,
-            false, low_latency_buffer_idx, 0, 0, num_tokens_to_send);
+        // A put command carries its length in 24 bits and its token count in
+        // a field of limited width (13 bits; 12 in the write immediate with
+        // the receiver barrier), so send the batch in pieces that fit both,
+        // each counting the tokens it holds.
+#ifdef USE_RECEIVER_BARRIER
+        constexpr bool kReceiverBarrier = true;
+#else
+        constexpr bool kReceiverBarrier = false;
+#endif
+        auto const max_tokens_per_put = static_cast<int>(
+            uccl::ll_max_tokens_per_put(num_bytes_per_msg, kReceiverBarrier));
+        EP_DEVICE_ASSERT(max_tokens_per_put > 0);
+        for (int first = 0; first < num_tokens_to_send;
+             first += max_tokens_per_put) {
+          auto const num_tokens_in_put =
+              min(num_tokens_to_send - first, max_tokens_per_put);
+          auto const offset = static_cast<size_t>(first) * num_bytes_per_msg;
+          uccl::put_nbi_warp(
+              dst_ptr + offset - reinterpret_cast<uint64_t>(rdma_buffer_ptr),
+              src_ptr + offset - reinterpret_cast<uint64_t>(rdma_buffer_ptr),
+              num_tokens_in_put * num_bytes_per_msg, dst_rank,
+              /*warp_id=*/dst_expert_local_idx,  // NOTE(Yang): for selecting
+                                                 // rb.
+              lane_id, /*slot=*/0, d2h_channel_addrs, num_d2h_channel_addrs,
+              false, low_latency_buffer_idx, 0, 0, num_tokens_in_put);
+        }
       }
     }
     // IPC: already sent in the token loop, nothing to do here
