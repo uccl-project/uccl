@@ -51,7 +51,7 @@ def expert_scale(global_expert):
 def fp8_roundtrip(x, round_scale=False):
     """The dispatch FP8 cast (per 128 channels, scale 448 / amax, or a power
     of two with `round_scale`) and back."""
-    xf = x.float().view(x.size(0), -1, 128)
+    xf = x.float().view(x.size(0), x.size(1) // 128, 128)
     amax = xf.abs().amax(dim=-1, keepdim=True).clamp_min(1e-4)
     if round_scale:
         scale_inv = torch.exp2(torch.ceil(torch.log2(amax * (1.0 / 448.0))))
@@ -507,6 +507,15 @@ def main(args):
             topk_idx[random.randint(0, T - 1), random.randint(0, K - 1)] = -1
         return x, topk_idx, topk_weights
 
+    def check_compressed(y, ids, handle, expected):
+        packed, _, _ = buffer.low_latency_combine_dedup(y, ids, handle, compress=True)
+        return int(
+            (packed.view(torch.int16) != expected.view(torch.int16))
+            .any(dim=1)
+            .sum()
+            .item()
+        )
+
     # Correctness over several routings
     results = {
         "rank": rank,
@@ -546,7 +555,11 @@ def main(args):
             ge = rank * num_local_experts + e
             hit = (all_topk == ge).any(dim=-1)  # [ranks, T]
             count_bad += int(cb[e].item() != int(hit.sum().item()))
-            data = per_token_cast_back(rb[0][e], rb[1][e]) if use_fp8 else rb[e]
+            data = (
+                per_token_cast_back(rb[0][e], rb[1][e].contiguous())
+                if use_fp8
+                else rb[e]
+            )
             for src in range(num_ranks):
                 n, b0 = int(num_b[e, src].item()), int(begin_b[e, src].item())
                 want = torch.nonzero(hit[src]).flatten()
@@ -562,6 +575,8 @@ def main(args):
                     row_bad += int(d > 1e-3)
         yb = simulated_expert_out(rb, H, use_fp8, rank)
         out_b, _, _ = buffer.low_latency_combine_dedup(yb, topk_idx, hb)
+        if args.compress:
+            zip_mismatch += check_compressed(yb, topk_idx, hb, out_b.clone())
         torch.cuda.synchronize()
         ref = combine_reference(x, topk_idx, topk_weights, use_fp8, args.round_scale)
         worst_diff = max(worst_diff, calc_diff(ref, out_b.float()))
@@ -608,16 +623,7 @@ def main(args):
         out_b, _, _ = buffer.low_latency_combine_dedup(yb, topk_idx, hb)
         out_b = out_b.clone()
         if args.compress:
-            out_z, _, _ = buffer.low_latency_combine_dedup(
-                yb, topk_idx, hb, compress=True
-            )
-            torch.cuda.synchronize()
-            zip_mismatch += int(
-                (out_z.view(torch.int16) != out_b.view(torch.int16))
-                .any(dim=1)
-                .sum()
-                .item()
-            )
+            zip_mismatch += check_compressed(yb, topk_idx, hb, out_b)
         torch.cuda.synchronize()
         cm, rm = check_dispatch(a, b, num_ranks, use_fp8)
         count_bad += cm
@@ -653,8 +659,6 @@ def main(args):
             "combine_rows_bad": rows_bad,
             "seed_diag": seed_diag,
             "zip_rows_not_bit_identical": zip_mismatch if args.compress else None,
-            "combine_pass": worst_diff
-            < ((9e-4 if use_fp8 else 1e-5) if args.dedup_only else 1e-5),
         }
     )
 
@@ -819,7 +823,7 @@ def main(args):
             part = (y * w.unsqueeze(-1)).sum(dim=1).to(torch.bfloat16)
             raw_b += part.shape[0] * (16 + 2 * H)
             zip_b += int(zip_bytes(part).sum().item())
-        results["zip_combine_ratio_est"] = zip_b / max(raw_b, 1)
+        results["zip_combine_ratio_est"] = zip_b / raw_b if raw_b else None
 
     ya = None
     if not args.dedup_only:
@@ -852,7 +856,7 @@ def main(args):
         hook()
 
     def run_default(hooks):
-        _, _, h, _, hook = buffer.low_latency_dispatch(
+        received = buffer.low_latency_dispatch(
             x,
             topk_idx,
             T,
@@ -862,14 +866,16 @@ def main(args):
             use_ue8m0=args.ue8m0,
             return_recv_hook=hooks,
         )
-        gemm_then(hook) if hooks else None
-        _, _, hook = buffer.low_latency_combine(
-            ya, topk_idx, topk_weights, h, return_recv_hook=hooks
+        if hooks:
+            gemm_then(received[-1])
+        combined = buffer.low_latency_combine(
+            ya, topk_idx, topk_weights, received[2], return_recv_hook=hooks
         )
-        gemm_then(hook) if hooks else None
+        if hooks:
+            gemm_then(combined[-1])
 
     def run_dedup(hooks, compress=False):
-        _, _, h, _, hook = buffer.low_latency_dispatch_dedup(
+        received = buffer.low_latency_dispatch_dedup(
             x,
             topk_idx,
             topk_weights,
@@ -880,11 +886,13 @@ def main(args):
             use_ue8m0=args.ue8m0,
             return_recv_hook=hooks,
         )
-        gemm_then(hook) if hooks else None
-        _, _, hook = buffer.low_latency_combine_dedup(
-            yb, topk_idx, h, return_recv_hook=hooks, compress=compress
+        if hooks:
+            gemm_then(received[-1])
+        combined = buffer.low_latency_combine_dedup(
+            yb, topk_idx, received[2], return_recv_hook=hooks, compress=compress
         )
-        gemm_then(hook) if hooks else None
+        if hooks:
+            gemm_then(combined[-1])
 
     class TimedRuntime:
         """Delegates to the C++ runtime and times its LL entry points."""
@@ -939,64 +947,34 @@ def main(args):
             if name == "default":
                 buffer.low_latency_combine(ya, topk_idx, topk_weights, h)
             else:
-                buffer.low_latency_combine_dedup(yb, topk_idx, h)
+                buffer.low_latency_combine_dedup(
+                    yb, topk_idx, h, compress=name == "dedupz"
+                )
             t2 = time.perf_counter_ns()
             d_ns += t1 - t0
             c_ns += t2 - t1
         torch.cuda.synchronize()
         buffer.runtime = real_rt
-        rt = {k: v / steps / 1e3 for k, v in timed_rt.ns.items()}
+        suffix = "" if name == "default" else "_dedup"
         return {
             "host_dispatch_call_us": d_ns / steps / 1e3,
             "host_combine_call_us": c_ns / steps / 1e3,
-            "host_runtime_dispatch_us": rt.get(
-                (
-                    "low_latency_dispatch_dedup"
-                    if name == "dedup"
-                    else "low_latency_dispatch"
-                ),
-                0.0,
-            ),
-            "host_runtime_combine_us": rt.get(
-                (
-                    "low_latency_combine_dedup"
-                    if name == "dedup"
-                    else "low_latency_combine"
-                ),
-                0.0,
-            ),
+            "host_runtime_dispatch_us": timed_rt.ns["low_latency_dispatch" + suffix]
+            / steps
+            / 1e3,
+            "host_runtime_combine_us": timed_rt.ns["low_latency_combine" + suffix]
+            / steps
+            / 1e3,
         }
 
-    def profile_host(name, steps=20):
-        """Host-side op and CUDA API times of the dispatch call (rank 0 prints)."""
+    def profile_host(name, fn, steps=20):
+        """Host-side op and CUDA API times for dispatch and combine (rank 0 prints)."""
         from torch.profiler import ProfilerActivity, profile
 
         torch.cuda.synchronize()
         with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
             for _ in range(steps):
-                if name == "default":
-                    _, _, h, _, _ = buffer.low_latency_dispatch(
-                        x,
-                        topk_idx,
-                        T,
-                        E,
-                        use_fp8=use_fp8,
-                        round_scale=args.round_scale,
-                        use_ue8m0=args.ue8m0,
-                    )
-                    buffer.low_latency_combine(ya, topk_idx, topk_weights, h)
-                else:
-                    _, _, h, _, _ = buffer.low_latency_dispatch_dedup(
-                        x,
-                        topk_idx,
-                        topk_weights,
-                        T,
-                        E,
-                        use_fp8=use_fp8,
-                        round_scale=args.round_scale,
-                        use_ue8m0=args.ue8m0,
-                    )
-                    buffer.low_latency_combine_dedup(yb, topk_idx, h)
+                fn(False)
             torch.cuda.synchronize()
         if rank == 0:
             print(
@@ -1086,8 +1064,10 @@ def main(args):
         order = [("dedup", run_dedup)]
     if args.compress:
         order.append(("dedupz", partial(run_dedup, compress=True)))
+    uncompressed_ok = worst_diff < (9e-4 if args.dedup_only and use_fp8 else 1e-5)
     for name, fn in order:
         r = dict(results, impl=name)
+        r["combine_pass"] = uncompressed_ok and (name != "dedupz" or zip_mismatch == 0)
         avg_t, min_t, max_t = bench(partial(fn, False))
         r.update(avg_us=avg_t * 1e6, min_us=min_t * 1e6, max_us=max_t * 1e6)
         # Host issue time per step (no sync inside the loop) against wall time
@@ -1101,7 +1081,7 @@ def main(args):
         r.update(host_issue_us=(t1 - t0) / 50 * 1e6, host_wall_us=(t2 - t0) / 50 * 1e6)
         r.update(host_breakdown(name))
         if args.profile_host:
-            profile_host(name)
+            profile_host(name, fn)
         if args.py_profile:
             import cProfile
             import io
@@ -1216,4 +1196,7 @@ if __name__ == "__main__":
         default=True,
         action=argparse.BooleanOptionalAction,
     )
-    main(parser.parse_args())
+    args = parser.parse_args()
+    if args.dedup_only and args.sustain > 0:
+        parser.error("--sustain compares both paths and requires the default buffer")
+    main(args)
