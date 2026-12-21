@@ -68,7 +68,9 @@ const chineseHref = zhHref ?? chineseCounterpart?.href ?? "/distml/zh/";
         ? `${chapter.data.title} | ${COURSE_TITLE}`
         : `${overview?.title ?? COURSE_TITLE} | UCCL`}
       description={chapter?.data.description ?? overview?.description ?? COURSE_DESCRIPTION}
-      image="/distml/logos/uccl_logo_full.png"
+      imageAlt={language === "zh"
+        ? "GPU 通信、集合通信、机器学习并行、内核融合和加速器互连示意图"
+        : "Diagrams of GPU communication, collectives, ML parallelism, kernel fusion, and accelerator interconnects"}
     />
   </head>
   <body class="distml-course">

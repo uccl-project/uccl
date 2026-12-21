@@ -1,13 +1,15 @@
 ---
+import preview from "../assets/distml-course-landscape.png";
+
 interface Props {
   title: string;
   description: string;
-  image?: string;
+  imageAlt: string;
 }
 
-const { title, description, image = "/distml/logos/uccl_logo_full.png" } = Astro.props;
+const { title, description, imageAlt } = Astro.props;
 const canonicalURL = new URL(Astro.url.pathname, Astro.site);
-const imageURL = new URL(image, Astro.site);
+const imageURL = new URL(preview.src, Astro.site);
 ---
 
 <meta charset="utf-8" />
@@ -24,8 +26,13 @@ const imageURL = new URL(image, Astro.site);
 <meta property="og:title" content={title} />
 <meta property="og:description" content={description} />
 <meta property="og:image" content={imageURL} />
-<meta property="twitter:card" content="summary_large_image" />
-<meta property="twitter:url" content={canonicalURL} />
-<meta property="twitter:title" content={title} />
-<meta property="twitter:description" content={description} />
-<meta property="twitter:image" content={imageURL} />
+<meta property="og:image:type" content="image/png" />
+<meta property="og:image:width" content={String(preview.width)} />
+<meta property="og:image:height" content={String(preview.height)} />
+<meta property="og:image:alt" content={imageAlt} />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:url" content={canonicalURL} />
+<meta name="twitter:title" content={title} />
+<meta name="twitter:description" content={description} />
+<meta name="twitter:image" content={imageURL} />
+<meta name="twitter:image:alt" content={imageAlt} />
