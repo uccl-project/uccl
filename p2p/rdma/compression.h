@@ -2,14 +2,19 @@
 #include "common.h"
 #include "memory_allocator.h"
 #include "util/gpu_rt.h"
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 
 size_t get_min_compress_bytes_from_env();
 extern size_t const& kMinCompressBytes;
 
 size_t get_compress_buffer_bytes_from_env();
 extern size_t const& kCompressBufferSize;
+// Upper bound on the decompression buffers of one process together, one per
+// sending peer. Never less than the preallocated buffer.
+extern size_t const& kDecompressMaxBytes;
 
 enum class CompressStrategy {
   kNone,         // no compression
@@ -368,6 +373,15 @@ class Compressor {
   Compressor& operator=(Compressor&&) = delete;
 
   /**
+   * @brief Take ownership of the compression buffer.
+   *
+   * There is one buffer per process and each message is compressed at its
+   * start, so the lock has to be held from the first kernel that writes a
+   * message until the NIC has read all of it.
+   */
+  std::unique_lock<std::mutex> lock_compress_buffer();
+
+  /**
    * @brief Get the compression buffer.
    * @return Shared pointer to the compression buffer RegMemBlock.
    */
@@ -378,6 +392,15 @@ class Compressor {
    * @return Shared pointer to the decompression buffer RegMemBlock.
    */
   std::shared_ptr<RegMemBlock> get_decompress_buffer() const;
+
+  /**
+   * @brief Count one more sender that needs a decompression buffer.
+   * @return How many came before it in this process; 0 is given the
+   * preallocated buffer.
+   */
+  size_t claim_decompress_buffer() {
+    return decompress_buffers_claimed_.fetch_add(1);
+  }
 
   /**
    * @brief Compress a send request's data.
@@ -452,5 +475,10 @@ class Compressor {
 
   ~Compressor();
 
+  std::atomic<size_t> decompress_buffers_claimed_{0};
   std::unique_ptr<ICompressorBackend> backend_;
+  std::mutex compress_buffer_mu_;
+  // The sending threads and the receive proxy share the backend's stream and
+  // scratch allocator, neither of which is safe to use concurrently.
+  std::mutex codec_mu_;
 };

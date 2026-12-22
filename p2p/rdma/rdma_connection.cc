@@ -840,6 +840,10 @@ int64_t SendConnection::compress_write_request_split_first(
                                       std::numeric_limits<uint32_t>::max());
 
   uint64_t slot_base = remote_decompress_buf_.addr + arena_offset;
+  // Held until this function returns, by which time the NIC is done with the
+  // buffer. Taken after the arena and ACK slot waits above, which depend on
+  // the peer.
+  auto buffer_lock = Compressor::get_instance().lock_compress_buffer();
   // Phase 1: split into compress_buffer, post to slot_base.
   Compressor::get_instance().compress_split_one_batch(req);
   uint32_t first_seg = req->local_mem->size;
@@ -881,6 +885,16 @@ int64_t SendConnection::compress_write_request_split_first(
                                first_chunks))
     return kPostError;
   tracker_->update_expected_ack_count(wr_id, first_chunks + second_chunks);
+  // The next message overwrites the bytes these WRs are still reading, so the
+  // buffer stays locked until all of them have completed. A failed WR completes
+  // with an error CQE, and so does every WR its QP flushes after it, so this
+  // ends for a failed write too; the caller sees the failure in
+  // request_failed().
+  flush_batches();
+  while (!check_completion(wr_id)) {
+    send_routine();
+    std::this_thread::yield();
+  }
   // A poller may have drained every CQE while the count was still UINT32_MAX.
   // No CQE is left to push the metadata (or drop a failed write), so do it now.
   maybe_push_compressed_meta(wr_id);
@@ -1099,6 +1113,11 @@ void RecvConnection::set_remote_ack_ring(RemoteMemInfo const& m) {
   remote_ack_ring_ = m;
 }
 
+void RecvConnection::set_decompress_buffer(
+    std::shared_ptr<RegMemBlock> buffer) {
+  decompress_buf_ = std::move(buffer);
+}
+
 void RecvConnection::handle_compressed_write_arrival(WriteReqMeta const& m) {
   UCCL_LOG(INFO, UCCL_RDMA)
       << "RecvConnection::handle_compressed_write_arrival - wr_id=" << m.wr_id
@@ -1106,7 +1125,7 @@ void RecvConnection::handle_compressed_write_arrival(WriteReqMeta const& m) {
       << " compressed_size=" << m.compressed_size
       << " total_uncomp=" << m.total_uncomp_size
       << " float_type=" << m.float_type << " ack_slot=" << m.ack_slot;
-  auto decomp_buf = Compressor::get_instance().get_decompress_buffer();
+  auto decomp_buf = decompress_buf_;
   if (unlikely(!decomp_buf || remote_ack_ring_.length == 0)) {
     UCCL_LOG(WARN) << "handle_compressed_write_arrival: missing infra";
     return;
