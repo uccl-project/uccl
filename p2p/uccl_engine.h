@@ -195,13 +195,40 @@ int uccl_engine_write_vector(uccl_conn_t* conn, std::vector<uccl_mr_t> mr_ids,
 int uccl_engine_recv(uccl_conn_t* conn, uccl_mr_t mr, void* data,
                      size_t max_size);
 /**
- * Check the status of a transfer.
+ * Check whether a transfer is done.
  * @param conn          Connection handle.
  * @param transfer_id   Transfer ID.
- * @return              True if the transfer is done (including failure),
- *                      false otherwise. Transfer failures are logged.
+ * @return              True once the transfer is done, which releases the ID:
+ *                      do not poll it again. That includes failures, which are
+ *                      logged, except a completion queue error: then this stays
+ *                      false and the ID is kept until uccl_engine_xfer_poll
+ *                      reads it. To tell success from failure, call
+ *                      uccl_engine_xfer_poll instead of this function.
  */
 bool uccl_engine_xfer_status(uccl_conn_t* conn, uint64_t transfer_id);
+
+typedef enum uccl_xfer_state {
+  UCCL_XFER_FAILED = -1,
+  UCCL_XFER_PENDING = 0,
+  UCCL_XFER_DONE = 1,
+} uccl_xfer_state_t;
+
+/**
+ * Check the status of a transfer, including failure.
+ * @param conn          Connection handle.
+ * @param transfer_id   Transfer ID.
+ * @return              UCCL_XFER_PENDING, UCCL_XFER_DONE or UCCL_XFER_FAILED.
+ *                      DONE and FAILED release the ID: do not poll it again.
+ *
+ * To replace a loop on uccl_engine_xfer_status, call this from the first poll:
+ *
+ *   uccl_xfer_state_t state;
+ *   while ((state = uccl_engine_xfer_poll(conn, id)) == UCCL_XFER_PENDING) {
+ *   }
+ *   // id is released here, after UCCL_XFER_DONE and UCCL_XFER_FAILED alike.
+ */
+uccl_xfer_state_t uccl_engine_xfer_poll(uccl_conn_t* conn,
+                                        uint64_t transfer_id);
 /**
  * Cleanup connection. Its network resources are released once the transfers in
  * flight on it have finished. Small uccl_engine_read() and uccl_engine_write()

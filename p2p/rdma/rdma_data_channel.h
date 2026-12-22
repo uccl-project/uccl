@@ -64,6 +64,13 @@ class RDMADataChannel {
   // only the original wr_id is returned.
   void expand_completion(uint64_t cqe_wr_id, std::vector<uint64_t>& acks);
 
+  // Same for an error CQE. Every WR that completes in error gets its own CQE,
+  // signaled or not, so only the batch entries posted before cqe_wr_id are
+  // implied, and they completed successfully (RC completes in order). Those
+  // are appended to `succeeded`; cqe_wr_id itself is the caller's to fail.
+  void expand_failed_completion(uint64_t cqe_wr_id,
+                                std::vector<uint64_t>& succeeded);
+
   bool poll_once(std::vector<CQMeta>& cq_datas);
 
   // ── Ack writes ─────────────────────────────────────────────────────────────
