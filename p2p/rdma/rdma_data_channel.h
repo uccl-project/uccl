@@ -5,6 +5,7 @@
 #include "transport_type.h"
 #include "util/debug.h"
 #include "util/util.h"
+#include <atomic>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -51,9 +52,14 @@ class RDMADataChannel {
   int post_request(std::shared_ptr<RDMASendRequest> req);
 
   // Flush all accumulated batched send requests in one doorbell. Safe to call
-  // when nothing is batched (returns 0).
+  // when nothing is batched (returns 0). After an error, take_rejected()
+  // returns the wr_ids that the QP did not take.
   int flush_batch();
   int post_raw_batch(std::vector<RawSendRequest> const& batch);
+
+  // Take the wr_ids of batched WRs that the QP rejected. They get no CQE, so
+  // the caller must fail them. Returns false if there are none.
+  bool take_rejected(std::vector<uint64_t>& wr_ids);
 
   // ── Completion polling ─────────────────────────────────────────────────────
   // Given a CQE wr_id, return all wr_ids that should be acknowledged in the
@@ -125,6 +131,11 @@ class RDMADataChannel {
   std::deque<PendingSignalGroup> pending_groups_;
   std::mutex pending_mu_;
 
+  // wr_ids of batched WRs that the QP rejected; see take_rejected().
+  std::vector<uint64_t> rejected_wr_ids_;
+  std::atomic<bool> any_rejected_{false};
+  std::mutex rejected_mu_;
+
   uint32_t ack_unsig_count_ = 0;  // selective-signal counter for post_ack_write
   std::mutex ack_mu_;             // serializes ibv_post_send for ack WRs
 
@@ -149,10 +160,13 @@ class RDMADataChannel {
       std::vector<std::shared_ptr<RDMASendRequest>> const& batch);
 
   // Legacy verbs path: build a linked ibv_send_wr list and post once. Only
-  // the last WR is IBV_SEND_SIGNALED.
+  // the last WR is IBV_SEND_SIGNALED. On an error, `posted` is set to the
+  // number of WRs that the QP took.
   int __flush_batch_legacy(
-      std::vector<std::shared_ptr<RDMASendRequest>> const& batch);
+      std::vector<std::shared_ptr<RDMASendRequest>> const& batch,
+      size_t& posted);
 
   int __post_raw_batch_ex(std::vector<RawSendRequest> const& batch);
-  int __post_raw_batch_legacy(std::vector<RawSendRequest> const& batch);
+  int __post_raw_batch_legacy(std::vector<RawSendRequest> const& batch,
+                              size_t& posted);
 };

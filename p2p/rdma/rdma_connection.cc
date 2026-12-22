@@ -426,8 +426,10 @@ bool SendConnection::post_write_or_read_batch(SendType send_type,
   bool const wait_all_wr_ids = is_efa_transport();
   for (size_t i = 0; i < num_channels; ++i) {
     if (channel_batches[i].empty()) continue;
-    if (unlikely(channel_ptrs[i] == nullptr ||
-                 channel_ptrs[i]->post_raw_batch(channel_batches[i]) != 0)) {
+    RDMADataChannel* const channel = channel_ptrs[i];
+    int const ret = channel ? channel->post_raw_batch(channel_batches[i]) : 0;
+    if (unlikely(channel == nullptr || ret == ENOMEM || ret == EAGAIN ||
+                 ret == EINTR)) {
       UCCL_LOG(FATAL) << "SendConnection::post_write_or_read_batch - failed to "
                          "post channel batch "
                       << (i + 1)
@@ -436,7 +438,10 @@ bool SendConnection::post_write_or_read_batch(SendType send_type,
       return false;
     }
     if (waits != nullptr) {
-      if (wait_all_wr_ids) {
+      // Any other error means the QP is broken: some providers reject posts to
+      // a QP in the error state. The rejected WRs fail at the next poll; wait
+      // for each WR, since those taken before them are still in flight.
+      if (wait_all_wr_ids || unlikely(ret != 0)) {
         for (auto const& raw : channel_batches[i]) {
           size_t const wait_idx = (*num_waits)++;
           waits[wait_idx].wr_id = static_cast<int64_t>(raw.wr_id);
@@ -571,6 +576,7 @@ int64_t SendConnection::submit_request(
   req->wr_id = saved_wr_id;
   if (ret != 0) {
     UCCL_LOG(ERROR) << "SendConnection: Failed to post WR: rc=" << ret;
+    uccl_saw_cqe_error = true;
     if (cc_.enabled()) {
       std::lock_guard<std::mutex> guard(cc_send_mu_);
       cc_send_bytes_.erase(tsc_id);
@@ -885,6 +891,14 @@ void SendConnection::poll_data_channels() {
   std::shared_lock<std::shared_mutex> lock(mutex_);
   for (auto& [channel_id, channel] : channels_) {
     std::vector<CQMeta> cq_datas;
+    std::vector<uint64_t> rejected;
+    if (channel && channel->take_rejected(rejected)) {
+      // Batched only without congestion control: the wr_id is the message seq.
+      for (uint64_t const wid : rejected) {
+        tracker_->acknowledge(static_cast<uint32_t>(wid), /*failed=*/true);
+        maybe_push_compressed_meta(static_cast<int64_t>(wid));
+      }
+    }
     if (channel && channel->poll_once(cq_datas)) {
       std::vector<uint64_t> acks;
       for (auto const& cq_data : cq_datas) {

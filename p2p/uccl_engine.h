@@ -200,10 +200,11 @@ int uccl_engine_recv(uccl_conn_t* conn, uccl_mr_t mr, void* data,
  * @param transfer_id   Transfer ID.
  * @return              True once the transfer is done, which releases the ID:
  *                      do not poll it again. That includes failures, which are
- *                      logged, except a completion queue error: then this stays
- *                      false and the ID is kept until uccl_engine_xfer_poll
- *                      reads it. To tell success from failure, call
- *                      uccl_engine_xfer_poll instead of this function.
+ *                      logged, except a completion queue error or a post that
+ *                      the QP rejects: then this stays false and the ID is kept
+ *                      until uccl_engine_xfer_poll reads it. To tell success
+ *                      from failure, call uccl_engine_xfer_poll instead of this
+ *                      function.
  */
 bool uccl_engine_xfer_status(uccl_conn_t* conn, uint64_t transfer_id);
 

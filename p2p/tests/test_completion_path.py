@@ -42,6 +42,7 @@ STUBS = r"""
 #include "rdma/wr_id.h"
 #include "util/seq_num.h"
 
+#define likely(x) (x)
 #define unlikely(x) (x)
 #define UCCL_LOG(...) std::ostringstream()
 #define UCCL_LOG_EVERY_N(...) std::ostringstream()
@@ -87,10 +88,20 @@ inline void ibv_wr_rdma_write(ibv_qp_ex*, uint32_t, uint64_t) {}
 inline void ibv_wr_rdma_read(ibv_qp_ex*, uint32_t, uint64_t) {}
 inline void ibv_wr_set_sge_list(ibv_qp_ex*, size_t, ibv_sge const*) {}
 inline void ibv_wr_abort(ibv_qp_ex*) {}
-inline int ibv_wr_complete(ibv_qp_ex*) { if (on_post) on_post(); return 0; }
-inline int ibv_post_send(ibv_qp*, ibv_send_wr*, ibv_send_wr**) {
+// What the post call returns, and how many WRs of a list the QP then took.
+int post_error = 0;
+int posted_before_error = 0;
+inline int ibv_wr_complete(ibv_qp_ex*) {
   if (on_post) on_post();
-  return 0;
+  return post_error;
+}
+inline int ibv_post_send(ibv_qp*, ibv_send_wr* wr, ibv_send_wr** bad_wr) {
+  if (on_post) on_post();
+  if (post_error) {
+    for (int i = 0; i < posted_before_error; ++i) wr = wr->next;
+    *bad_wr = wr;
+  }
+  return post_error;
 }
 
 struct CQMeta {
@@ -156,6 +167,9 @@ struct RDMASendRequest {
   size_t get_local_len() const { return 4096; }
 };
 struct ChannelMetaData { uint32_t qpn = 2; };
+bool legacy_provider = false;
+inline bool uses_legacy_verbs_provider(uint32_t) { return legacy_provider; }
+struct RdmaContext { uint32_t get_vendor_id() const { return 0; } };
 
 struct Compressor {
   static Compressor& get_instance() { static Compressor c; return c; }
@@ -178,6 +192,12 @@ struct RDMADataChannel {
   };
   std::deque<PendingSignalGroup> pending_groups_;
   std::mutex pending_mu_;
+  std::shared_ptr<RdmaContext> ctx_ = std::make_shared<RdmaContext>();
+  std::vector<std::shared_ptr<RDMASendRequest>> batch_;
+  size_t batch_bytes_ = 0;
+  std::mutex batch_mu_, post_mu_, rejected_mu_;
+  std::vector<uint64_t> rejected_wr_ids_;
+  std::atomic<bool> any_rejected_{false};
   ibv_qp qp_storage;
   ibv_qp* qp_ = &qp_storage;
   ibv_ah* ah_ = nullptr;
@@ -187,6 +207,7 @@ struct RDMADataChannel {
       std::make_unique<IBDataChannelImpl>();
   ibv_cq_ex cq;
   std::vector<uint64_t> posted;
+  std::deque<int> post_errors;  // what the next post_request() calls return
 
   bool is_efa_transport() const { return false; }
   int prepare_sge_list(ibv_sge*, std::shared_ptr<RDMASendRequest> const&) {
@@ -198,21 +219,30 @@ struct RDMADataChannel {
   int __flush_batch_ex(
       std::vector<std::shared_ptr<RDMASendRequest>> const& batch);
   int __flush_batch_legacy(
-      std::vector<std::shared_ptr<RDMASendRequest>> const& batch);
+      std::vector<std::shared_ptr<RDMASendRequest>> const& batch,
+      size_t& posted);
   int __post_raw_batch_ex(std::vector<RawSendRequest> const& batch);
-  int __post_raw_batch_legacy(std::vector<RawSendRequest> const& batch);
+  int __post_raw_batch_legacy(std::vector<RawSendRequest> const& batch,
+                              size_t& posted);
+  int flush_batch();
+  int post_raw_batch(std::vector<RawSendRequest> const& batch);
+  bool take_rejected(std::vector<uint64_t>& wr_ids);
   bool poll_once(std::vector<CQMeta>& cq_datas) {
     uint32_t nb_post_recv = 0;
     return impl_->poll_once(&cq, cq_datas, 0, nb_post_recv);
   }
   int post_request(std::shared_ptr<RDMASendRequest> const& req) {
+    if (!post_errors.empty()) {
+      int const error = post_errors.front();
+      post_errors.pop_front();
+      return error;
+    }
     posted.push_back(static_cast<uint64_t>(req->wr_id));
     return 0;
   }
   int submit_request(std::shared_ptr<RDMASendRequest> const& req) {
     return post_request(req);
   }
-  int flush_batch() { return 0; }
   void complete(uint64_t wr_id, ibv_wc_status status) {
     std::lock_guard<std::mutex> lock(cq.mu);
     cq.wcs.push_back({wr_id, status, IBV_WC_RDMA_WRITE, 0, 0, 0, 0, 0});
@@ -227,6 +257,7 @@ struct CongestionControl {
   void recordSendTsc(uint32_t) {}
 };
 bool g_uccl_batch_post = false;
+thread_local bool uccl_saw_cqe_error = false;
 
 struct SendConnection {
   std::shared_mutex mutex_;
@@ -325,20 +356,20 @@ void expect(SendConnection& conn, uint32_t id, std::string const& want,
 
 // Posts {first, second} as one batch, the second WR signaled.
 int post(int path, RDMADataChannel* ch, uint32_t first, uint32_t second) {
+  legacy_provider = path % 2 == 1;
   if (path < 2) {
     auto a = std::make_shared<RDMASendRequest>();
     auto b = std::make_shared<RDMASendRequest>();
     a->wr_id = first;
     b->wr_id = second;
-    return path == 0 ? ch->__flush_batch_ex({a, b})
-                     : ch->__flush_batch_legacy({a, b});
+    ch->batch_ = {a, b};
+    return ch->flush_batch();
   }
   RawSendRequest a{}, b{};
   a.wr_id = first;
   b.wr_id = second;
   a.send_type = b.send_type = SendType::Write;
-  return path == 2 ? ch->__post_raw_batch_ex({a, b})
-                   : ch->__post_raw_batch_legacy({a, b});
+  return ch->post_raw_batch({a, b});
 }
 
 // Another thread polls the signaled WR's CQE before the post call returns.
@@ -366,6 +397,53 @@ void poll_during_post() {
       expect(conn, second, status ? "failed" : "done", what + ", signaled WR");
       check(ch->pending_groups_.empty(), what + ": stale signal group");
     }
+  }
+}
+
+// Some providers reject posts to a QP in the error state. A rejected WR has no
+// CQE, so its message must fail without one; a WR that the QP took must not.
+void a_rejected_batch_fails_its_messages() {
+  char const* const names[] = {"flush ex", "flush legacy", "raw ex",
+                               "raw legacy"};
+  for (int path = 0; path < 4; ++path) {
+    for (int taken = 0; taken <= path % 2; ++taken) {
+      SendConnection conn;
+      RDMADataChannel* ch = conn.channel(1);
+      uint32_t first = conn.message(1), second = conn.message(1);
+      post_error = EINVAL;
+      posted_before_error = taken;
+      std::string const what = std::string(names[path]) + ", rejected after " +
+                               std::to_string(taken) + " WRs";
+      check(post(path, ch, first, second) == EINVAL, what + ": post");
+      post_error = 0;
+      conn.poll_data_channels();
+      expect(conn, first, taken ? "pending" : "failed", what + ", first WR");
+      expect(conn, second, "failed", what + ", second WR");
+      if (taken) {
+        ch->complete(first, IBV_WC_WR_FLUSH_ERR);
+        conn.poll_data_channels();
+        expect(conn, first, "failed", what + ", first WR after its CQE");
+      }
+      uint32_t next = conn.message(1);
+      conn.poll_data_channels();
+      expect(conn, next, "pending", what + ", a later message");
+    }
+  }
+}
+
+// The proxy reports a transfer whose post the QP rejected like one that got an
+// error CQE. A full send queue is retried, and is no failure.
+void a_rejected_post_marks_its_task() {
+  for (int error : {ENOMEM, EINVAL}) {
+    SendConnection conn;
+    RDMADataChannel* ch = conn.channel(1);
+    auto req = std::make_shared<RDMASendRequest>();
+    req->wr_id = conn.message(1);
+    ch->post_errors = {error};
+    uccl_saw_cqe_error = false;
+    int const want = error == ENOMEM ? 0 : error;
+    check(conn.submit_request(ch, req, true) == want, "submit");
+    check(uccl_saw_cqe_error == (want != 0), "the task's error flag");
   }
 }
 
@@ -547,6 +625,8 @@ int main() {
   a_compressed_write(false, -1, "late CQEs");
   a_compressed_write(true, -1, "early CQEs");
   a_compressed_write(true, 1, "early CQEs, one failed");
+  a_rejected_batch_fails_its_messages();
+  a_rejected_post_marks_its_task();
   a_flushed_recv_wr_retires_no_message();
   a_failed_batch_leaves_the_chunk_on_a_healthy_qp_pending();
   the_tsc_counter_crosses_31_bits();
@@ -577,6 +657,9 @@ class CompletionPathTests(unittest.TestCase):
             )
             + definitions(
                 "rdma/rdma_data_channel.cc",
+                "int RDMADataChannel::flush_batch(",
+                "int RDMADataChannel::post_raw_batch(",
+                "bool RDMADataChannel::take_rejected(",
                 "void RDMADataChannel::expand_completion(",
                 "void RDMADataChannel::expand_failed_completion(",
                 "int RDMADataChannel::__flush_batch_ex(",

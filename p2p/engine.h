@@ -42,10 +42,6 @@ struct UcclRequest {
   bool failed = false;
 };
 
-// Set when this thread polls a work request that completed in error. A proxy
-// thread clears it before a task and then records it in the TransferStatus.
-inline thread_local bool uccl_saw_cqe_error = false;
-
 struct Mhandle {
   struct ibv_mr* mr;
 };
@@ -194,7 +190,8 @@ struct UnifiedTask;
 struct TransferStatus {
   std::atomic<bool> done{false};
   bool success{true};          // Published by the release store to done.
-  bool cqe_error{false};       // Likewise: a work request completed in error.
+  bool cqe_error{false};       // Likewise: a work request completed in error,
+                               // or the QP rejected its post.
   bool failure_logged{false};  // Used by the polling thread only.
   std::shared_ptr<UnifiedTask> task_ptr;
   bool poll_net_ureq{false};

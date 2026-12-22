@@ -40,6 +40,11 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+// Set when this thread polls a work request that completed in error, or when a
+// broken QP rejects its post. A proxy thread clears it before a task and then
+// records it in the TransferStatus.
+inline thread_local bool uccl_saw_cqe_error = false;
+
 typedef uint64_t PeerID;
 struct ConnID {
   void* context;
