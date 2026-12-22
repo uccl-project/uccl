@@ -321,7 +321,7 @@ int RDMADataChannel::__post_request_ex(std::shared_ptr<RDMASendRequest> req) {
   impl_->set_dst_address(qpx, ah_, remote_meta_->qpn);
 
   int ret = ibv_wr_complete(qpx);
-  if (ret) {
+  if (ret && !is_retryable_post_error(ret)) {
     std::ostringstream sge_info;
     sge_info << "[";
     for (int i = 0; i < num_sge; ++i) {
@@ -381,7 +381,7 @@ int RDMADataChannel::__post_request(std::shared_ptr<RDMASendRequest> req) {
 
   int ret = ibv_post_send(qp_, &wr, &bad_wr);
 
-  if (ret) {
+  if (ret && !is_retryable_post_error(ret)) {
     std::ostringstream sge_info;
     sge_info << "[";
     for (int i = 0; i < num_sge; ++i) {
