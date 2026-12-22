@@ -236,7 +236,8 @@ int64_t SendConnection::post_write_or_read(
     }
   }
 
-  int64_t wr_id = tracker_->send_packet(req->get_local_len());
+  int64_t wr_id = reserve_wr_ids(1);
+  tracker_->init_packet(static_cast<uint32_t>(wr_id), req->get_local_len());
   req->wr_id = wr_id;
 
   if (will_compress_write(req)) {
@@ -386,21 +387,19 @@ bool SendConnection::post_write_or_read_batch(SendType send_type,
     channel_batches[i].reserve(reserve_per_channel);
   }
 
+  // All at once: waiting for room with part of the batch numbered but not yet
+  // posted would wait for itself.
+  uint32_t next_wr_id = reserve_wr_ids(static_cast<uint32_t>(num_ops));
   for (auto const& prepared : prepared_ops) {
     auto const& op = ops[prepared.op_index];
 
-    int64_t wr_id = tracker_->send_packet(op.size);
-    if (unlikely(wr_id < 0)) {
-      UCCL_LOG(ERROR) << "SendConnection::post_write_or_read_batch - failed to "
-                         "allocate tracker wr_id for op "
-                      << prepared.op_index;
-      return false;
-    }
+    uint32_t wr_id = next_wr_id++;
+    tracker_->init_packet(wr_id, op.size);
     wr_ids[prepared.op_index] = wr_id;
 
     RDMADataChannel::RawSendRequest raw{};
     raw.send_type = send_type;
-    raw.wr_id = static_cast<uint64_t>(wr_id);
+    raw.wr_id = wr_id;
     raw.local_addr = reinterpret_cast<uint64_t>(op.local_addr);
     raw.local_len = static_cast<uint32_t>(op.size);
     raw.local_key = prepared.local_key;
@@ -461,7 +460,7 @@ bool SendConnection::check_completion(int64_t wr_id) {
 }
 
 bool SendConnection::request_failed(int64_t wr_id) const {
-  return tracker_->is_acknowledged(wr_id) && tracker_->is_failed(wr_id);
+  return tracker_->is_failed(wr_id);
 }
 
 // ── SendConnection: Polling ──────────────────────────────────────────────────
@@ -494,6 +493,19 @@ size_t SendConnection::current_inflight_bytes() {
 }
 
 // ── SendConnection: Internal posting ─────────────────────────────────────────
+
+uint32_t SendConnection::reserve_wr_ids(uint32_t count) {
+  int64_t first;
+  while (unlikely((first = tracker_->reserve(count)) < 0)) {
+    // One stalled QP can hold back the oldest request while the others go on.
+    // Reap first, so that the flush finds room in the send queues; the requests
+    // that must complete may still sit in an unposted batch.
+    send_routine();
+    flush_batches();
+    std::this_thread::yield();
+  }
+  return static_cast<uint32_t>(first);
+}
 
 int64_t SendConnection::submit_request(
     RDMADataChannel* channel, std::shared_ptr<RDMASendRequest> const& req,

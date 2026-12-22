@@ -22,7 +22,7 @@ struct RegMemBlock { void* addr{}; size_t size{}; MemoryType type{}; int mr_arra
 struct RemoteMemInfo { uint64_t addr{}; size_t length{}; MemoryType type{}; Keys rkey_array; };
 enum class SendType { Read, Write };
 enum class ReqType { ReqRead, ReqWrite };
-struct UcclRequest { ReqType type{}; int engine_idx{}; int peer_id{}; };
+struct UcclRequest { ReqType type{}; uint32_t engine_idx{}; int peer_id{}; };
 struct P2PMhandle {
   bool compress_only = false;
   void const* registered_addr = nullptr;
@@ -48,6 +48,7 @@ struct SendConnection {
   static constexpr int kPostError = -2;
   int mode = 0;
   int attempts = 0;
+  int64_t next_id = 11;
   std::weak_ptr<RDMASendRequest> request;
   std::weak_ptr<RegMemBlock> local;
   std::weak_ptr<RemoteMemInfo> remote;
@@ -60,7 +61,7 @@ struct SendConnection {
     if (mode == 2) return kPostError;
     if (mode == 3 && attempts == 1) return -1;
     if (mode == 1 || mode == 3) pending.push_back(req);
-    return 11;
+    return next_id;
   }
 };
 struct RDMAEndpoint : SendConnection {
@@ -97,8 +98,9 @@ int main() {
                                      source + 8, 32, remote, &operation)
               : set_request(endpoint, &connection, &memory,
                             source + 8, 32, remote, &operation);
-          require(result == (mode == 2 ? SendConnection::kPostError : 11),
+          require(result == (mode == 2 ? SendConnection::kPostError : 0),
                   "submission result changed");
+          require(mode == 2 || operation.engine_idx == 11, "WR ID not stored");
           if (!endpoint->pending.empty()) {
             auto request = endpoint->pending.front();
             require(request->local_mem->addr == source + 8 &&
@@ -122,6 +124,27 @@ int main() {
           ++cases;
         }
       }
+    }
+  }
+  // A WR ID uses all 32 bits: as an int it reads as negative, or as a retry or
+  // error code. The helpers must still report success and keep the whole ID.
+  for (bool grouped : {false, true}) {
+    for (uint32_t id : {0x80000000u, 0xfffffffdu, 0xfffffffeu, 0xffffffffu}) {
+      auto endpoint = std::make_shared<RDMAEndpoint>();
+      endpoint->next_id = id;
+      Conn connection;
+      P2PMhandle memory;
+      char source[64]{};
+      FifoItem remote;
+      UcclRequest operation;
+      int result = grouped
+          ? set_request_on_group(endpoint.get(), &connection, &memory, source,
+                                 32, remote, &operation)
+          : set_request(endpoint, &connection, &memory, source, 32, remote,
+                        &operation);
+      require(result == 0 && operation.engine_idx == id,
+              "posted request reported by its WR ID");
+      ++cases;
     }
   }
   std::cout << cases << " request lifecycles passed\n";

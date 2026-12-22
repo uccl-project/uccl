@@ -135,7 +135,8 @@ class SendConnection : public RDMAConnection {
 
   // ── Completion ─────────────────────────────────────────────────────────────
   bool check_completion(int64_t wr_id);
-  // True once wr_id has completed and one of its WRs completed in error.
+  // After check_completion() returned true: whether one of wr_id's WRs
+  // completed in error.
   bool request_failed(int64_t wr_id) const;
 
   // ── Polling ────────────────────────────────────────────────────────────────
@@ -209,6 +210,10 @@ class SendConnection : public RDMAConnection {
   size_t current_inflight_bytes();
 
   // ── Internal posting ───────────────────────────────────────────────────────
+  // Reserve `count` consecutive wr_ids and return the first. Drives completions
+  // until the tracker window has room for all of them.
+  uint32_t reserve_wr_ids(uint32_t count);
+
   int64_t submit_request(RDMADataChannel* channel,
                          std::shared_ptr<RDMASendRequest> const& req,
                          bool immediate = false);

@@ -24,6 +24,7 @@ STUBS = r"""
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -238,8 +239,10 @@ struct SendConnection {
   std::unique_ptr<AtomicBitmapPacketTrackerMultiAck> tracker_ =
       std::make_unique<AtomicBitmapPacketTrackerMultiAck>(0);
   void poll_ack_ring() {}
-  void flush_batches() {}
-  void send_routine() {}
+  std::function<void()> on_flush, on_send_routine;
+  void flush_batches() { if (on_flush) on_flush(); }
+  void send_routine() { if (on_send_routine) on_send_routine(); }
+  uint32_t reserve_wr_ids(uint32_t count);
   int64_t submit_request(RDMADataChannel* channel,
                          std::shared_ptr<RDMASendRequest> const& req,
                          bool immediate);
@@ -484,8 +487,40 @@ void a_compressed_write(bool early, int failed_chunk, std::string what) {
   check(pushed.size() == 1, what + ": a second call pushed again");
 }
 
+// The window is full and its oldest request is the only pending one. Its WR
+// still sits in a batch that no one has posted, so the sender that waits for
+// room has to post it and then poll its CQE.
+void a_full_window_waits_for_the_oldest_request() {
+  constexpr uint32_t kWindow = 65536;
+  SendConnection conn;
+  RDMADataChannel* ch = conn.channel(1);
+  check(conn.reserve_wr_ids(kWindow) == 0, "full window: first wr_id");
+  for (uint32_t id = 0; id < kWindow; ++id) conn.tracker_->init_packet(id, 1);
+  for (uint32_t id = 1; id < kWindow; ++id) conn.tracker_->acknowledge(id);
+
+  bool batched = true;
+  int rounds = 0;
+  conn.on_flush = [&] {
+    if (batched) ch->complete(0, IBV_WC_SUCCESS);
+    batched = false;
+  };
+  conn.on_send_routine = [&] {
+    conn.poll_data_channels();
+    if (++rounds < 1000) return;
+    std::cerr << "full window: the sender never got its wr_ids\n";
+    std::exit(1);
+  };
+  check(conn.reserve_wr_ids(2) == kWindow, "full window: next wr_ids");
+  check(!batched, "full window: the batch was not posted");
+  expect(conn, 0, "done", "full window: the oldest request");
+  int const waited = rounds;
+  check(conn.reserve_wr_ids(1) == kWindow + 2, "room left: next wr_id");
+  check(rounds == waited, "a sender with room in the window does not wait");
+}
+
 int main() {
   poll_during_post();
+  a_full_window_waits_for_the_oldest_request();
   a_compressed_write(false, -1, "late CQEs");
   a_compressed_write(true, -1, "early CQEs");
   a_compressed_write(true, 1, "early CQEs, one failed");
@@ -529,6 +564,7 @@ class CompletionPathTests(unittest.TestCase):
             + definitions(
                 "rdma/rdma_connection.cc",
                 "static constexpr uint32_t compressed_write_slot(",
+                "uint32_t SendConnection::reserve_wr_ids(",
                 "int64_t SendConnection::submit_request(",
                 "void SendConnection::poll_data_channels(",
                 "void SendConnection::maybe_push_compressed_meta(",
