@@ -1,5 +1,6 @@
 #pragma once
 #include "common.h"
+#include "post_retry.h"
 #include "rdma_context.h"
 #include "rdma_data_channel_impl.h"
 #include "transport_type.h"
@@ -52,11 +53,13 @@ class RDMADataChannel {
   int post_request(std::shared_ptr<RDMASendRequest> req);
 
   // Flush all accumulated batched send requests in one doorbell. Safe to call
-  // when nothing is batched (returns 0). After an error, take_rejected()
-  // returns the wr_ids that the QP did not take.
+  // when nothing is batched (returns 0). On a retryable error (see
+  // is_retryable_post_error()) the requests that were not posted stay batched
+  // for the next flush. After any other error, take_rejected() returns their
+  // wr_ids.
   int flush_batch();
-  // On ENOMEM (send queue full) the caller reaps completions and calls again
-  // with the same batch and posted, which counts the WRs already accepted.
+  // On a retryable error the caller reaps completions and calls again with the
+  // same batch and posted, which counts the WRs already accepted.
   int post_raw_batch(std::vector<RawSendRequest> const& batch, size_t& posted);
 
   // Take the wr_ids of batched WRs that the QP rejected. They get no CQE, so

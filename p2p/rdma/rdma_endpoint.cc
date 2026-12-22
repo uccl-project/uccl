@@ -179,6 +179,9 @@ std::shared_ptr<RegMemBlock> RDMAEndpoint::new_decompress_buffer() {
   GPU_RT_CHECK(gpuSetDevice(gpu_index_));
   auto buffer = allocator_->allocate(preallocated->size, MemoryType::GPU);
   if (!reg_mem(buffer)) {
+    // reg_mem() leaves the MRs of the contexts before the failing one
+    // registered.
+    dereg_mem(buffer);
     throw std::runtime_error("Failed to register decompression buffer");
   }
   return buffer;

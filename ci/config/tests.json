@@ -405,6 +405,27 @@
       "command": "python3 p2p/tests/scenario_rdma_request_lifetime.py"
     },
     {
+      "id": "p2p.cpu.rdma_post_retry",
+      "sources": [
+        "p2p/tests/scenario_rdma_post_retry.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 p2p/tests/scenario_rdma_post_retry.py"
+    },
+    {
       "id": "p2p.cpu.transport_factory",
       "sources": [
         "p2p/tests/test_transport_factory.py"
