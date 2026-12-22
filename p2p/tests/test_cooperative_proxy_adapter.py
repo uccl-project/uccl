@@ -92,12 +92,24 @@ struct SendConnection {
   Transport* transport = nullptr;
   int label = 0, next_id = 1, delay = 3;
   bool allowed = true, grouped = true, reject = false, wr_error = false;
+  // The wr_id window has no room: a caller that cannot wait gets nothing.
+  bool window_full = false;
+  int full_posts = 0;
   std::unordered_map<int64_t, int> due;
   std::vector<size_t> posted_counts;
   bool can_use_raw_one_sided_batch(SendType, size_t) { return allowed; }
   bool post_write_or_read_batch(SendType, OneSidedBatchOp const* ops,
-      size_t count, int64_t* ids, RawBatchWait* waits, size_t* num_waits) {
+      size_t count, int64_t* ids, RawBatchWait* waits, size_t* num_waits,
+      bool* full = nullptr) {
+    if (full) *full = false;
     if (reject) return false;
+    if (window_full) {
+      // Waiting here would hold the proxy thread on this connection.
+      assert(full);
+      ++full_posts;
+      *full = true;
+      return false;
+    }
     transport->events.push_back("post" + std::to_string(label));
     posted_counts.push_back(count);
     transport->first_post.emplace(label, transport->tick);
@@ -529,6 +541,39 @@ void completion_errors() {
   assert(!cqe.status->success && cqe.status->cqe_error);
   assert(!rejected.status->success && !rejected.status->cqe_error);
 }
+// One peer's wr_id window stays full (a stalled QP holds its oldest wr_id).
+// The proxy offers that request again on later turns, and meanwhile serves
+// the other peer, instead of waiting for room on its only thread.
+void full_window_on_one_peer() {
+  Fixture f;
+  Endpoint::CooperativeProxyBackend backend{f.endpoint, true};
+  auto a = request(TaskType::WRITEV, 1, {4096, 4096});
+  auto sa = backend.prepare(a.task.get());
+  f.first.window_full = true;
+  auto retry = backend.post(sa, 0, 2);
+  assert(retry.status == uccl::ProxyPostStatus::Retry);
+  assert(retry.posted == 0 && retry.waits.empty());
+  assert(f.first.posted_counts.empty() && f.first.next_id == 1);
+
+  uccl::ProxyScheduler<Endpoint::CooperativeProxyBackend::Task> scheduler;
+  auto b = request(TaskType::WRITEV, 2, {4096, 4096}, 0x4000000, 0x5000000);
+  auto c = request(TaskType::WRITEV, 2, {4096}, 0x6000000, 0x7000000);
+  for (Request* r : {&a, &b, &c}) {
+    auto state = backend.prepare(r->task.get());
+    assert(scheduler.enqueue(state, state->num_iovs, !state->raw));
+  }
+  for (int i = 0; i < 30 && scheduler.size() > 1; ++i)
+    scheduler.progress(backend);
+  assert(b.status->done && b.status->success);
+  assert(c.status->done && c.status->success);
+  assert(!a.status->done && f.first.posted_counts.empty());
+  assert(f.first.full_posts > 1);
+
+  f.first.window_full = false;
+  for (int i = 0; i < 30 && !scheduler.empty(); ++i) scheduler.progress(backend);
+  assert(scheduler.empty() && a.status->done && a.status->success);
+  assert((f.first.posted_counts == std::vector<size_t>{2}));
+}
 int main(int argc, char** argv) {
   assert(argc == 2);
   switch (std::atoi(argv[1])) {
@@ -544,6 +589,7 @@ int main(int argc, char** argv) {
     case 9: production_loop_head_of_line(); break;
     case 10: completion_errors(); break;
     case 11: connection_removed_in_flight(); break;
+    case 12: full_window_on_one_peer(); break;
     default: return 1;
   }
 }
@@ -601,6 +647,7 @@ class CooperativeProxyAdapterTests(unittest.TestCase):
             "production old/new send loops differ on head-of-line blocking",
             "proxy loops record completion queue errors per task",
             "removed connection stays open until its request finishes",
+            "a full wr_id window on one peer does not hold the other",
         )
         for index, case in enumerate(cases):
             with self.subTest(case=case):

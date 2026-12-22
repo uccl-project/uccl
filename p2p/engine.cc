@@ -2969,12 +2969,20 @@ struct Endpoint::CooperativeProxyBackend {
     }
 
     size_t num_waits = 0;
+    bool window_full = false;
     // Keep the transport's existing failure behavior, including its fatal
     // handling of provider failures after raw tracker IDs are allocated.
-    if (!state->group->post_write_or_read_batch(state->send_type, ops.data(),
-                                                count, wr_ids.data(),
-                                                waits.data(), &num_waits))
-      return {uccl::ProxyPostStatus::Failed, 0, {}};
+    // A full wr_id window is not a failure, but waiting for it here would
+    // hold this thread, and with it every other peer's requests, on one
+    // stalled QP. Nothing was posted or numbered; offer the batch again on a
+    // later turn.
+    if (!state->group->post_write_or_read_batch(
+            state->send_type, ops.data(), count, wr_ids.data(), waits.data(),
+            &num_waits, &window_full))
+      return {window_full ? uccl::ProxyPostStatus::Retry
+                          : uccl::ProxyPostStatus::Failed,
+              0,
+              {}};
 
     UCCL_CHECK(num_waits > 0 && num_waits <= count);
     uccl::ProxyPostResult result{uccl::ProxyPostStatus::Posted, count, {}};

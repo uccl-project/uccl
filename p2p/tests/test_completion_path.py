@@ -243,6 +243,7 @@ struct SendConnection {
   void flush_batches() { if (on_flush) on_flush(); }
   void send_routine() { if (on_send_routine) on_send_routine(); }
   uint32_t reserve_wr_ids(uint32_t count);
+  int64_t try_reserve_wr_ids(uint32_t count);
   int64_t submit_request(RDMADataChannel* channel,
                          std::shared_ptr<RDMASendRequest> const& req,
                          bool immediate);
@@ -518,9 +519,31 @@ void a_full_window_waits_for_the_oldest_request() {
   check(rounds == waited, "a sender with room in the window does not wait");
 }
 
+// A caller that cannot wait for room: it drives the connection once and
+// takes no wr_id while the oldest request stays pending.
+void a_full_window_does_not_hold_a_caller_that_cannot_wait() {
+  constexpr uint32_t kWindow = 65536;
+  SendConnection conn;
+  check(conn.try_reserve_wr_ids(kWindow) == 0, "try: first wr_id");
+  for (uint32_t id = 0; id < kWindow; ++id) conn.tracker_->init_packet(id, 1);
+  for (uint32_t id = 1; id < kWindow; ++id) conn.tracker_->acknowledge(id);
+
+  int flushes = 0, rounds = 0;
+  conn.on_flush = [&] { ++flushes; };
+  conn.on_send_routine = [&] { ++rounds; };
+  check(conn.try_reserve_wr_ids(2) == -1, "try: the window is full");
+  check(rounds == 1 && flushes == 1, "try: one pass, then return");
+  check(conn.try_reserve_wr_ids(1) == -1, "try: still full");
+
+  // Room appears while it drives: the same call takes the wr_ids.
+  conn.on_send_routine = [&] { conn.tracker_->acknowledge(0); };
+  check(conn.try_reserve_wr_ids(2) == kWindow, "try: no wr_id was lost");
+}
+
 int main() {
   poll_during_post();
   a_full_window_waits_for_the_oldest_request();
+  a_full_window_does_not_hold_a_caller_that_cannot_wait();
   a_compressed_write(false, -1, "late CQEs");
   a_compressed_write(true, -1, "early CQEs");
   a_compressed_write(true, 1, "early CQEs, one failed");
@@ -565,6 +588,7 @@ class CompletionPathTests(unittest.TestCase):
                 "rdma/rdma_connection.cc",
                 "static constexpr uint32_t compressed_write_slot(",
                 "uint32_t SendConnection::reserve_wr_ids(",
+                "int64_t SendConnection::try_reserve_wr_ids(",
                 "int64_t SendConnection::submit_request(",
                 "void SendConnection::poll_data_channels(",
                 "void SendConnection::maybe_push_compressed_meta(",

@@ -89,6 +89,8 @@ inline bool is_cxi_transport() { return false; }
 inline void uccl_drive_send(Transport*) {}
 inline void uccl_drive_recv(Transport*) {}
 inline void uccl_flush_send(Transport*) {}
+template <typename... Args> void uccl_flush_send_group(Args&&...) {}
+template <typename... Args> void uccl_drive_send_group(Args&&...) {}
 inline bool uccl_check_wr_fast(SendConnection*, int64_t) { return true; }
 inline bool uccl_wr_failed(SendConnection*, int64_t) { return fail_completions; }
 inline bool uccl_check_ureq_once(Transport*, UcclRequest* r) {

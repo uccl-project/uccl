@@ -301,8 +301,10 @@ bool SendConnection::post_write_or_read_batch(SendType send_type,
                                               OneSidedBatchOp const* ops,
                                               size_t num_ops, int64_t* wr_ids,
                                               RawBatchWait* waits,
-                                              size_t* num_waits) {
+                                              size_t* num_waits,
+                                              bool* window_full) {
   if (num_waits != nullptr) *num_waits = 0;
+  if (window_full != nullptr) *window_full = false;
   if (unlikely(send_type != SendType::Write && send_type != SendType::Read)) {
     UCCL_LOG(ERROR) << "SendConnection::post_write_or_read_batch - invalid "
                        "send_type";
@@ -389,7 +391,17 @@ bool SendConnection::post_write_or_read_batch(SendType send_type,
 
   // All at once: waiting for room with part of the batch numbered but not yet
   // posted would wait for itself.
-  uint32_t next_wr_id = reserve_wr_ids(static_cast<uint32_t>(num_ops));
+  uint32_t next_wr_id;
+  if (window_full == nullptr) {
+    next_wr_id = reserve_wr_ids(static_cast<uint32_t>(num_ops));
+  } else {
+    int64_t first = try_reserve_wr_ids(static_cast<uint32_t>(num_ops));
+    if (first < 0) {
+      *window_full = true;
+      return false;
+    }
+    next_wr_id = static_cast<uint32_t>(first);
+  }
   for (auto const& prepared : prepared_ops) {
     auto const& op = ops[prepared.op_index];
 
@@ -505,6 +517,14 @@ uint32_t SendConnection::reserve_wr_ids(uint32_t count) {
     std::this_thread::yield();
   }
   return static_cast<uint32_t>(first);
+}
+
+int64_t SendConnection::try_reserve_wr_ids(uint32_t count) {
+  int64_t first = tracker_->reserve(count);
+  if (first >= 0) return first;
+  send_routine();
+  flush_batches();
+  return tracker_->reserve(count);
 }
 
 int64_t SendConnection::submit_request(
