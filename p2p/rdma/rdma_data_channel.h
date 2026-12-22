@@ -147,7 +147,7 @@ class RDMADataChannel {
   std::mutex rejected_mu_;
 
   // wr_ids of unsignaled WRs on the QP that no signaled WR of the legacy batch
-  // paths follows yet. Guarded by post_mu_.
+  // paths follows yet. Guarded by pending_mu_: a failed WR's CQE removes it.
   std::vector<uint64_t> partial_wr_ids_;
 
   uint32_t ack_unsig_count_ = 0;  // selective-signal counter for post_ack_write

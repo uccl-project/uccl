@@ -5,7 +5,8 @@ poll with its recv WR filter, submit_request and poll_data_channels from the
 RDMA sources against a CQ and QP made of CPU test doubles. The doubles can
 deliver CQEs while the post call has not returned yet. It also compiles the
 compressed write path (compress_write_request_split_first and the metadata push
-that follows its completion), with the data WRs replaced by test doubles.
+that follows its completion), with the data WRs replaced by test doubles, on
+two connections that share the process-wide compression buffer.
 """
 
 import os
@@ -39,6 +40,7 @@ STUBS = r"""
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#include "rdma/post_retry.h"
 #include "rdma/wr_id.h"
 #include "util/seq_num.h"
 
@@ -88,20 +90,22 @@ inline void ibv_wr_rdma_write(ibv_qp_ex*, uint32_t, uint64_t) {}
 inline void ibv_wr_rdma_read(ibv_qp_ex*, uint32_t, uint64_t) {}
 inline void ibv_wr_set_sge_list(ibv_qp_ex*, size_t, ibv_sge const*) {}
 inline void ibv_wr_abort(ibv_qp_ex*) {}
-// What the post call returns, and how many WRs of a list the QP then took.
-int post_error = 0;
-int posted_before_error = 0;
+// ibv_post_send takes only this many WRs of a list and returns post_error, as
+// with a full send queue. ibv_wr_complete takes the whole list or nothing.
+size_t post_accept = SIZE_MAX;
+int post_error = ENOMEM;
 inline int ibv_wr_complete(ibv_qp_ex*) {
   if (on_post) on_post();
-  return post_error;
+  return post_accept == 0 ? post_error : 0;
 }
 inline int ibv_post_send(ibv_qp*, ibv_send_wr* wr, ibv_send_wr** bad_wr) {
   if (on_post) on_post();
-  if (post_error) {
-    for (int i = 0; i < posted_before_error; ++i) wr = wr->next;
+  for (size_t n = 0; wr; wr = wr->next, ++n) {
+    if (n < post_accept) continue;
     *bad_wr = wr;
+    return post_error;
   }
-  return post_error;
+  return 0;
 }
 
 struct CQMeta {
@@ -121,7 +125,12 @@ struct RawSendRequest {
   uint32_t local_key; uint64_t remote_addr; uint32_t remote_key;
   uint32_t imm_data;
 };
-struct RegMemBlock { void* addr = nullptr; size_t size = 0; };
+struct MRArray { void copy_from(MRArray const&) {} };
+struct RegMemBlock { void* addr = nullptr; size_t size = 0; MRArray mr_array; };
+struct MessageChunk {
+  uint64_t offset; size_t size;
+  MessageChunk(uint64_t o, size_t s) : offset(o), size(s) {}
+};
 struct RKeyArray {};
 enum class MemoryType { Host };
 enum class FloatType : uint32_t { kUndefined };
@@ -167,15 +176,20 @@ struct RDMASendRequest {
   size_t get_local_len() const { return 4096; }
 };
 struct ChannelMetaData { uint32_t qpn = 2; };
-bool legacy_provider = false;
-inline bool uses_legacy_verbs_provider(uint32_t) { return legacy_provider; }
-struct RdmaContext { uint32_t get_vendor_id() const { return 0; } };
 
 struct Compressor {
   static Compressor& get_instance() { static Compressor c; return c; }
+  // One compression buffer per process, as in compression.h.
+  std::mutex buffer_mu;
+  std::unique_lock<std::mutex> lock_compress_buffer() {
+    return std::unique_lock<std::mutex>(buffer_mu);
+  }
+  // Runs when a write starts to fill the buffer.
+  std::function<void(RDMASendRequest const&)> on_split;
   // The split step leaves the first segment in the request, the encode step
   // the second one.
   void compress_split_one_batch(std::shared_ptr<RDMASendRequest> const& req) {
+    if (on_split) on_split(*req);
     req->local_mem->size = 4096;
   }
   uint32_t compress_encode_one_batch(
@@ -192,12 +206,14 @@ struct RDMADataChannel {
   };
   std::deque<PendingSignalGroup> pending_groups_;
   std::mutex pending_mu_;
-  std::shared_ptr<RdmaContext> ctx_ = std::make_shared<RdmaContext>();
   std::vector<std::shared_ptr<RDMASendRequest>> batch_;
   size_t batch_bytes_ = 0;
   std::mutex batch_mu_, post_mu_, rejected_mu_;
   std::vector<uint64_t> rejected_wr_ids_;
   std::atomic<bool> any_rejected_{false};
+  std::vector<uint64_t> partial_wr_ids_;
+  static constexpr size_t kSignalEvery = 64;
+  static constexpr size_t kMaxFlushWr = 256;
   ibv_qp qp_storage;
   ibv_qp* qp_ = &qp_storage;
   ibv_ah* ah_ = nullptr;
@@ -209,7 +225,8 @@ struct RDMADataChannel {
   std::vector<uint64_t> posted;
   std::deque<int> post_errors;  // what the next post_request() calls return
 
-  bool is_efa_transport() const { return false; }
+  bool efa = false;
+  bool is_efa_transport() const { return efa; }
   int prepare_sge_list(ibv_sge*, std::shared_ptr<RDMASendRequest> const&) {
     return 1;
   }
@@ -225,8 +242,9 @@ struct RDMADataChannel {
   int __post_raw_batch_legacy(std::vector<RawSendRequest> const& batch,
                               size_t& posted);
   int flush_batch();
-  int post_raw_batch(std::vector<RawSendRequest> const& batch);
+  int post_raw_batch(std::vector<RawSendRequest> const& batch, size_t& posted);
   bool take_rejected(std::vector<uint64_t>& wr_ids);
+  int __post_wr_list(std::vector<ibv_send_wr>& wrs, size_t& posted);
   bool poll_once(std::vector<CQMeta>& cq_datas) {
     uint32_t nb_post_recv = 0;
     return impl_->poll_once(&cq, cq_datas, 0, nb_post_recv);
@@ -279,6 +297,12 @@ struct SendConnection {
                          std::shared_ptr<RDMASendRequest> const& req,
                          bool immediate);
   void poll_data_channels();
+  bool check_completion(int64_t wr_id);
+  bool request_failed(int64_t wr_id) const;
+  void drain_failed_request(int64_t wr_id, size_t posted_chunks);
+  bool post_compressed_segment(std::shared_ptr<RDMASendRequest> const& req,
+                               size_t seg_size, size_t num_chunks,
+                               size_t num_channels, size_t posted_before);
   void maybe_push_compressed_meta(int64_t wr_id);
   int64_t compress_write_request_split_first(
       std::shared_ptr<RDMASendRequest> req);
@@ -311,19 +335,23 @@ struct SendConnection {
   SendConnection() { ack_ring_->addr = ack_slots_.data(); }
 
   // Doubles for the posting side: the data WRs are not on a real QP, so the
-  // test decides what the NIC does while a segment is being posted.
-  int drained = 0;
-  std::function<bool(size_t num_chunks, size_t posted_before)> on_segment;
+  // test decides what the NIC does with each chunk of a compressed write.
+  // on_chunk gets the chunk's index in the write and returns whether the post
+  // was accepted.
+  std::function<bool(size_t index)> on_chunk;
+  size_t chunks_posted = 0;
+  std::shared_ptr<RegMemBlock> compress_buffer_ =
+      std::make_shared<RegMemBlock>();
   size_t data_channel_count() const { return 1; }
   std::pair<uint32_t, RDMADataChannel*> select_next_channel_round_robin_fast() {
     return {1, channel(1)};
   }
-  bool post_compressed_segment(std::shared_ptr<RDMASendRequest> const&, size_t,
-                               size_t num_chunks, size_t,
-                               size_t posted_before) {
-    return on_segment(num_chunks, posted_before);
+  bool post_single_chunk(std::shared_ptr<RDMASendRequest> const&,
+                         MessageChunk const&, size_t, size_t, size_t, int&) {
+    if (!on_chunk(chunks_posted)) return false;
+    ++chunks_posted;
+    return true;
   }
-  void drain_failed_request(int64_t, size_t) { ++drained; }
 
   RDMADataChannel* channel(uint32_t id) {
     auto& slot = channels_[id];
@@ -354,22 +382,32 @@ void expect(SendConnection& conn, uint32_t id, std::string const& want,
         what + ": message is " + conn.state(id) + ", want " + want);
 }
 
-// Posts {first, second} as one batch, the second WR signaled.
-int post(int path, RDMADataChannel* ch, uint32_t first, uint32_t second) {
-  legacy_provider = path % 2 == 1;
+// Posts {first, second} as one batch, the second WR signaled. With `dispatch`,
+// through the function that picks the path by transport: only EFA uses the ex
+// ones, and signals every WR.
+int post(int path, RDMADataChannel* ch, uint32_t first, uint32_t second,
+         bool dispatch = false) {
+  ch->efa = dispatch && path % 2 == 0;
+  size_t posted = 0;
   if (path < 2) {
     auto a = std::make_shared<RDMASendRequest>();
     auto b = std::make_shared<RDMASendRequest>();
     a->wr_id = first;
     b->wr_id = second;
-    ch->batch_ = {a, b};
-    return ch->flush_batch();
+    if (dispatch) {
+      ch->batch_ = {a, b};
+      return ch->flush_batch();
+    }
+    return path == 0 ? ch->__flush_batch_ex({a, b})
+                     : ch->__flush_batch_legacy({a, b}, posted);
   }
   RawSendRequest a{}, b{};
   a.wr_id = first;
   b.wr_id = second;
   a.send_type = b.send_type = SendType::Write;
-  return ch->post_raw_batch({a, b});
+  if (dispatch) return ch->post_raw_batch({a, b}, posted);
+  return path == 2 ? ch->__post_raw_batch_ex({a, b})
+                   : ch->__post_raw_batch_legacy({a, b}, posted);
 }
 
 // Another thread polls the signaled WR's CQE before the post call returns.
@@ -411,11 +449,12 @@ void a_rejected_batch_fails_its_messages() {
       RDMADataChannel* ch = conn.channel(1);
       uint32_t first = conn.message(1), second = conn.message(1);
       post_error = EINVAL;
-      posted_before_error = taken;
+      post_accept = taken;
       std::string const what = std::string(names[path]) + ", rejected after " +
                                std::to_string(taken) + " WRs";
-      check(post(path, ch, first, second) == EINVAL, what + ": post");
-      post_error = 0;
+      check(post(path, ch, first, second, true) == EINVAL, what + ": post");
+      post_error = ENOMEM;
+      post_accept = SIZE_MAX;
       conn.poll_data_channels();
       expect(conn, first, taken ? "pending" : "failed", what + ", first WR");
       expect(conn, second, "failed", what + ", second WR");
@@ -504,6 +543,40 @@ void the_tsc_counter_crosses_31_bits() {
         "CC credit returned");
 }
 
+// The QP takes only the first two WRs of a list, both unsignaled, and the
+// second one fails before the rest is posted. No signaled WR follows them yet,
+// so they are in no signal group. The first one completed (RC order) and has
+// no CQE of its own.
+void a_failed_wr_of_a_partly_posted_list() {
+  SendConnection conn;
+  RDMADataChannel* ch = conn.channel(1);
+  uint32_t a = conn.message(1), b = conn.message(1), c = conn.message(1);
+  std::vector<std::shared_ptr<RDMASendRequest>> list;
+  for (uint32_t id : {a, b, c}) {
+    list.push_back(std::make_shared<RDMASendRequest>());
+    list.back()->wr_id = id;
+  }
+  size_t posted = 0;
+  post_accept = 2;
+  check(ch->__flush_batch_legacy(list, posted) == ENOMEM && posted == 2,
+        "partly posted list: the QP took two WRs");
+  post_accept = SIZE_MAX;
+  ch->complete(b, IBV_WC_RETRY_EXC_ERR);
+  conn.poll_data_channels();
+  expect(conn, a, "done", "partly posted list, the WR before the failed one");
+  expect(conn, b, "failed", "partly posted list, the failed WR");
+  expect(conn, c, "pending", "partly posted list, the WR not posted yet");
+  // flush_batch() posts the rest later; the QP is in error and flushes it.
+  posted = 0;
+  check(ch->__flush_batch_legacy({list[2]}, posted) == 0 && posted == 1,
+        "partly posted list: the rest posted");
+  ch->complete(c, IBV_WC_WR_FLUSH_ERR);
+  conn.poll_data_channels();
+  expect(conn, c, "failed", "partly posted list, the flushed WR");
+  check(ch->partial_wr_ids_.empty() && ch->pending_groups_.empty(),
+        "partly posted list: retired WRs are still pending a signal");
+}
+
 // A compressed write has three data chunks: two for the first segment and one
 // for the second. Until compress_write_request_split_first has posted them all
 // the expected ACK count is UINT32_MAX, so a poller that drains their CQEs in
@@ -520,28 +593,32 @@ void a_compressed_write(bool early, int failed_chunk, std::string what) {
   req->local_mem = std::make_shared<RegMemBlock>();
   req->local_mem->size = arena_bytes;
   req->remote_mem = std::make_shared<RemoteMemInfo>();
-  conn.on_segment = [&](size_t chunks, size_t posted_before) {
+  auto& pushed = conn.ctrl_channel_->pushed;
+  conn.on_chunk = [&](size_t index) {
     if (!early) return true;
-    for (size_t i = 0; i < chunks; ++i)
-      ch->complete(id, int(posted_before + i) == failed_chunk
-                           ? IBV_WC_RETRY_EXC_ERR
-                           : IBV_WC_SUCCESS);
-    // The poller is done with every CQE before the post call returns.
+    ch->complete(id, int(index) == failed_chunk ? IBV_WC_RETRY_EXC_ERR
+                                                : IBV_WC_SUCCESS);
+    // The poller is done with the CQE before the post call returns.
     std::thread([&] { conn.poll_data_channels(); }).join();
     return true;
   };
-  check(conn.compress_write_request_split_first(req) == id, what + ": posted");
-  check(conn.drained == 0, what + ": the post was drained");
-  auto& pushed = conn.ctrl_channel_->pushed;
-  if (!early) {
-    // The CQEs come after the final count: they push the metadata.
-    expect(conn, id, "pending", what + ", before the CQEs");
-    check(pushed.empty(), what + ": metadata pushed before the CQEs");
-    for (int i = 0; i < 3; ++i) ch->complete(id, IBV_WC_SUCCESS);
+  bool delivered = false;
+  conn.on_send_routine = [&] {
+    if (!early && !delivered) {
+      // The CQEs come after the final count: they push the metadata.
+      expect(conn, id, "pending", what + ", before the CQEs");
+      check(pushed.empty(), what + ": metadata pushed before the CQEs");
+      for (int i = 0; i < 3; ++i)
+        ch->complete(id, i == failed_chunk ? IBV_WC_RETRY_EXC_ERR
+                                           : IBV_WC_SUCCESS);
+      delivered = true;
+    }
     conn.poll_data_channels();
-  }
+  };
+  check(conn.compress_write_request_split_first(req) == id, what + ": posted");
   if (failed_chunk >= 0) {
     expect(conn, id, "failed", what);
+    check(conn.request_failed(id), what + ": request_failed() is false");
     check(pushed.empty(), what + ": metadata pushed for a failed write");
     check(conn.pending_compressed_.empty() &&
               conn.pending_compressed_count_ == 0,
@@ -564,6 +641,107 @@ void a_compressed_write(bool early, int failed_chunk, std::string what) {
         what + ": the entry waits for the receiver's ACK");
   conn.maybe_push_compressed_meta(id);
   check(pushed.size() == 1, what + ": a second call pushed again");
+}
+
+// Two connections write compressed data at once; they share the one
+// compression buffer. On the failing connection one WR stays on the wire after
+// the buffer is filled: the last one, which then fails with retry exceeded, or
+// (`post_rejected`) the second one, which completes after the post of the third
+// one was rejected. The healthy connection must not fill the buffer while that
+// WR may still read it, and must go on as soon as it has completed.
+void two_connections_one_failed_write(bool post_rejected) {
+  using Clock = std::chrono::steady_clock;
+  std::string const what = post_rejected
+                               ? "two connections, a post rejected"
+                               : "two connections, the last WR failed";
+  struct Writer {
+    SendConnection conn;
+    RDMADataChannel* ch = conn.channel(1);
+    uint32_t id = conn.message(1);
+    std::shared_ptr<RDMASendRequest> req = std::make_shared<RDMASendRequest>();
+    int64_t ret = 0;
+    Writer() {
+      conn.decompress_arena_.size = 8192;
+      req->wr_id = id;
+      req->local_mem = std::make_shared<RegMemBlock>();
+      req->local_mem->size = 8192;
+      req->remote_mem = std::make_shared<RemoteMemInfo>();
+    }
+  } failing, healthy;
+  size_t const late_chunk = post_rejected ? 1 : 2;
+  std::atomic<bool> late_posted{false}, healthy_split{false},
+      healthy_polled{false}, healthy_returned{false};
+  failing.conn.on_chunk = [&](size_t index) {
+    if (post_rejected && index == 2) return false;  // no CQE for this one
+    if (index == late_chunk) {
+      late_posted = true;
+    } else {
+      failing.ch->complete(failing.id, IBV_WC_SUCCESS);
+    }
+    return true;
+  };
+  failing.conn.on_send_routine = [&] { failing.conn.poll_data_channels(); };
+  healthy.conn.on_chunk = [&](size_t) {
+    healthy.ch->complete(healthy.id, IBV_WC_SUCCESS);
+    return true;
+  };
+  healthy.conn.on_send_routine = [&] {
+    healthy_polled = true;
+    healthy.conn.poll_data_channels();
+  };
+  Compressor::get_instance().on_split = [&](RDMASendRequest const& req) {
+    if (&req == healthy.req.get()) healthy_split = true;
+  };
+
+  std::thread failing_thread([&] {
+    failing.ret = failing.conn.compress_write_request_split_first(failing.req);
+  });
+  while (!late_posted) std::this_thread::yield();
+  std::thread healthy_thread([&] {
+    healthy.ret = healthy.conn.compress_write_request_split_first(healthy.req);
+    healthy_returned = true;
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  check(!healthy_split, what + ": the healthy connection filled the buffer " +
+                            "while a WR of the other write was on the wire");
+  // The NIC is done with the last WR of the failing write.
+  failing.ch->complete(failing.id, post_rejected ? IBV_WC_SUCCESS
+                                                 : IBV_WC_RETRY_EXC_ERR);
+  auto const deadline = Clock::now() + std::chrono::milliseconds(500);
+  auto const progressed = [&] { return healthy_polled || healthy_returned; };
+  while (!progressed() && Clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  if (!progressed()) {
+    // The writers are stuck and cannot be joined.
+    std::cerr << "FAIL: " << what << ": the healthy connection did not reach "
+              << "its first poll within 500 ms after the failed write's last "
+              << "WR completed\n";
+    std::_Exit(1);
+  }
+  healthy_thread.join();
+  failing_thread.join();
+  Compressor::get_instance().on_split = nullptr;
+  failing.conn.poll_data_channels();
+
+  check(healthy.ret == healthy.id, what + ": the healthy write was not posted");
+  expect(healthy.conn, healthy.id, "done", what + ", healthy write");
+  check(healthy.conn.ctrl_channel_->pushed.size() == 1,
+        what + ": healthy write's metadata not pushed once");
+  if (post_rejected) {
+    check(failing.ret == SendConnection::kPostError,
+          what + ": the rejected post was not reported");
+  } else {
+    check(failing.ret == failing.id, what + ": the failing write's wr_id");
+    expect(failing.conn, failing.id, "failed", what + ", failed write");
+  }
+  check(failing.conn.ctrl_channel_->pushed.empty(),
+        what + ": metadata pushed for the failed write");
+  check(failing.conn.pending_compressed_.empty() &&
+            failing.conn.pending_compressed_count_ == 0,
+        what + ": the failed write keeps its ACK slot");
+  uint64_t offset = 0;
+  check(failing.conn.decompress_arena_.try_reserve(8192, &offset),
+        what + ": the failed write keeps its arena space");
 }
 
 // The window is full and its oldest request is the only pending one. Its WR
@@ -622,11 +800,15 @@ int main() {
   poll_during_post();
   a_full_window_waits_for_the_oldest_request();
   a_full_window_does_not_hold_a_caller_that_cannot_wait();
+  two_connections_one_failed_write(false);
+  two_connections_one_failed_write(true);
   a_compressed_write(false, -1, "late CQEs");
   a_compressed_write(true, -1, "early CQEs");
   a_compressed_write(true, 1, "early CQEs, one failed");
   a_rejected_batch_fails_its_messages();
   a_rejected_post_marks_its_task();
+  a_compressed_write(false, 2, "late CQEs, the last one failed");
+  a_failed_wr_of_a_partly_posted_list();
   a_flushed_recv_wr_retires_no_message();
   a_failed_batch_leaves_the_chunk_on_a_healthy_qp_pending();
   the_tsc_counter_crosses_31_bits();
@@ -666,6 +848,7 @@ class CompletionPathTests(unittest.TestCase):
                 "int RDMADataChannel::__flush_batch_legacy(",
                 "int RDMADataChannel::__post_raw_batch_ex(",
                 "int RDMADataChannel::__post_raw_batch_legacy(",
+                "int RDMADataChannel::__post_wr_list(",
             )
             + definitions(
                 "rdma/rdma_connection.cc",
@@ -674,6 +857,10 @@ class CompletionPathTests(unittest.TestCase):
                 "int64_t SendConnection::try_reserve_wr_ids(",
                 "int64_t SendConnection::submit_request(",
                 "void SendConnection::poll_data_channels(",
+                "bool SendConnection::check_completion(",
+                "bool SendConnection::request_failed(",
+                "void SendConnection::drain_failed_request(",
+                "bool SendConnection::post_compressed_segment(",
                 "void SendConnection::maybe_push_compressed_meta(",
                 "int64_t SendConnection::compress_write_request_split_first(",
                 "bool SendConnection::DecompressArena::try_reserve(",

@@ -182,9 +182,13 @@ void RDMADataChannel::expand_completion(uint64_t cqe_wr_id,
 void RDMADataChannel::expand_failed_completion(
     uint64_t cqe_wr_id, std::vector<uint64_t>& succeeded) {
   std::lock_guard<std::mutex> lock(pending_mu_);
-  if (pending_groups_.empty()) return;
-  auto& group = pending_groups_.front();
-  auto& ids = group.unsignaled_wr_ids;
+  // Every group posted before the failed WR has had its signaled CQE, so the
+  // failed WR is in the oldest group. With no group left it may be one of the
+  // unsignaled WRs at the tail of a list the QP took only in part, which no
+  // signaled WR follows yet.
+  auto& ids = pending_groups_.empty()
+                  ? partial_wr_ids_
+                  : pending_groups_.front().unsignaled_wr_ids;
   // The failed WR is located by its wr_id, so this relies on the ids in a
   // pending group being distinct; a repeated id would acknowledge the wrong
   // WRs as succeeded.
@@ -194,7 +198,8 @@ void RDMADataChannel::expand_failed_completion(
     ids.erase(ids.begin(), it + 1);
     return;
   }
-  if (group.signal_wr_id == cqe_wr_id) {
+  if (!pending_groups_.empty() &&
+      pending_groups_.front().signal_wr_id == cqe_wr_id) {
     succeeded.insert(succeeded.end(), ids.begin(), ids.end());
     pending_groups_.pop_front();
   }
@@ -457,6 +462,8 @@ int RDMADataChannel::__post_wr_list(std::vector<struct ibv_send_wr>& wrs,
                                     size_t& posted) {
   // Besides the last WR, every kSignalEvery-th unsignaled one is signaled: a
   // queue filled by partly accepted lists still has a completion to wait for.
+  // Held across the post, so that no CQE is expanded before its group exists.
+  std::lock_guard<std::mutex> lock(pending_mu_);
   size_t unsignaled = partial_wr_ids_.size();
   for (size_t i = posted; i < wrs.size(); ++i) {
     bool const last = i + 1 == wrs.size();
@@ -465,8 +472,6 @@ int RDMADataChannel::__post_wr_list(std::vector<struct ibv_send_wr>& wrs,
     wrs[i].next = last ? nullptr : &wrs[i + 1];
     unsignaled = signal ? 0 : unsignaled + 1;
   }
-  // Held across the post, so that no CQE is expanded before its group exists.
-  std::lock_guard<std::mutex> lock(pending_mu_);
   struct ibv_send_wr* bad_wr = nullptr;
   int ret = ibv_post_send(qp_, wrs.data() + posted, &bad_wr);
   size_t end = wrs.size();
