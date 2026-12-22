@@ -840,6 +840,7 @@ bool Compressor::should_compress_and_split_first(size_t size) {
 
 void Compressor::prepare_split_context(void* addr, size_t size,
                                        CompressCtx ctx) {
+  std::lock_guard<std::mutex> lk(codec_mu_);
   backend_->prepare_split_context(addr, size, ctx);
 }
 
