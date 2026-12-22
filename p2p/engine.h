@@ -454,6 +454,10 @@ class Endpoint {
   // The connection stays open for as long as the result is held.
   std::shared_ptr<Conn> get_conn(uint64_t conn_id) const;
 
+  // get_conn() for network transfers: connections made by connect_local() or
+  // accept_local() are refused.
+  std::shared_ptr<Conn> get_net_conn(uint64_t conn_id, char const* op) const;
+
   GenericEndpoint get_endpoint() const;
 
   gpuError_t export_ipc_range(void* ptr, size_t size, GpuIpcExport* result);

@@ -857,13 +857,10 @@ bool Endpoint::read(uint64_t conn_id, uint64_t mr_id, void* dst, size_t size,
                     FifoItem const& slot_item) {
   if (!remote_extent_fits(size, slot_item)) return false;
   UCCL_DCHECK(size <= 0xffffffff) << "size must be < 4 GB";
+  auto conn = get_net_conn(conn_id, "read");
+  if (unlikely(conn == nullptr)) return false;
   if constexpr (uccl::device::Backend::staged_network)
     return staging_.read(conn_id, dst, size, slot_item);
-  auto conn = get_conn(conn_id);
-  if (unlikely(conn == nullptr)) {
-    std::cerr << "[read] Error: Invalid conn_id " << conn_id << std::endl;
-    return false;
-  }
 
   P2PMhandle* mhandle = get_mhandle(mr_id);
   if (unlikely(mhandle == nullptr)) {
@@ -911,13 +908,9 @@ bool Endpoint::read_async(uint64_t conn_id, uint64_t mr_id, void* dst,
                           uint64_t* transfer_id) {
   *transfer_id = 0;
   if (!remote_extent_fits(size, slot_item)) return false;
+  auto conn = get_net_conn(conn_id, "read_async");
+  if (unlikely(conn == nullptr)) return false;
   if (size <= kDirectAsyncNetThreshold) {
-    auto conn = get_conn(conn_id);
-    if (unlikely(conn == nullptr)) {
-      std::cerr << "[read_async] Error: Invalid conn_id " << conn_id
-                << std::endl;
-      return false;
-    }
     P2PMhandle* mhandle = get_mhandle(mr_id);
     if (unlikely(mhandle == nullptr)) {
       std::cerr << "[read_async] Error: Invalid mr_id " << mr_id << std::endl;
@@ -989,11 +982,8 @@ bool Endpoint::readv(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
     return false;
   }
   if (!remote_extents_fit(size_v, slot_item_v, num_iovs)) return false;
-  auto conn = get_conn(conn_id);
-  if (unlikely(conn == nullptr)) {
-    std::cerr << "[readv] Error: Invalid conn_id " << conn_id << std::endl;
-    return false;
-  }
+  auto conn = get_net_conn(conn_id, "readv");
+  if (unlikely(conn == nullptr)) return false;
 
   // Pre-resolve all mhandles once to avoid per-iov mutex + map lookup, and hold
   // every registration until return: a concurrent dereg() must not free one
@@ -1124,6 +1114,8 @@ bool Endpoint::readv_async(uint64_t conn_id, std::vector<uint64_t> mr_id_v,
                            uint64_t* transfer_id) {
   *transfer_id = 0;
   if (!remote_extents_fit(size_v, slot_item_v, num_iovs)) return false;
+  auto conn = get_net_conn(conn_id, "readv_async");
+  if (unlikely(conn == nullptr)) return false;
   // Use move semantics to reduce memory copies
   auto task_ptr =
       create_readv_task(conn_id, std::move(dst_v), std::move(size_v),
@@ -1211,13 +1203,10 @@ bool Endpoint::write(uint64_t conn_id, uint64_t mr_id, void* src, size_t size,
                      FifoItem const& slot_item) {
   if (!remote_extent_fits(size, slot_item)) return false;
   UCCL_DCHECK(size <= 0xffffffff) << "size must be < 4 GB";
+  auto conn = get_net_conn(conn_id, "write");
+  if (unlikely(conn == nullptr)) return false;
   if constexpr (uccl::device::Backend::staged_network)
     return staging_.write(conn_id, src, size, slot_item);
-  auto conn = get_conn(conn_id);
-  if (unlikely(conn == nullptr)) {
-    std::cerr << "[write] Error: Invalid conn_id " << conn_id << std::endl;
-    return false;
-  }
   P2PMhandle* mhandle = get_mhandle(mr_id);
   if (unlikely(mhandle == nullptr)) {
     std::cerr << "[write] Error: Invalid mr_id " << mr_id << std::endl;
@@ -1262,13 +1251,9 @@ bool Endpoint::write_async(uint64_t conn_id, uint64_t mr_id, void* src,
                            uint64_t* transfer_id) {
   *transfer_id = 0;
   if (!remote_extent_fits(size, slot_item)) return false;
+  auto conn = get_net_conn(conn_id, "write_async");
+  if (unlikely(conn == nullptr)) return false;
   if (size <= kDirectAsyncNetThreshold) {
-    auto conn = get_conn(conn_id);
-    if (unlikely(conn == nullptr)) {
-      std::cerr << "[write_async] Error: Invalid conn_id " << conn_id
-                << std::endl;
-      return false;
-    }
     P2PMhandle* mhandle = get_mhandle(mr_id);
     if (unlikely(mhandle == nullptr)) {
       std::cerr << "[write_async] Error: Invalid mr_id " << mr_id << std::endl;
@@ -1327,11 +1312,8 @@ bool Endpoint::writev(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
     return false;
   }
   if (!remote_extents_fit(size_v, slot_item_v, num_iovs)) return false;
-  auto conn = get_conn(conn_id);
-  if (unlikely(conn == nullptr)) {
-    std::cerr << "[writev] Error: Invalid conn_id " << conn_id << std::endl;
-    return false;
-  }
+  auto conn = get_net_conn(conn_id, "writev");
+  if (unlikely(conn == nullptr)) return false;
 
   // Pre-resolve all mhandles once to avoid per-iov mutex + map lookup, and hold
   // every registration until return: a concurrent dereg() must not free one
@@ -1480,6 +1462,8 @@ bool Endpoint::writev_async(uint64_t conn_id, std::vector<uint64_t> mr_id_v,
                             uint64_t* transfer_id) {
   *transfer_id = 0;
   if (!remote_extents_fit(size_v, slot_item_v, num_iovs)) return false;
+  auto conn = get_net_conn(conn_id, "writev_async");
+  if (unlikely(conn == nullptr)) return false;
   // Use move semantics to reduce memory copies
   auto task_ptr =
       create_writev_task(conn_id, std::move(src_v), std::move(size_v),
@@ -1646,7 +1630,8 @@ bool Endpoint::connect_local(std::string const& remote_gpu_bdf,
 
   {
     std::unique_lock lock(conn_mu_);
-    ConnID dummy{nullptr, 0, 0, 0};
+    // No network peer. 0 would be a valid peer id and fd.
+    ConnID dummy{nullptr, -1, 0, UINT64_MAX};
     conn->uccl_conn_id_ = dummy;
     conn->is_local_ = true;
     conn_id_to_conn_[conn_id] = make_conn(conn);
@@ -1737,7 +1722,8 @@ got:
 
   {
     std::unique_lock lock(conn_mu_);
-    ConnID dummy{nullptr, 0, 0, 0};
+    // No network peer. 0 would be a valid peer id and fd.
+    ConnID dummy{nullptr, -1, 0, UINT64_MAX};
     conn->uccl_conn_id_ = dummy;
     conn->is_local_ = true;
     conn_id_to_conn_[conn_id] = make_conn(conn);
@@ -2768,6 +2754,23 @@ std::shared_ptr<Conn> Endpoint::get_conn(uint64_t conn_id) const {
     return nullptr;
   }
   return it->second;
+}
+
+std::shared_ptr<Conn> Endpoint::get_net_conn(uint64_t conn_id,
+                                             char const* op) const {
+  auto conn = get_conn(conn_id);
+  if (unlikely(conn == nullptr)) {
+    std::cerr << "[" << op << "] Error: Invalid conn_id " << conn_id
+              << std::endl;
+    return nullptr;
+  }
+  if (unlikely(conn->is_local_)) {
+    std::cerr << "[" << op << "] Error: conn_id " << conn_id
+              << " is a local (IPC) connection and has no network peer"
+              << std::endl;
+    return nullptr;
+  }
+  return conn;
 }
 
 GenericEndpoint Endpoint::get_endpoint() const { return ep_; }
