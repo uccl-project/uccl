@@ -55,7 +55,9 @@ class RDMADataChannel {
   // when nothing is batched (returns 0). After an error, take_rejected()
   // returns the wr_ids that the QP did not take.
   int flush_batch();
-  int post_raw_batch(std::vector<RawSendRequest> const& batch);
+  // On ENOMEM (send queue full) the caller reaps completions and calls again
+  // with the same batch and posted, which counts the WRs already accepted.
+  int post_raw_batch(std::vector<RawSendRequest> const& batch, size_t& posted);
 
   // Take the wr_ids of batched WRs that the QP rejected. They get no CQE, so
   // the caller must fail them. Returns false if there are none.
@@ -64,9 +66,9 @@ class RDMADataChannel {
   // ── Completion polling ─────────────────────────────────────────────────────
   // Given a CQE wr_id, return all wr_ids that should be acknowledged in the
   // tracker. With selective signaling, a single signaled CQE represents
-  // completion of the WR with that wr_id plus all earlier unsignaled WRs
-  // posted as part of the same batched flush. For CQEs that do not match
-  // any pending batch (i.e. immediate-path WRs that signaled themselves),
+  // completion of the WR with that wr_id plus the unsignaled WRs of the batch
+  // paths posted since the previous signaled one. For CQEs that do not match
+  // any pending group (i.e. immediate-path WRs that signaled themselves),
   // only the original wr_id is returned.
   void expand_completion(uint64_t cqe_wr_id, std::vector<uint64_t>& acks);
 
@@ -96,6 +98,8 @@ class RDMADataChannel {
   // ── Constants ──────────────────────────────────────────────────────────────
   static constexpr uint64_t kAckSignalMarker = 0xACCAFEFEull;
   static constexpr uint32_t kAckSigEvery = 64;
+  static constexpr size_t kMaxFlushWr = 256;
+  static constexpr size_t kSignalEvery = 64;
 
   // ── Members ────────────────────────────────────────────────────────────────
   std::shared_ptr<RdmaContext> ctx_;
@@ -119,11 +123,10 @@ class RDMADataChannel {
   // deferred flushes, raw vector batches, and ack writes on this channel.
   std::mutex post_mu_;
 
-  // Selective-signaling state: each batched flush emits one signaled CQE.
-  // When that CQE arrives, all preceding unsignaled WRs in the same batch
-  // are guaranteed (by the RC ordering rules) to have completed and can be
-  // acknowledged together. Each entry corresponds to one batched flush, in
-  // post order on this channel's QP.
+  // Selective-signaling state: when the CQE of a signaled WR of a batched post
+  // arrives, the unsignaled WRs posted before it are guaranteed (by the RC
+  // ordering rules) to have completed and can be acknowledged together. Each
+  // entry is one such signaled WR, in post order on this channel's QP.
   struct PendingSignalGroup {
     uint64_t signal_wr_id;
     std::vector<uint64_t> unsignaled_wr_ids;
@@ -135,6 +138,10 @@ class RDMADataChannel {
   std::vector<uint64_t> rejected_wr_ids_;
   std::atomic<bool> any_rejected_{false};
   std::mutex rejected_mu_;
+
+  // wr_ids of unsignaled WRs on the QP that no signaled WR of the legacy batch
+  // paths follows yet. Guarded by post_mu_.
+  std::vector<uint64_t> partial_wr_ids_;
 
   uint32_t ack_unsig_count_ = 0;  // selective-signal counter for post_ack_write
   std::mutex ack_mu_;             // serializes ibv_post_send for ack WRs
@@ -154,14 +161,17 @@ class RDMADataChannel {
   int __post_request(std::shared_ptr<RDMASendRequest> req);
 
   // Post all requests in `batch` using a single ibv_wr_start/ibv_wr_complete
-  // pair (one doorbell). IB uses selective signaling; EFA SRD requires each
-  // WR to be signaled even when doorbell-batched.
+  // pair (one doorbell). Only EFA takes this path, and SRD requires each WR to
+  // be signaled even when doorbell-batched.
   int __flush_batch_ex(
       std::vector<std::shared_ptr<RDMASendRequest>> const& batch);
 
-  // Legacy verbs path: build a linked ibv_send_wr list and post once. Only
-  // the last WR is IBV_SEND_SIGNALED. On an error, `posted` is set to the
-  // number of WRs that the QP took.
+  // Posts wrs[posted..] with ibv_post_send, choosing which WRs are signaled,
+  // and advances posted over the ones the send queue accepted.
+  int __post_wr_list(std::vector<struct ibv_send_wr>& wrs, size_t& posted);
+
+  // Legacy verbs path: build a linked ibv_send_wr list and post once.
+  // `posted` is advanced over the WRs that the QP took.
   int __flush_batch_legacy(
       std::vector<std::shared_ptr<RDMASendRequest>> const& batch,
       size_t& posted);

@@ -2970,7 +2970,6 @@ struct Endpoint::CooperativeProxyBackend {
 
     size_t num_waits = 0;
     bool window_full = false;
-    // A full send queue is still fatal once the raw tracker IDs are allocated.
     // WRs that a broken QP rejects count as posted here and fail in poll().
     // A full wr_id window is not a failure, but waiting for it here would
     // hold this thread, and with it every other peer's requests, on one

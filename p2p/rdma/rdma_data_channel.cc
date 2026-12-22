@@ -90,44 +90,60 @@ int64_t RDMADataChannel::submit_request(std::shared_ptr<RDMASendRequest> req) {
 
 int RDMADataChannel::post_request(std::shared_ptr<RDMASendRequest> req) {
   std::lock_guard<std::mutex> post_lock(post_mu_);
-  if (uses_legacy_verbs_provider(ctx_->get_vendor_id())) {
-    // These NICs don't support ibv_wr_* extended posting API.
-    return __post_request(req);
-  }
-
+  // Only EFA needs ibv_wr_*. Elsewhere post with ibv_post_send: when the send
+  // queue is full, mlx5's ibv_wr_* writes the rejected WR's address and SGE
+  // into the last posted one, which silently loses that write.
+  if (!is_efa_transport()) return __post_request(req);
   return __post_request_ex(req);
 }
 
 int RDMADataChannel::flush_batch() {
-  std::vector<std::shared_ptr<RDMASendRequest>> local;
+  // Taken before the batch is detached, so that WRs put back below cannot be
+  // overtaken by another flush.
+  std::lock_guard<std::mutex> post_lock(post_mu_);
+  std::vector<std::shared_ptr<RDMASendRequest>> queued;
   {
     std::lock_guard<std::mutex> lock(batch_mu_);
     if (batch_.empty()) return 0;
-    local.swap(batch_);
+    queued.swap(batch_);
     batch_bytes_ = 0;
   }
-  std::lock_guard<std::mutex> post_lock(post_mu_);
-  bool use_legacy = uses_legacy_verbs_provider(ctx_->get_vendor_id());
-  size_t posted = 0;
-  int ret = use_legacy ? __flush_batch_legacy(local, posted)
-                       : __flush_batch_ex(local);
-  if (unlikely(ret != 0)) {
-    std::lock_guard<std::mutex> lock(rejected_mu_);
-    for (size_t i = posted; i < local.size(); ++i)
-      rejected_wr_ids_.push_back(static_cast<uint64_t>(local[i]->wr_id));
-    any_rejected_.store(true, std::memory_order_release);
+  bool const use_legacy = !is_efa_transport();  // see post_request()
+  // Posted in bounded pieces, so that a backlog can still fit into the send
+  // queue.
+  for (size_t begin = 0; begin < queued.size(); begin += kMaxFlushWr) {
+    auto const first = queued.begin() + begin;
+    std::vector<std::shared_ptr<RDMASendRequest>> const local(
+        first, first + std::min(queued.size() - begin, kMaxFlushWr));
+    size_t posted = 0;
+    int ret = use_legacy ? __flush_batch_legacy(local, posted)
+                         : __flush_batch_ex(local);
+    if (ret == ENOMEM) {
+      // The send queue is full. Keep what was not posted: the requests are
+      // already tracked, and the next flush retries them.
+      std::lock_guard<std::mutex> lock(batch_mu_);
+      for (size_t i = begin + posted; i < queued.size(); ++i)
+        batch_bytes_ += queued[i]->get_local_len();
+      batch_.insert(batch_.begin(), std::make_move_iterator(first + posted),
+                    std::make_move_iterator(queued.end()));
+    } else if (unlikely(ret != 0)) {
+      std::lock_guard<std::mutex> lock(rejected_mu_);
+      for (size_t i = begin + posted; i < queued.size(); ++i)
+        rejected_wr_ids_.push_back(static_cast<uint64_t>(queued[i]->wr_id));
+      any_rejected_.store(true, std::memory_order_release);
+    }
+    if (ret != 0) return ret;
   }
-  return ret;
+  return 0;
 }
 
-int RDMADataChannel::post_raw_batch(std::vector<RawSendRequest> const& batch) {
+int RDMADataChannel::post_raw_batch(std::vector<RawSendRequest> const& batch,
+                                    size_t& posted) {
   if (batch.empty()) return 0;
   std::lock_guard<std::mutex> post_lock(post_mu_);
-  bool use_legacy = uses_legacy_verbs_provider(ctx_->get_vendor_id());
-  size_t posted = 0;
-  int ret = use_legacy ? __post_raw_batch_legacy(batch, posted)
-                       : __post_raw_batch_ex(batch);
-  if (unlikely(ret != 0)) {
+  int ret = is_efa_transport() ? __post_raw_batch_ex(batch)
+                               : __post_raw_batch_legacy(batch, posted);
+  if (unlikely(ret != 0 && ret != ENOMEM)) {
     std::lock_guard<std::mutex> lock(rejected_mu_);
     for (size_t i = posted; i < batch.size(); ++i)
       rejected_wr_ids_.push_back(batch[i].wr_id);
@@ -422,9 +438,11 @@ int RDMADataChannel::__flush_batch_ex(
   if (!unsignaled.empty()) pending_lock.lock();
   int ret = ibv_wr_complete(qpx);
   if (ret) {
-    UCCL_LOG(ERROR) << "ibv_wr_complete failed in __flush_batch_ex: " << ret
-                    << " " << strerror(ret) << ", batch_size=" << batch.size()
-                    << ", local_qpn=" << qp_->qp_num;
+    if (ret != ENOMEM) {  // a full send queue is retried
+      UCCL_LOG(ERROR) << "ibv_wr_complete failed in __flush_batch_ex: " << ret
+                      << " " << strerror(ret) << ", batch_size=" << batch.size()
+                      << ", local_qpn=" << qp_->qp_num;
+    }
     return ret;
   }
   if (!unsignaled.empty()) {
@@ -434,21 +452,48 @@ int RDMADataChannel::__flush_batch_ex(
   return 0;
 }
 
+int RDMADataChannel::__post_wr_list(std::vector<struct ibv_send_wr>& wrs,
+                                    size_t& posted) {
+  // Besides the last WR, every kSignalEvery-th unsignaled one is signaled: a
+  // queue filled by partly accepted lists still has a completion to wait for.
+  size_t unsignaled = partial_wr_ids_.size();
+  for (size_t i = posted; i < wrs.size(); ++i) {
+    bool const last = i + 1 == wrs.size();
+    bool const signal = last || unsignaled + 1 >= kSignalEvery;
+    wrs[i].send_flags = signal ? IBV_SEND_SIGNALED : 0;
+    wrs[i].next = last ? nullptr : &wrs[i + 1];
+    unsignaled = signal ? 0 : unsignaled + 1;
+  }
+  // Held across the post, so that no CQE is expanded before its group exists.
+  std::lock_guard<std::mutex> lock(pending_mu_);
+  struct ibv_send_wr* bad_wr = nullptr;
+  int ret = ibv_post_send(qp_, wrs.data() + posted, &bad_wr);
+  size_t end = wrs.size();
+  if (ret) end = bad_wr ? bad_wr - wrs.data() : posted;
+  // A signaled WR acknowledges the unsignaled ones posted before it.
+  for (; posted < end; ++posted) {
+    auto const& wr = wrs[posted];
+    if (!(wr.send_flags & IBV_SEND_SIGNALED)) {
+      partial_wr_ids_.push_back(wr.wr_id);
+    } else if (!partial_wr_ids_.empty()) {
+      pending_groups_.push_back({wr.wr_id, partial_wr_ids_});
+      partial_wr_ids_.clear();
+    }
+  }
+  return ret;
+}
+
 int RDMADataChannel::__flush_batch_legacy(
     std::vector<std::shared_ptr<RDMASendRequest>> const& batch,
     size_t& posted) {
   if (batch.empty()) return 0;
-  size_t const last = batch.size() - 1;
   std::vector<struct ibv_send_wr> wrs(batch.size());
   std::vector<struct ibv_sge> sges(batch.size());
-  std::vector<uint64_t> unsignaled;
-  unsignaled.reserve(last);
   for (size_t i = 0; i < batch.size(); ++i) {
     auto const& req = batch[i];
     auto& wr = wrs[i];
     std::memset(&wr, 0, sizeof(wr));
     wr.wr_id = req->wr_id;
-    wr.send_flags = (i == last) ? IBV_SEND_SIGNALED : 0;
     int num_sge = prepare_sge_list(&sges[i], req);
     wr.sg_list = &sges[i];
     wr.num_sge = num_sge;
@@ -469,27 +514,14 @@ int RDMADataChannel::__flush_batch_legacy(
       UCCL_LOG(ERROR) << "Unknown SendType in __flush_batch_legacy";
       return -1;
     }
-    wr.next = (i + 1 < batch.size()) ? &wrs[i + 1] : nullptr;
-    if (i != last) unsignaled.push_back(static_cast<uint64_t>(req->wr_id));
   }
-  // Held from the post until the group is queued: another thread may poll the
-  // CQEs of these WRs as soon as they are posted, and must find the group.
-  std::unique_lock<std::mutex> pending_lock(pending_mu_, std::defer_lock);
-  if (!unsignaled.empty()) pending_lock.lock();
-  struct ibv_send_wr* bad_wr = nullptr;
-  int ret = ibv_post_send(qp_, wrs.data(), &bad_wr);
-  if (ret) {
-    if (bad_wr) posted = bad_wr - wrs.data();
+  int ret = __post_wr_list(wrs, posted);
+  if (ret && ret != ENOMEM) {  // a full send queue is retried
     UCCL_LOG(ERROR) << "ibv_post_send failed in __flush_batch_legacy: " << ret
                     << " " << strerror(ret) << ", batch_size=" << batch.size()
                     << ", local_qpn=" << qp_->qp_num;
-    return ret;
   }
-  if (!unsignaled.empty()) {
-    pending_groups_.push_back(
-        {static_cast<uint64_t>(batch[last]->wr_id), std::move(unsignaled)});
-  }
-  return 0;
+  return ret;
 }
 
 int RDMADataChannel::__post_raw_batch_ex(
@@ -531,9 +563,12 @@ int RDMADataChannel::__post_raw_batch_ex(
   if (!unsignaled.empty()) pending_lock.lock();
   int ret = ibv_wr_complete(qpx);
   if (ret) {
-    UCCL_LOG(ERROR) << "ibv_wr_complete failed in __post_raw_batch_ex: " << ret
-                    << " " << strerror(ret) << ", batch_size=" << batch.size()
-                    << ", local_qpn=" << qp_->qp_num;
+    if (ret != ENOMEM) {  // a full send queue is retried
+      UCCL_LOG(ERROR) << "ibv_wr_complete failed in __post_raw_batch_ex: "
+                      << ret << " " << strerror(ret)
+                      << ", batch_size=" << batch.size()
+                      << ", local_qpn=" << qp_->qp_num;
+    }
     return ret;
   }
   if (!unsignaled.empty()) {
@@ -545,17 +580,13 @@ int RDMADataChannel::__post_raw_batch_ex(
 int RDMADataChannel::__post_raw_batch_legacy(
     std::vector<RawSendRequest> const& batch, size_t& posted) {
   if (batch.empty()) return 0;
-  size_t const last = batch.size() - 1;
   std::vector<struct ibv_send_wr> wrs(batch.size());
   std::vector<struct ibv_sge> sges(batch.size());
-  std::vector<uint64_t> unsignaled;
-  unsignaled.reserve(last);
   for (size_t i = 0; i < batch.size(); ++i) {
     auto const& req = batch[i];
     auto& wr = wrs[i];
     std::memset(&wr, 0, sizeof(wr));
     wr.wr_id = req.wr_id;
-    wr.send_flags = (i == last) ? IBV_SEND_SIGNALED : 0;
     sges[i].addr = req.local_addr;
     sges[i].length = req.local_len;
     sges[i].lkey = req.local_key;
@@ -578,25 +609,13 @@ int RDMADataChannel::__post_raw_batch_legacy(
       UCCL_LOG(ERROR) << "Unknown SendType in __post_raw_batch_legacy";
       return -1;
     }
-    wr.next = (i + 1 < batch.size()) ? &wrs[i + 1] : nullptr;
-    if (i != last) unsignaled.push_back(req.wr_id);
   }
-  // Held from the post until the group is queued: another thread may poll the
-  // CQEs of these WRs as soon as they are posted, and must find the group.
-  std::unique_lock<std::mutex> pending_lock(pending_mu_, std::defer_lock);
-  if (!unsignaled.empty()) pending_lock.lock();
-  struct ibv_send_wr* bad_wr = nullptr;
-  int ret = ibv_post_send(qp_, wrs.data(), &bad_wr);
-  if (ret) {
-    if (bad_wr) posted = bad_wr - wrs.data();
+  int ret = __post_wr_list(wrs, posted);
+  if (ret && ret != ENOMEM) {  // a full send queue is retried
     UCCL_LOG(ERROR) << "ibv_post_send failed in __post_raw_batch_legacy: "
                     << ret << " " << strerror(ret)
                     << ", batch_size=" << batch.size()
                     << ", local_qpn=" << qp_->qp_num;
-    return ret;
   }
-  if (!unsignaled.empty()) {
-    pending_groups_.push_back({batch[last].wr_id, std::move(unsignaled)});
-  }
-  return 0;
+  return ret;
 }

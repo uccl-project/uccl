@@ -427,9 +427,18 @@ bool SendConnection::post_write_or_read_batch(SendType send_type,
   for (size_t i = 0; i < num_channels; ++i) {
     if (channel_batches[i].empty()) continue;
     RDMADataChannel* const channel = channel_ptrs[i];
-    int const ret = channel ? channel->post_raw_batch(channel_batches[i]) : 0;
-    if (unlikely(channel == nullptr || ret == ENOMEM || ret == EAGAIN ||
-                 ret == EINTR)) {
+    size_t posted = 0;
+    int ret = 0;
+    if (likely(channel != nullptr)) {
+      // ENOMEM: the send queue is full of WRs whose completions have not been
+      // polled yet (e.g. earlier write_async() calls). Reap them and retry.
+      while ((ret = channel->post_raw_batch(channel_batches[i], posted)) ==
+             ENOMEM) {
+        send_routine();
+        std::this_thread::yield();
+      }
+    }
+    if (unlikely(channel == nullptr)) {
       UCCL_LOG(FATAL) << "SendConnection::post_write_or_read_batch - failed to "
                          "post channel batch "
                       << (i + 1)
@@ -537,12 +546,6 @@ int64_t SendConnection::submit_request(
     bool immediate) {
   if (!cc_.enabled() && !immediate && g_uccl_batch_post)
     return channel->submit_request(req);
-  if (!cc_.enabled() && g_uccl_batch_post) {
-    // Preserve QP order with smaller WRs queued before this chunk.
-    int ret = channel->flush_batch();
-    if (ret != 0) return ret;
-  }
-
   uint32_t tsc_id = 0;
   size_t bytes = req->get_local_len();
   if (cc_.enabled()) {
@@ -565,7 +568,9 @@ int64_t SendConnection::submit_request(
   int ret;
   for (;;) {
     if (cc_.enabled()) cc_.recordSendTsc(tsc_id);
-    ret = channel->post_request(req);
+    // Preserve QP order with smaller WRs queued before this chunk.
+    ret = channel->flush_batch();
+    if (ret == 0) ret = channel->post_request(req);
     if (ret != ENOMEM && ret != EAGAIN && ret != EINTR) break;
     // The rejected WR has no CQE. Retry it without advancing chunk state or
     // reserving another CC credit, and make room by progressing earlier WRs.
@@ -602,8 +607,8 @@ void SendConnection::drain_failed_request(int64_t wr_id, size_t posted_chunks) {
   // compression metadata before retiring it, and keep buffers live until DMA
   // completes, including the remote compression arena reservation.
   tracker_->update_expected_ack_count(wr_id, posted_chunks);
-  flush_batches();
   while (!check_completion(wr_id)) {
+    flush_batches();
     send_routine();
     std::this_thread::yield();
   }
