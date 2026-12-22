@@ -159,7 +159,13 @@ static std::shared_ptr<RegMemBlock> own_peer_mrs(
 
 void RDMAEndpoint::init_compressor() {
   auto storage = Compressor::get_instance().get_compress_buffer();
-  if (!storage || uccl::get_dev_idx(storage->addr) != gpu_index_) return;
+  if (!storage) return;
+  if (uccl::get_dev_idx(storage->addr) != gpu_index_) {
+    UCCL_LOG(WARN) << "GPU " << gpu_index_
+                   << " has no compression buffers: its writes go uncompressed "
+                      "and compress_only writes fail";
+    return;
+  }
   // The codec storage is process-wide, but each endpoint has its own PDs.
   auto block = own_peer_mrs(std::make_shared<RegMemBlock>(
       storage->addr, storage->size, MemoryType::GPU));
@@ -212,13 +218,21 @@ std::shared_ptr<RegMemBlock> RDMAEndpoint::new_decompress_buffer() {
   // Borrow the storage only. Each endpoint registers its own descriptor
   // against its own protection domains on the OOB server thread.
   GPU_RT_CHECK(gpuSetDevice(gpu_index_));
-  lease->block = own_peer_mrs(
-      lease->first
-          ? std::make_shared<RegMemBlock>(preallocated->addr,
-                                          preallocated->size, MemoryType::GPU)
-          : allocator_->allocate(preallocated->size, MemoryType::GPU));
+  // Without a buffer the peer sends uncompressed, so do not let a failure here
+  // end the handshake.
+  try {
+    lease->block = own_peer_mrs(
+        lease->first
+            ? std::make_shared<RegMemBlock>(preallocated->addr,
+                                            preallocated->size, MemoryType::GPU)
+            : allocator_->allocate(preallocated->size, MemoryType::GPU));
+  } catch (std::runtime_error const& e) {
+    UCCL_LOG(ERROR) << "No decompression buffer for this peer: " << e.what();
+    return nullptr;
+  }
   if (!reg_mem(lease->block)) {
-    throw std::runtime_error("Failed to register decompression buffer");
+    UCCL_LOG(ERROR) << "Failed to register decompression buffer";
+    return nullptr;
   }
   return {lease, lease->block.get()};
 }

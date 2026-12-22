@@ -185,7 +185,9 @@ struct RegMemBlock {
   ibv_mr* get_mr_by_context_id(uint32_t id) const { return mrs[id]; }
 };
 struct Allocator {
+  bool full = false;
   std::shared_ptr<RegMemBlock> allocate(size_t size, MemoryType) {
+    if (full) throw std::runtime_error("Failed to allocate memory");
     auto block = std::make_shared<RegMemBlock>();
     block->addr = block.get();
     block->size = size;
@@ -284,13 +286,8 @@ int main() {
     RdmaContext::deregistered.clear();
     RDMAEndpoint ep;
     ep.contexts_ = make(c.ids, c.failing);
-    bool threw = false;
-    try {
-      ep.new_decompress_buffer();
-    } catch (std::runtime_error const&) {
-      threw = true;
-    }
-    require(threw, "registration failure is reported");
+    require(!ep.new_decompress_buffer(),
+            "a peer whose buffer is not registered gets none");
     auto got = RdmaContext::deregistered;
     require(got.size() == c.expected.size(),
             "each registered MR is deregistered once");
@@ -301,8 +298,12 @@ int main() {
     }
     ++cases;
   }
+  owner.allocator_->full = true;
+  require(!owner.new_decompress_buffer(),
+          "a peer whose buffer is not allocated gets none");
+  owner.allocator_->full = false;
   require(owner.new_decompress_buffer() != nullptr,
-          "failed registration returned the extra slot");
+          "a failed peer returned the extra slot");
   std::cout << "registration cases passed: " << cases << std::endl;
   return 0;
 }
