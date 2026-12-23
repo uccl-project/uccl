@@ -1,4 +1,4 @@
-"""Regenerate the diagrams and GB300 measurements in Chapter 11."""
+"""Regenerate the Chapter 11 diagrams and GB300 throughput plot."""
 
 import csv
 from pathlib import Path
@@ -244,7 +244,7 @@ def scaling():
     with (ROOT / "11-results.csv").open() as f:
         rates = {}
         for row in csv.DictReader(f):
-            if row["bucket_mib"] not in ("", "64"):
+            if row["mode"] not in ("single", "ddp", "fsdp"):
                 continue
             n, tokens = int(row["gpus"]), int(row["tokens_per_gpu"])
             rates[row["mode"], n, tokens] = n * tokens / float(row["step_ms"])

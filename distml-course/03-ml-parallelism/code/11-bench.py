@@ -87,7 +87,7 @@ class BlockAdam:
                 dist.all_gather_single(p, shard(p).clone())
 
 
-def setup(mode, bucket, mesh):
+def setup(mode, mesh):
     torch.manual_seed(11)
     model = nn.Sequential(*(Block() for _ in range(DEPTH)))
     blocks = list(model)
@@ -95,38 +95,25 @@ def setup(mode, bucket, mesh):
         model = DDP(
             model,
             device_ids=[torch.cuda.current_device()],
-            bucket_cap_mb=bucket,
+            bucket_cap_mb=64,
             gradient_as_bucket_view=True,
         )
-    elif mode in ("fsdp", "keep", "prefetch", "hsdp"):
+    elif mode in ("fsdp", "hsdp"):
         for block in blocks:
-            fully_shard(block, mesh=mesh, reshard_after_forward=mode != "keep")
+            fully_shard(block, mesh=mesh, reshard_after_forward=True)
         fully_shard(model, mesh=mesh)
-        if mode == "prefetch":
-            for i, block in enumerate(blocks[:-1]):
-                block.set_modules_to_forward_prefetch(blocks[i + 1 : i + 3])
     return model, [BlockAdam(block, mode) for block in blocks]
 
 
-def measure(mode, tokens, bucket, mesh):
-    model, optimizers = setup(mode, bucket, mesh)
+def measure(mode, tokens, mesh):
+    model, optimizers = setup(mode, mesh)
     torch.manual_seed(100 + dist.get_rank())
     x = torch.randn(tokens, WIDTH, device="cuda", dtype=DTYPE)
-    # For DDP, time the tail from the last local wgrad through backward's
-    # stream dependency on NCCL. Includes bucket copies and reducer overhead.
-    ready = torch.cuda.Event(enable_timing=True)
-    done = torch.cuda.Event(enable_timing=True)
-    if mode == "ddp":
-        model.module[0].up.weight.register_post_accumulate_grad_hook(
-            lambda _: ready.record()
-        )
 
     def step():
         model.zero_grad(set_to_none=True)
         loss = model(x).float().square().mean()
         loss.backward()
-        if mode == "ddp":
-            done.record()
         for optimizer in optimizers:
             optimizer.step()
         return loss.detach()
@@ -134,7 +121,9 @@ def measure(mode, tokens, bucket, mesh):
     for _ in range(WARMUP):
         step()
     torch.cuda.synchronize()
-    torch.cuda.reset_peak_memory_stats()
+    report_peak = dist.get_world_size() == 4 and tokens == 2048
+    if report_peak:
+        torch.cuda.reset_peak_memory_stats()
     start = torch.cuda.Event(enable_timing=True)
     end = torch.cuda.Event(enable_timing=True)
     samples = []
@@ -145,25 +134,19 @@ def measure(mode, tokens, bucket, mesh):
         end.record()
         end.synchronize()
         assert torch.isfinite(loss).item()
-        tail = ready.elapsed_time(done) if mode == "ddp" else 0
-        samples.append([start.elapsed_time(end), tail])
+        samples.append(start.elapsed_time(end))
 
-    peak = torch.tensor(torch.cuda.max_memory_allocated(), device="cuda")
-    dist.all_reduce(peak, op=dist.ReduceOp.MAX)
+    peak_gb = ""
+    if report_peak:
+        peak = torch.tensor(torch.cuda.max_memory_allocated(), device="cuda")
+        dist.all_reduce(peak, op=dist.ReduceOp.MAX)
+        peak_gb = round(peak.item() / 1e9, 3)
     times = torch.tensor(samples, device="cuda")
     dist.all_reduce(times, op=dist.ReduceOp.MAX)
-    elapsed, tail = [statistics.median(column) for column in times.T.tolist()]
     if dist.get_rank() == 0:
+        elapsed = statistics.median(times.tolist())
         csv.writer(sys.stdout, lineterminator="\n").writerow(
-            [
-                mode,
-                dist.get_world_size(),
-                tokens,
-                bucket or "",
-                round(peak.item() / 1e9, 3),
-                round(elapsed, 3),
-                round(tail, 3) if mode == "ddp" else "",
-            ]
+            [mode, dist.get_world_size(), tokens, peak_gb, round(elapsed, 3)]
         )
         sys.stdout.flush()
 
@@ -182,19 +165,13 @@ def main():
         else None
     )
     if dist.get_rank() == 0:
-        print("mode,gpus,tokens_per_gpu,bucket_mib,peak_gb,step_ms,tail_ms", flush=True)
-    cases = [
-        ("single" if n == 1 else "ddp", t, None if n == 1 else 64) for t in (512, 2048)
-    ]
-    if n > 1:
-        cases += [("fsdp", t, None) for t in (512, 2048)]
+        print("mode,gpus,tokens_per_gpu,peak_gb,step_ms", flush=True)
+    modes = ("single",) if n == 1 else ("ddp", "fsdp")
+    cases = [(mode, tokens) for mode in modes for tokens in (512, 2048)]
     if n == 4:
-        cases += [
-            (m, 2048, None) for m in ("zero1", "zero2", "hsdp", "keep", "prefetch")
-        ]
-        cases += [("ddp", 2048, b) for b in (512, 16384)]
-    for mode, tokens, bucket in cases:
-        measure(mode, tokens, bucket, hybrid if mode == "hsdp" else mesh)
+        cases += [(mode, 2048) for mode in ("zero1", "zero2", "hsdp")]
+    for mode, tokens in cases:
+        measure(mode, tokens, hybrid if mode == "hsdp" else mesh)
         gc.collect()
         torch.cuda.empty_cache()
     dist.destroy_process_group()
