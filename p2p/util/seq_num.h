@@ -112,6 +112,10 @@ class AtomicBitmapPacketTrackerMultiAck {
   // completion, and marks the whole seq_num as failed.
   void acknowledge(uint32_t seq_num, bool failed = false);
 
+  // Acknowledge one successful sub-ACK for each entry (a seq_num may repeat),
+  // locking the window once instead of once per completed seq_num.
+  void acknowledge_all(std::vector<uint32_t> const& seq_nums);
+
   bool update_expected_ack_count(uint32_t seq_num, uint32_t new_expected_ack);
 
   // Query if fully acked
@@ -136,4 +140,10 @@ class AtomicBitmapPacketTrackerMultiAck {
  private:
   // Mark seq_num as fully acknowledged and retire the oldest finished ones.
   void complete(uint32_t seq_num);
+
+  // Count one sub-ACK. Returns true if seq_num has all it expects.
+  bool count_ack(uint32_t seq_num);
+
+  // Retire the oldest finished seq_nums. The caller holds slide_mu_.
+  void slide_window();
 };

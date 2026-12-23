@@ -222,7 +222,6 @@ void AtomicBitmapPacketTrackerMultiAck::acknowledge(uint32_t seq_num,
   uint32_t base = base_seq_num_.load(std::memory_order_acquire);
   if (seq_num - base >= WINDOW_SIZE) return;
 
-  size_t pos = seq_num % WINDOW_SIZE;
   // Publish the failure before the ack that may complete the seq_num.
   if (failed) {
     std::lock_guard<std::mutex> lock(failed_mu_);
@@ -230,15 +229,30 @@ void AtomicBitmapPacketTrackerMultiAck::acknowledge(uint32_t seq_num,
     any_failed_.store(true, std::memory_order_release);
   }
 
+  if (count_ack(seq_num)) complete(seq_num);
+}
+
+void AtomicBitmapPacketTrackerMultiAck::acknowledge_all(
+    std::vector<uint32_t> const& seq_nums) {
+  if (seq_nums.empty()) return;
+  std::lock_guard<std::mutex> lock(slide_mu_);
+  // Only slide_window() moves the base, so it stands still until the call
+  // below.
+  uint32_t base = base_seq_num_.load(std::memory_order_acquire);
+  for (uint32_t const seq_num : seq_nums) {
+    if (seq_num - base < WINDOW_SIZE && count_ack(seq_num)) {
+      acked_seq_[seq_num % WINDOW_SIZE].store(seq_num,
+                                              std::memory_order_release);
+    }
+  }
+  slide_window();
+}
+
+bool AtomicBitmapPacketTrackerMultiAck::count_ack(uint32_t seq_num) {
+  size_t pos = seq_num % WINDOW_SIZE;
   uint32_t cur =
       current_ack_count_[pos].fetch_add(1, std::memory_order_acq_rel) + 1;
-
-  uint32_t need = expected_ack_count_[pos].load(std::memory_order_acquire);
-
-  if (cur >= need) {
-    // Fully acknowledged
-    complete(seq_num);
-  }
+  return cur >= expected_ack_count_[pos].load(std::memory_order_acquire);
 }
 
 bool AtomicBitmapPacketTrackerMultiAck::update_expected_ack_count(
@@ -360,7 +374,11 @@ void AtomicBitmapPacketTrackerMultiAck::complete(uint32_t seq_num) {
   // of them has retired it, the slot may belong to a newer seq_num.
   if (seq_num - base >= WINDOW_SIZE) return;
   acked_seq_[seq_num % WINDOW_SIZE].store(seq_num, std::memory_order_release);
+  slide_window();
+}
 
+void AtomicBitmapPacketTrackerMultiAck::slide_window() {
+  uint32_t base = base_seq_num_.load(std::memory_order_acquire);
   while (base != next_seq_num_.load(std::memory_order_acquire)) {
     size_t pos = base % WINDOW_SIZE;
 

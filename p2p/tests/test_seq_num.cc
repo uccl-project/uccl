@@ -274,6 +274,34 @@ void an_acknowledged_request_never_reads_as_pending_again() {
   CHECK(successes == 0);
 }
 
+void acks_taken_together_count_like_single_ones() {
+  AtomicBitmapPacketTrackerMultiAck tracker(kWindow - 2);
+  uint32_t const split = tracker.send_packet(0, 3);
+  uint32_t const failed = tracker.send_packet(0, 2);
+  uint32_t const whole = tracker.send_packet();
+  uint32_t const open = tracker.send_packet();
+  tracker.acknowledge(failed, /*failed=*/true);
+  // `split` appears once per chunk and still misses one.
+  tracker.acknowledge_all({split, whole, failed, split});
+  CHECK(!tracker.is_acknowledged(split));
+  CHECK(tracker.is_acknowledged(whole) && !tracker.is_failed(whole));
+  CHECK(tracker.is_acknowledged(failed) && tracker.is_failed(failed));
+  CHECK(!tracker.is_acknowledged(open));
+  CHECK(tracker.get_inflight_count() == 2);
+  // Nothing is retired behind `split`, so the window is still held.
+  CHECK(tracker.reserve(kWindow - 3) < 0);
+  tracker.acknowledge_all({});
+  tracker.acknowledge_all({split});
+  CHECK(tracker.is_acknowledged(split) && !tracker.is_failed(split));
+  // Late acks of retired seq_nums do not touch the slot's next owner.
+  int64_t const next = tracker.reserve(kWindow - 1);
+  CHECK(next == open + 1);
+  for (uint32_t i = 0; i < kWindow - 1; ++i) tracker.init_packet(next + i, 0);
+  tracker.acknowledge_all({split, whole});
+  CHECK(!tracker.is_acknowledged(split + kWindow));
+  CHECK(!tracker.is_acknowledged(whole + kWindow));
+}
+
 int main() {
   using Test = void (*)();
   std::vector<std::pair<char const*, Test>> tests = {
@@ -298,6 +326,8 @@ int main() {
       {"concurrent senders stay inside the window",
        concurrent_senders_stay_inside_the_window},
       {"a reused slot keeps its own acks", a_reused_slot_keeps_its_own_acks},
+      {"acks taken together count like single ones",
+       acks_taken_together_count_like_single_ones},
       {"an acknowledged request never reads as pending again",
        an_acknowledged_request_never_reads_as_pending_again},
   };

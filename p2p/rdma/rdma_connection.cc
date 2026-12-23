@@ -901,6 +901,7 @@ void SendConnection::poll_data_channels() {
     }
     if (channel && channel->poll_once(cq_datas)) {
       std::vector<uint64_t> acks;
+      std::vector<uint32_t> succeeded;
       for (auto const& cq_data : cq_datas) {
         // An error CQE retires its WR like a success, but fails its message.
         // After the first error the QP flushes every later WR with an error
@@ -944,14 +945,21 @@ void SendConnection::poll_data_channels() {
                                      std::memory_order_relaxed);
             }
             cc_inflight_bytes_.fetch_sub(bytes, std::memory_order_relaxed);
-            tracker_->acknowledge(msg_seq, failed);
           } else {
             msg_seq = static_cast<uint32_t>(wid);
-            tracker_->acknowledge(msg_seq, failed);
           }
-          maybe_push_compressed_meta(static_cast<int64_t>(msg_seq));
+          if (failed) {
+            tracker_->acknowledge(msg_seq, /*failed=*/true);
+            maybe_push_compressed_meta(static_cast<int64_t>(msg_seq));
+          } else {
+            succeeded.push_back(msg_seq);
+          }
         }
       }
+      // Together, so that the window is locked once per poll, not once per WR.
+      tracker_->acknowledge_all(succeeded);
+      for (uint32_t const msg_seq : succeeded)
+        maybe_push_compressed_meta(static_cast<int64_t>(msg_seq));
     }
   }
   poll_ack_ring();
