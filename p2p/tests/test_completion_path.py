@@ -94,11 +94,14 @@ inline void ibv_wr_abort(ibv_qp_ex*) {}
 // with a full send queue. ibv_wr_complete takes the whole list or nothing.
 size_t post_accept = SIZE_MAX;
 int post_error = ENOMEM;
+int extended_posts = 0, list_posts = 0;  // calls of either kind
 inline int ibv_wr_complete(ibv_qp_ex*) {
+  ++extended_posts;
   if (on_post) on_post();
   return post_accept == 0 ? post_error : 0;
 }
 inline int ibv_post_send(ibv_qp*, ibv_send_wr* wr, ibv_send_wr** bad_wr) {
+  ++list_posts;
   if (on_post) on_post();
   for (size_t n = 0; wr; wr = wr->next, ++n) {
     if (n < post_accept) continue;
@@ -203,6 +206,11 @@ struct Compressor {
   }
 };
 
+constexpr int kMaxSendWr = 8;  // send queue depth
+bool legacy_provider = false;
+inline bool uses_legacy_verbs_provider(uint32_t) { return legacy_provider; }
+struct RdmaContext { uint32_t get_vendor_id() const { return 0; } };
+
 struct RDMADataChannel {
   struct PendingSignalGroup {
     uint64_t signal_wr_id;
@@ -216,6 +224,9 @@ struct RDMADataChannel {
   std::vector<uint64_t> rejected_wr_ids_;
   std::atomic<bool> any_rejected_{false};
   std::vector<uint64_t> partial_wr_ids_;
+  uint64_t sq_posted_ = 0, sq_retired_seen_ = 0;
+  std::atomic<uint64_t> sq_retired_{0};
+  std::shared_ptr<RdmaContext> ctx_ = std::make_shared<RdmaContext>();
   static constexpr size_t kSignalEvery = 64;
   static constexpr size_t kMaxFlushWr = 256;
   ibv_qp qp_storage;
@@ -237,12 +248,18 @@ struct RDMADataChannel {
   void expand_completion(uint64_t cqe_wr_id, std::vector<uint64_t>& acks);
   void expand_failed_completion(uint64_t cqe_wr_id,
                                 std::vector<uint64_t>& succeeded);
+  bool use_extended_post(size_t count);
+  void retire_sq_slots(size_t count);
+  int __complete_batch_ex(ibv_qp_ex* qpx, uint64_t last_wr_id,
+                          std::vector<uint64_t> unsignaled);
   int __flush_batch_ex(
-      std::vector<std::shared_ptr<RDMASendRequest>> const& batch);
+      std::vector<std::shared_ptr<RDMASendRequest>> const& batch,
+      size_t& posted);
   int __flush_batch_legacy(
       std::vector<std::shared_ptr<RDMASendRequest>> const& batch,
       size_t& posted);
-  int __post_raw_batch_ex(std::vector<RawSendRequest> const& batch);
+  int __post_raw_batch_ex(std::vector<RawSendRequest> const& batch,
+                          size_t& posted);
   int __post_raw_batch_legacy(std::vector<RawSendRequest> const& batch,
                               size_t& posted);
   int flush_batch();
@@ -394,11 +411,12 @@ void expect(SendConnection& conn, uint32_t id, std::string const& want,
 }
 
 // Posts {first, second} as one batch, the second WR signaled. With `dispatch`,
-// through the function that picks the path by transport: only EFA uses the ex
-// ones, and signals every WR.
+// through the function that picks the path: EFA always uses the ex ones, and
+// signals every WR; some providers have only the legacy ones.
 int post(int path, RDMADataChannel* ch, uint32_t first, uint32_t second,
          bool dispatch = false) {
   ch->efa = dispatch && path % 2 == 0;
+  legacy_provider = !ch->efa;
   size_t posted = 0;
   if (path < 2) {
     auto a = std::make_shared<RDMASendRequest>();
@@ -409,7 +427,7 @@ int post(int path, RDMADataChannel* ch, uint32_t first, uint32_t second,
       ch->batch_ = {a, b};
       return ch->flush_batch();
     }
-    return path == 0 ? ch->__flush_batch_ex({a, b})
+    return path == 0 ? ch->__flush_batch_ex({a, b}, posted)
                      : ch->__flush_batch_legacy({a, b}, posted);
   }
   RawSendRequest a{}, b{};
@@ -417,7 +435,7 @@ int post(int path, RDMADataChannel* ch, uint32_t first, uint32_t second,
   b.wr_id = second;
   a.send_type = b.send_type = SendType::Write;
   if (dispatch) return ch->post_raw_batch({a, b}, posted);
-  return path == 2 ? ch->__post_raw_batch_ex({a, b})
+  return path == 2 ? ch->__post_raw_batch_ex({a, b}, posted)
                    : ch->__post_raw_batch_legacy({a, b}, posted);
 }
 
@@ -649,6 +667,81 @@ void a_failed_wr_of_a_partly_posted_list() {
   expect(conn, c, "failed", "partly posted list, the flushed WR");
   check(ch->partial_wr_ids_.empty() && ch->pending_groups_.empty(),
         "partly posted list: retired WRs are still pending a signal");
+}
+
+// With a full send queue, mlx5's ibv_wr_* damages the last posted WR. So the ex
+// paths may only run when every WR of the batch has a free slot, and a slot is
+// free only once a completion for it was polled.
+void a_batch_uses_the_ex_path_only_while_it_fits(bool raw) {
+  std::string const what = raw ? "raw batch" : "flushed batch";
+  SendConnection conn;
+  RDMADataChannel* ch = conn.channel(1);
+  legacy_provider = false;
+  extended_posts = list_posts = 0;
+  std::vector<uint32_t> ids;
+  size_t posted = 0;
+  std::vector<RawSendRequest> raws;
+  auto post_two = [&] {
+    posted = 0;
+    raws.clear();
+    for (int i = 0; i < 2; ++i) {
+      ids.push_back(conn.message(1));
+      RawSendRequest wr{};
+      wr.wr_id = ids.back();
+      wr.send_type = SendType::Write;
+      raws.push_back(wr);
+      auto req = std::make_shared<RDMASendRequest>();
+      req->wr_id = ids.back();
+      if (!raw) ch->batch_.push_back(req);
+    }
+    return raw ? ch->post_raw_batch(raws, posted) : ch->flush_batch();
+  };
+  auto post_rest = [&] {
+    return raw ? ch->post_raw_batch(raws, posted) : ch->flush_batch();
+  };
+  auto finish = [&](size_t index) {
+    ch->complete(ids[index], IBV_WC_SUCCESS);
+    conn.poll_data_channels();
+  };
+  for (int i = 0; i < kMaxSendWr / 2; ++i) check(post_two() == 0, what);
+  check(extended_posts == kMaxSendWr / 2 && list_posts == 0,
+        what + ": the queue has room for all, but the ex path was not used");
+  // The queue is full. It takes one WR of the next list, as if the provider had
+  // more room than was asked for.
+  post_accept = 1;
+  check(post_two() == ENOMEM, what + ": a full queue");
+  post_accept = 0;
+  check(post_rest() == ENOMEM, what + ": a full queue, again");
+  post_accept = SIZE_MAX;
+  check(extended_posts == kMaxSendWr / 2 && list_posts == 2,
+        what + ": the ex path ran on a full queue");
+  finish(1);
+  finish(3);
+  // One WR is left to post, and it follows an unsignaled one.
+  check(post_rest() == 0, what + ": the rest");
+  check(extended_posts == kMaxSendWr / 2 + 1 && list_posts == 2,
+        what + ": the ex path was not used again after completions");
+  for (size_t i = 5; i < ids.size(); i += 2) finish(i);
+  for (uint32_t id : ids) expect(conn, id, "done", what);
+  check(ch->sq_posted_ == ch->sq_retired_ && ch->partial_wr_ids_.empty() &&
+            ch->pending_groups_.empty(),
+        what + ": " + std::to_string(ch->sq_posted_ - ch->sq_retired_) +
+            " WRs still counted in the queue");
+  // A failed WR frees its slot and those of the WRs before it; the provider
+  // reports each later one on its own.
+  check(post_two() == 0 && post_two() == 0, what + ": two more");
+  size_t const n = ids.size();
+  for (size_t i = n - 3; i < n; ++i)
+    ch->complete(ids[i], i == n - 3 ? IBV_WC_RETRY_EXC_ERR : IBV_WC_WR_FLUSH_ERR);
+  conn.poll_data_channels();
+  expect(conn, ids[n - 4], "done", what + ", before the failed WR");
+  expect(conn, ids[n - 1], "failed", what + ", after the failed WR");
+  check(ch->sq_posted_ == ch->sq_retired_, what + ": failed WRs still counted");
+  // These NICs have no ibv_wr_*.
+  legacy_provider = true;
+  int const before = extended_posts;
+  check(post_two() == 0 && extended_posts == before,
+        what + ": the ex path ran on a legacy provider");
 }
 
 // A compressed write has three data chunks: two for the first segment and one
@@ -886,6 +979,8 @@ int main() {
       a_compressed_write_waits_for_the_peer(dead, slot_taken);
   a_compressed_write(false, 2, "late CQEs, the last one failed");
   a_failed_wr_of_a_partly_posted_list();
+  for (bool raw : {true, false})
+    a_batch_uses_the_ex_path_only_while_it_fits(raw);
   a_flushed_recv_wr_retires_no_message();
   a_failed_batch_leaves_the_chunk_on_a_healthy_qp_pending();
   the_tsc_counter_crosses_31_bits();
@@ -921,6 +1016,9 @@ class CompletionPathTests(unittest.TestCase):
                 "bool RDMADataChannel::take_rejected(",
                 "void RDMADataChannel::expand_completion(",
                 "void RDMADataChannel::expand_failed_completion(",
+                "bool RDMADataChannel::use_extended_post(",
+                "void RDMADataChannel::retire_sq_slots(",
+                "int RDMADataChannel::__complete_batch_ex(",
                 "int RDMADataChannel::__flush_batch_ex(",
                 "int RDMADataChannel::__flush_batch_legacy(",
                 "int RDMADataChannel::__post_raw_batch_ex(",

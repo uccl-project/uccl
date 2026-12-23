@@ -146,9 +146,19 @@ class RDMADataChannel {
   std::atomic<bool> any_rejected_{false};
   std::mutex rejected_mu_;
 
-  // wr_ids of unsignaled WRs on the QP that no signaled WR of the legacy batch
-  // paths follows yet. Guarded by pending_mu_: a failed WR's CQE removes it.
+  // wr_ids of unsignaled WRs on the QP that no signaled WR of the batch paths
+  // follows yet. Guarded by pending_mu_: a failed WR's CQE removes it.
   std::vector<uint64_t> partial_wr_ids_;
+
+  // WRs that the send queue ever took, and those of them whose completion was
+  // polled, which is when the provider frees their slots. The posting side
+  // (post_mu_) reads sq_retired_ only when the last value it saw leaves no
+  // room, so that the two sides do not share a cache line on every post.
+  // Ack writes are never retired here: only the control channel posts them, and
+  // it posts no batches.
+  uint64_t sq_posted_ = 0;               // guarded by post_mu_
+  uint64_t sq_retired_seen_ = 0;         // guarded by post_mu_
+  std::atomic<uint64_t> sq_retired_{0};  // written with pending_mu_ held
 
   uint32_t ack_unsig_count_ = 0;  // selective-signal counter for post_ack_write
   std::mutex ack_mu_;             // serializes ibv_post_send for ack WRs
@@ -167,11 +177,30 @@ class RDMADataChannel {
   int __post_request_ex(std::shared_ptr<RDMASendRequest> req);
   int __post_request(std::shared_ptr<RDMASendRequest> req);
 
-  // Post all requests in `batch` using a single ibv_wr_start/ibv_wr_complete
-  // pair (one doorbell). Only EFA takes this path, and SRD requires each WR to
-  // be signaled even when doorbell-batched.
+  // Whether to post `count` more WRs with ibv_wr_* rather than ibv_post_send.
+  // ibv_wr_* is the cheaper one for a batch, but may only be used when the send
+  // queue has room: when it is full, mlx5 writes the address and SGE of the
+  // rejected WR into the last posted one, which silently loses that write.
+  // Called with post_mu_ held, which keeps other posts out.
+  bool use_extended_post(size_t count);
+
+  // Counts WRs whose completion was polled. Called with pending_mu_ held.
+  void retire_sq_slots(size_t count);
+
+  // Post batch[posted..] using a single ibv_wr_start/ibv_wr_complete pair (one
+  // doorbell). The QP takes all of them, and `posted` becomes batch.size(), or
+  // none. SRD requires each WR to be signaled even when doorbell-batched; other
+  // transports signal only the last.
   int __flush_batch_ex(
-      std::vector<std::shared_ptr<RDMASendRequest>> const& batch);
+      std::vector<std::shared_ptr<RDMASendRequest>> const& batch,
+      size_t& posted);
+  int __post_raw_batch_ex(std::vector<RawSendRequest> const& batch,
+                          size_t& posted);
+
+  // Ends the batch opened with ibv_wr_start, and queues the signal group of its
+  // last WR. `unsignaled` holds the wr_ids of the ones before it.
+  int __complete_batch_ex(struct ibv_qp_ex* qpx, uint64_t last_wr_id,
+                          std::vector<uint64_t> unsignaled);
 
   // Posts wrs[posted..] with ibv_post_send, choosing which WRs are signaled,
   // and advances posted over the ones the send queue accepted.
@@ -183,7 +212,6 @@ class RDMADataChannel {
       std::vector<std::shared_ptr<RDMASendRequest>> const& batch,
       size_t& posted);
 
-  int __post_raw_batch_ex(std::vector<RawSendRequest> const& batch);
   int __post_raw_batch_legacy(std::vector<RawSendRequest> const& batch,
                               size_t& posted);
 };

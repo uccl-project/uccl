@@ -13,6 +13,7 @@ import tempfile
 COMMON = r"""
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <iostream>
@@ -34,7 +35,7 @@ static void require(bool value, char const* reason) {
 FLUSH_STUBS = r"""
 #include "post_retry.h"
 struct RDMASendRequest {
-  int id;
+  int wr_id;
   uint32_t len;
   uint32_t get_local_len() const { return len; }
 };
@@ -45,6 +46,10 @@ struct RDMADataChannel {
   std::mutex batch_mu_;
   Requests batch_;
   size_t batch_bytes_ = 0;
+  std::mutex rejected_mu_;
+  std::vector<uint64_t> rejected_wr_ids_;
+  std::atomic<bool> any_rejected_{false};
+  uint64_t sq_posted_ = 0;
   bool efa = false;
   // The `fail_call`-th post fails with `code` after accepting `accept` requests.
   int code = 0;
@@ -52,18 +57,19 @@ struct RDMADataChannel {
   int fail_call = 1;
   int calls = 0;
   std::vector<int> posted_ids;
-  bool is_efa_transport() const { return efa; }
+  bool use_extended_post(size_t) const { return efa; }
   int __flush_batch_legacy(Requests const& local, size_t& posted) {
     bool const fail = code && ++calls == fail_call;
     size_t const n = fail ? accept : local.size();
-    for (size_t i = 0; i < n; ++i) posted_ids.push_back(local[i]->id);
+    for (size_t i = 0; i < n; ++i) posted_ids.push_back(local[i]->wr_id);
     posted = n;
     return fail ? code : 0;
   }
-  int __flush_batch_ex(Requests const& local) {
+  int __flush_batch_ex(Requests const& local, size_t& posted) {
     // The extended verbs accept all of a batch or none of it.
     if (code && ++calls == fail_call) return code;
-    for (auto const& req : local) posted_ids.push_back(req->id);
+    for (auto const& req : local) posted_ids.push_back(req->wr_id);
+    posted = local.size();
     return 0;
   }
   int flush_batch();
@@ -82,7 +88,7 @@ struct RDMADataChannel {
 FLUSH_SCENARIOS = r"""
 static std::vector<int> ids(RDMADataChannel const& ch) {
   std::vector<int> out;
-  for (auto const& req : ch.batch_) out.push_back(req->id);
+  for (auto const& req : ch.batch_) out.push_back(req->wr_id);
   return out;
 }
 static size_t bytes(RDMADataChannel const& ch) {
@@ -104,13 +110,15 @@ int main() {
       require(ch.flush_batch() == code, "the error is returned");
       size_t const kept = efa ? 10 : 6;
       require(ch.batch_.size() == kept, "unposted requests are kept");
-      require(ch.batch_.front()->id == (efa ? 0 : 4), "kept from the first");
+      require(ch.batch_.front()->wr_id == (efa ? 0 : 4), "kept from the first");
       require(ch.batch_bytes_ == bytes(ch), "byte count follows the batch");
       require(ch.flush_batch() == 0, "the retry succeeds");
       require(ch.batch_.empty() && ch.batch_bytes_ == 0, "batch is drained");
       require(ch.posted_ids.size() == 10, "every request is posted");
       for (int i = 0; i < 10; ++i)
         require(ch.posted_ids[i] == i, "requests are posted once, in order");
+      require(!ch.any_rejected_ && ch.rejected_wr_ids_.empty(), "none failed");
+      require(ch.sq_posted_ == 10, "each posted WR counts once");
       ++cases;
     }
     // A later piece of a large backlog fails: the pieces before it are
@@ -125,8 +133,8 @@ int main() {
       require(ch.flush_batch() == code, "the error is returned");
       size_t const kept = efa ? 44 : 34;
       require(ch.batch_.size() == kept, "the failed piece is kept");
-      require(ch.batch_.front()->id == (efa ? 256 : 266), "kept from the gap");
-      require(ch.batch_.back()->id == 299, "kept up to the end");
+      require(ch.batch_.front()->wr_id == (efa ? 256 : 266), "kept from the gap");
+      require(ch.batch_.back()->wr_id == 299, "kept up to the end");
       require(ch.batch_bytes_ == bytes(ch), "byte count follows the batch");
       require(ch.posted_ids.size() == (efa ? 256u : 266u), "earlier pieces");
       require(ch.flush_batch() == 0, "the retry succeeds");
@@ -143,6 +151,11 @@ int main() {
     ch.accept = 2;
     require(ch.flush_batch() == EINVAL, "the error is returned");
     require(ch.batch_.empty() && ch.batch_bytes_ == 0, "not retried");
+    // They fail their messages instead: all that the QP did not take.
+    std::vector<uint64_t> const want =
+        efa ? std::vector<uint64_t>{0, 1, 2, 3, 4} : std::vector<uint64_t>{2, 3, 4};
+    require(ch.any_rejected_ && ch.rejected_wr_ids_ == want, "rejected");
+    require(ch.sq_posted_ == ch.posted_ids.size(), "only taken WRs count");
     ++cases;
   }
   require(is_retryable_post_error(ENOMEM) && is_retryable_post_error(EAGAIN) &&
