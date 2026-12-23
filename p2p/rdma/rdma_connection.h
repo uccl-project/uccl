@@ -7,6 +7,7 @@
 #include <cc/cc_state.h>
 #include <cc/link_bandwidth.h>
 #include <array>
+#include <chrono>
 #include <limits>
 #include <optional>
 #include <random>
@@ -253,6 +254,18 @@ class SendConnection : public RDMAConnection {
   bool post_compressed_segment(std::shared_ptr<RDMASendRequest> const& req,
                                size_t seg_size, size_t num_chunks,
                                size_t num_channels, size_t posted_before);
+
+  // A compressed write waits for the peer's ACKs before it posts anything, so
+  // no error CQE would end the wait if the peer died. Probe the peer with a
+  // zero-byte write whenever the wait has lasted this long.
+  static constexpr std::chrono::milliseconds kPeerProbeInterval{100};
+  struct PeerProbe {
+    int64_t wr_id = -1;
+    std::chrono::steady_clock::time_point last =
+        std::chrono::steady_clock::now();
+  };
+  // One turn of that wait. False once a probe has failed.
+  bool wait_for_peer(PeerProbe& probe);
 
   // Two-phase compressed RDMA WRITE into one decompress_buffer slot.
   // WriteReqMeta is pushed after all data WCs land (see poll_data_channels).

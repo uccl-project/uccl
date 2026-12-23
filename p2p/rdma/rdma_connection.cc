@@ -798,6 +798,46 @@ bool SendConnection::post_compressed_segment(
   return true;
 }
 
+bool SendConnection::wait_for_peer(PeerProbe& probe) {
+  send_routine();
+  std::this_thread::yield();
+  auto const now = std::chrono::steady_clock::now();
+  if (probe.wr_id >= 0) {
+    if (!check_completion(probe.wr_id)) return true;
+    if (request_failed(probe.wr_id)) {
+      UCCL_LOG(ERROR) << "SendConnection: peer is gone, giving up on its "
+                         "decompression ACKs";
+      return false;
+    }
+    probe.wr_id = -1;
+    probe.last = now;
+  }
+  if (now - probe.last < kPeerProbeInterval) return true;
+
+  int64_t const wr_id = try_reserve_wr_ids(1);
+  if (wr_id < 0) return true;  // WRs in flight will report a dead peer.
+  tracker_->init_packet(static_cast<uint32_t>(wr_id), 0);
+  auto [channel_id, channel] = select_next_channel_round_robin_fast();
+  if (unlikely(channel_id == 0 || channel == nullptr)) {
+    drain_failed_request(wr_id, 0);
+    return false;
+  }
+  // Both keys are valid, though a zero-byte write touches neither buffer.
+  auto local = std::make_shared<RegMemBlock>(*compress_buffer_);
+  local->size = 0;
+  auto req = std::make_shared<RDMASendRequest>(
+      local, std::make_shared<RemoteMemInfo>(remote_decompress_buf_));
+  req->send_type = SendType::Write;
+  req->channel_id = channel_id;
+  req->wr_id = wr_id;
+  if (submit_request(channel, req, true) != 0) {
+    drain_failed_request(wr_id, 0);
+    return false;
+  }
+  probe.wr_id = wr_id;
+  return true;
+}
+
 int64_t SendConnection::compress_write_request_split_first(
     std::shared_ptr<RDMASendRequest> req) {
   int64_t wr_id = req->wr_id;
@@ -816,9 +856,12 @@ int64_t SendConnection::compress_write_request_split_first(
     return kPostError;
   }
   uint64_t arena_offset = 0;
+  PeerProbe probe;
   while (!decompress_arena_.try_reserve(arena_bytes, &arena_offset)) {
-    send_routine();
-    std::this_thread::yield();
+    if (!wait_for_peer(probe)) {
+      drain_failed_request(wr_id, 0);
+      return kPostError;
+    }
   }
   uint32_t ack_slot = compressed_write_slot(wr_id);
   PendingCompressed entry{};
@@ -844,8 +887,11 @@ int64_t SendConnection::compress_write_request_split_first(
         break;
       }
     }
-    send_routine();
-    std::this_thread::yield();
+    if (!wait_for_peer(probe)) {
+      decompress_arena_.release(arena_offset);
+      drain_failed_request(wr_id, 0);
+      return kPostError;
+    }
   }
   tracker_->update_expected_ack_count(wr_id,
                                       std::numeric_limits<uint32_t>::max());

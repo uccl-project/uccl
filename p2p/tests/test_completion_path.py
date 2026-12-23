@@ -171,6 +171,10 @@ struct RDMASendRequest {
   std::shared_ptr<RegMemBlock> local_mem;
   std::shared_ptr<RemoteMemInfo> remote_mem;
   std::shared_ptr<CompressCtx> compress_ctx;
+  RDMASendRequest() = default;
+  RDMASendRequest(std::shared_ptr<RegMemBlock> local,
+                  std::shared_ptr<RemoteMemInfo> remote)
+      : local_mem(std::move(local)), remote_mem(std::move(remote)) {}
   uint32_t get_remote_key() const { return 0; }
   uint64_t get_remote_address() const { return 0; }
   size_t get_local_len() const { return 4096; }
@@ -306,6 +310,13 @@ struct SendConnection {
   void maybe_push_compressed_meta(int64_t wr_id);
   int64_t compress_write_request_split_first(
       std::shared_ptr<RDMASendRequest> req);
+  static constexpr std::chrono::milliseconds kPeerProbeInterval{5};
+  struct PeerProbe {
+    int64_t wr_id = -1;
+    std::chrono::steady_clock::time_point last =
+        std::chrono::steady_clock::now();
+  };
+  bool wait_for_peer(PeerProbe& probe);
 
   static constexpr int kPostError = -3;
   struct PendingCompressed {
@@ -484,6 +495,69 @@ void a_rejected_post_marks_its_task() {
     check(conn.submit_request(ch, req, true) == want, "submit");
     check(uccl_saw_cqe_error == (want != 0), "the task's error flag");
   }
+}
+
+// The peer owes a decompression ACK, so a compressed write waits for its arena
+// space or its ACK slot with nothing of its own on the wire. It must give up
+// if the peer is dead, and keep waiting if the peer is only slow.
+void a_compressed_write_waits_for_the_peer(bool dead, bool slot_taken) {
+  std::string const what = std::string(dead ? "dead" : "slow") + " peer, " +
+                           (slot_taken ? "ACK slot taken" : "arena full");
+  SendConnection conn;
+  RDMADataChannel* ch = conn.channel(1);
+  uint32_t const bytes = 8192;
+  conn.decompress_arena_.size = bytes;
+  uint64_t held = 0;
+  uint32_t const id = conn.message(1);
+  if (slot_taken) {
+    SendConnection::PendingCompressed older{};
+    older.meta.wr_id = int64_t{id} + kAckRingDepth;
+    conn.pending_compressed_.emplace(id % kAckRingDepth, older);
+    conn.pending_compressed_count_ = 1;
+  } else {
+    check(conn.decompress_arena_.try_reserve(bytes, &held), what + ": setup");
+  }
+  auto req = std::make_shared<RDMASendRequest>();
+  req->wr_id = id;
+  req->local_mem = std::make_shared<RegMemBlock>();
+  req->local_mem->size = bytes;
+  req->remote_mem = std::make_shared<RemoteMemInfo>();
+  conn.on_chunk = [&](size_t) {
+    ch->complete(id, IBV_WC_SUCCESS);
+    return true;
+  };
+  size_t probes = 0;
+  auto const deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  conn.on_send_routine = [&] {
+    while (probes < ch->posted.size())
+      ch->complete(ch->posted[probes++],
+                   dead ? IBV_WC_RETRY_EXC_ERR : IBV_WC_SUCCESS);
+    conn.poll_data_channels();
+    if (!dead && probes == 3) {  // the ACK arrives after all
+      if (slot_taken) {
+        conn.pending_compressed_.erase(id % kAckRingDepth);
+        conn.pending_compressed_count_ = 0;
+      } else {
+        conn.decompress_arena_.release(held);
+      }
+      ++probes;
+    }
+    if (std::chrono::steady_clock::now() < deadline) return;
+    std::cerr << "FAIL: " << what << ": the write never returned\n";
+    std::exit(1);
+  };
+  int64_t const ret = conn.compress_write_request_split_first(req);
+  if (!dead) {
+    check(ret == id, what + ": the write was not posted");
+    expect(conn, id, "done", what);
+    return;
+  }
+  check(ret == SendConnection::kPostError, what + ": no error reported");
+  check(probes == 1 && conn.chunks_posted == 0, what + ": data was posted");
+  if (!slot_taken) conn.decompress_arena_.release(held);
+  check(conn.decompress_arena_.try_reserve(bytes, &held),
+        what + ": the write keeps its arena space");
 }
 
 void a_flushed_recv_wr_retires_no_message() {
@@ -807,6 +881,9 @@ int main() {
   a_compressed_write(true, 1, "early CQEs, one failed");
   a_rejected_batch_fails_its_messages();
   a_rejected_post_marks_its_task();
+  for (bool dead : {true, false})
+    for (bool slot_taken : {false, true})
+      a_compressed_write_waits_for_the_peer(dead, slot_taken);
   a_compressed_write(false, 2, "late CQEs, the last one failed");
   a_failed_wr_of_a_partly_posted_list();
   a_flushed_recv_wr_retires_no_message();
@@ -862,6 +939,7 @@ class CompletionPathTests(unittest.TestCase):
                 "void SendConnection::drain_failed_request(",
                 "bool SendConnection::post_compressed_segment(",
                 "void SendConnection::maybe_push_compressed_meta(",
+                "bool SendConnection::wait_for_peer(",
                 "int64_t SendConnection::compress_write_request_split_first(",
                 "bool SendConnection::DecompressArena::try_reserve(",
                 "void SendConnection::DecompressArena::release(",
