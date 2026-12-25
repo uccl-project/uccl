@@ -442,6 +442,7 @@ void per_thread_rdma_init(ProxyCtx& S, void* gpu_buf, size_t bytes, int rank,
                           int nic_local_rank) {
   if (S.context) return;  // already initialized
 
+  ensure_ibv_fork_init();
   int num_devices = 0;
   struct ibv_device** dev_list = ibv_get_device_list(&num_devices);
   if (!dev_list) {
@@ -776,6 +777,7 @@ bool probe_gpu_memory_registration(int gpu_idx, size_t bytes, char const* label,
   cuerr = cudaMalloc(&probe_buf, probe_bytes);
   if (cuerr != cudaSuccess || !probe_buf) return false;
 
+  ensure_ibv_fork_init();
   int num_devices = 0;
   struct ibv_device** dev_list = ibv_get_device_list(&num_devices);
   if (!dev_list || num_devices == 0) {
@@ -859,6 +861,7 @@ bool device_supports_native_atomics(ibv_context* context) {
 }
 
 bool selected_rdma_devices_support_native_atomics() {
+  ensure_ibv_fork_init();
   int num_devices = 0;
   struct ibv_device** dev_list = ibv_get_device_list(&num_devices);
   if (!dev_list || num_devices == 0) {
@@ -896,6 +899,7 @@ bool has_any_nic() {
   static bool cached = false;
   if (cached_valid) return cached;
 
+  ensure_ibv_fork_init();
   int num_devices = 0;
   struct ibv_device** dev_list = ibv_get_device_list(&num_devices);
   cached = (dev_list != nullptr && num_devices > 0);

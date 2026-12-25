@@ -1,11 +1,32 @@
 #ifndef RDMA_FORK_INIT_HPP
 #define RDMA_FORK_INIT_HPP
 
+#include <infiniband/verbs.h>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <unistd.h>
+
+// Initialize libibverbs fork tracking once before any other verbs call in
+// UCCL-EP so registered host pages are marked MADV_DONTFORK across fork(),
+// protecting parent RDMA DMA mappings from copy-on-write remapping (#895).
+inline int ensure_ibv_fork_init() {
+  static std::once_flag once;
+  static int init_rc = 0;
+  std::call_once(once, []() {
+    init_rc = ibv_fork_init();
+    if (init_rc != 0) {
+      std::fprintf(stderr,
+                   "[RDMA] WARNING: ibv_fork_init() failed: %s (%d); "
+                   "registered pages may not survive fork()\n",
+                   std::strerror(init_rc), init_rc);
+    }
+  });
+  return init_rc;
+}
 
 inline size_t ibv_fork_safe_page_size() {
   long const ps = ::sysconf(_SC_PAGESIZE);
