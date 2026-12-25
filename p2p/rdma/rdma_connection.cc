@@ -785,7 +785,7 @@ bool SendConnection::post_compressed_segment(
   for (size_t i = 0; i < num_chunks; ++i) {
     uint64_t offset = static_cast<uint64_t>(i) * chunk_size;
     if (offset >= seg_size) break;
-    size_t this_size = std::min(chunk_size, seg_size - offset);
+    size_t this_size = std::min(chunk_size, seg_size - static_cast<size_t>(offset));
     MessageChunk chunk(offset, this_size);
     if (!post_single_chunk(req, chunk, i, num_chunks, num_channels,
                            dummy_expected)) {
@@ -798,29 +798,59 @@ bool SendConnection::post_compressed_segment(
   return true;
 }
 
+void SendConnection::complete_peer_probe(uint64_t wr_id, bool failed) {
+  std::lock_guard<std::mutex> lk(peer_probe_mu_);
+  auto it = peer_probes_.find(wr_id);
+  if (it != peer_probes_.end()) {
+    it->second = failed ? PeerProbeState::kFailed : PeerProbeState::kDone;
+  }
+}
+
+void SendConnection::cancel_peer_probe(uint64_t wr_id) {
+  std::lock_guard<std::mutex> lk(peer_probe_mu_);
+  peer_probes_.erase(wr_id);
+}
+
 bool SendConnection::wait_for_peer(PeerProbe& probe) {
   send_routine();
   std::this_thread::yield();
   auto const now = std::chrono::steady_clock::now();
-  if (probe.wr_id >= 0) {
-    if (!check_completion(probe.wr_id)) return true;
-    if (request_failed(probe.wr_id)) {
+  if (probe.wr_id != 0) {
+    PeerProbeState state = PeerProbeState::kPending;
+    {
+      std::lock_guard<std::mutex> lk(peer_probe_mu_);
+      auto it = peer_probes_.find(probe.wr_id);
+      if (it != peer_probes_.end()) {
+        state = it->second;
+        if (state != PeerProbeState::kPending) peer_probes_.erase(it);
+      } else {
+        state = PeerProbeState::kDone;
+      }
+    }
+    if (state == PeerProbeState::kPending) return true;
+    probe.wr_id = 0;
+    if (state == PeerProbeState::kFailed) {
       UCCL_LOG(ERROR) << "SendConnection: peer is gone, giving up on its "
                          "decompression ACKs";
+      uccl_saw_cqe_error = true;
       return false;
     }
-    probe.wr_id = -1;
     probe.last = now;
   }
   if (now - probe.last < kPeerProbeInterval) return true;
 
-  int64_t const wr_id = try_reserve_wr_ids(1);
-  if (wr_id < 0) return true;  // WRs in flight will report a dead peer.
-  tracker_->init_packet(static_cast<uint32_t>(wr_id), 0);
   auto [channel_id, channel] = select_next_channel_round_robin_fast();
   if (unlikely(channel_id == 0 || channel == nullptr)) {
-    drain_failed_request(wr_id, 0);
+    uccl_saw_cqe_error = true;
     return false;
+  }
+  // Probe uses a dedicated non-message WR ID outside the tracker window so a
+  // dead peer is still detected when the window is full.
+  uint64_t const wr_id = make_peer_probe_wr_id(
+      next_probe_id_.fetch_add(1, std::memory_order_relaxed));
+  {
+    std::lock_guard<std::mutex> lk(peer_probe_mu_);
+    peer_probes_.emplace(wr_id, PeerProbeState::kPending);
   }
   // Both keys are valid, though a zero-byte write touches neither buffer.
   auto local = std::make_shared<RegMemBlock>(*compress_buffer_);
@@ -829,9 +859,21 @@ bool SendConnection::wait_for_peer(PeerProbe& probe) {
       local, std::make_shared<RemoteMemInfo>(remote_decompress_buf_));
   req->send_type = SendType::Write;
   req->channel_id = channel_id;
-  req->wr_id = wr_id;
-  if (submit_request(channel, req, true) != 0) {
-    drain_failed_request(wr_id, 0);
+  req->wr_id = static_cast<int64_t>(wr_id);
+  int ret;
+  for (;;) {
+    ret = channel->flush_batch();
+    if (ret == 0) ret = channel->post_request(req);
+    if (!is_retryable_post_error(ret)) break;
+    flush_batches();
+    send_routine();
+    std::this_thread::yield();
+  }
+  if (ret != 0) {
+    cancel_peer_probe(wr_id);
+    UCCL_LOG(ERROR) << "SendConnection: Failed to post peer probe WR: rc="
+                    << ret;
+    uccl_saw_cqe_error = true;
     return false;
   }
   probe.wr_id = wr_id;
@@ -856,7 +898,7 @@ int64_t SendConnection::compress_write_request_split_first(
     return kPostError;
   }
   uint64_t arena_offset = 0;
-  PeerProbe probe;
+  PeerProbe probe(this);
   while (!decompress_arena_.try_reserve(arena_bytes, &arena_offset)) {
     if (!wait_for_peer(probe)) {
       drain_failed_request(wr_id, 0);
@@ -991,6 +1033,9 @@ void SendConnection::poll_data_channels() {
           channel->expand_completion(cq_data.wr_id, acks);
         }
         if (unlikely(cq_data.wr_id & kNoMessageWrIdMask)) {
+          if (is_peer_probe_wr_id(cq_data.wr_id)) {
+            complete_peer_probe(cq_data.wr_id, cqe_failed);
+          }
           // Nothing to retire but the WRs before it, which succeeded.
           acks.pop_back();
           cqe_failed = false;

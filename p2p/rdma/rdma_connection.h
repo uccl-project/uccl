@@ -259,11 +259,24 @@ class SendConnection : public RDMAConnection {
   // no error CQE would end the wait if the peer died. Probe the peer with a
   // zero-byte write whenever the wait has lasted this long.
   static constexpr std::chrono::milliseconds kPeerProbeInterval{100};
+  enum class PeerProbeState : uint8_t { kPending, kDone, kFailed };
   struct PeerProbe {
-    int64_t wr_id = -1;
+    SendConnection* conn = nullptr;
+    uint64_t wr_id = 0;
     std::chrono::steady_clock::time_point last =
         std::chrono::steady_clock::now();
+    explicit PeerProbe(SendConnection* c = nullptr) : conn(c) {}
+    ~PeerProbe() {
+      if (conn && wr_id != 0) conn->cancel_peer_probe(wr_id);
+    }
+    PeerProbe(PeerProbe const&) = delete;
+    PeerProbe& operator=(PeerProbe const&) = delete;
   };
+  void complete_peer_probe(uint64_t wr_id, bool failed);
+  void cancel_peer_probe(uint64_t wr_id);
+  std::atomic<uint32_t> next_probe_id_{1};
+  std::mutex peer_probe_mu_;
+  std::unordered_map<uint64_t, PeerProbeState> peer_probes_;
   // One turn of that wait. False once a probe has failed.
   bool wait_for_peer(PeerProbe& probe);
 

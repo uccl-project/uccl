@@ -342,11 +342,24 @@ struct SendConnection {
   int64_t compress_write_request_split_first(
       std::shared_ptr<RDMASendRequest> req);
   static constexpr std::chrono::milliseconds kPeerProbeInterval{5};
+  enum class PeerProbeState : uint8_t { kPending, kDone, kFailed };
   struct PeerProbe {
-    int64_t wr_id = -1;
+    SendConnection* conn = nullptr;
+    uint64_t wr_id = 0;
     std::chrono::steady_clock::time_point last =
         std::chrono::steady_clock::now();
+    explicit PeerProbe(SendConnection* c = nullptr) : conn(c) {}
+    ~PeerProbe() {
+      if (conn && wr_id != 0) conn->cancel_peer_probe(wr_id);
+    }
+    PeerProbe(PeerProbe const&) = delete;
+    PeerProbe& operator=(PeerProbe const&) = delete;
   };
+  void complete_peer_probe(uint64_t wr_id, bool failed);
+  void cancel_peer_probe(uint64_t wr_id);
+  std::atomic<uint32_t> next_probe_id_{1};
+  std::mutex peer_probe_mu_;
+  std::unordered_map<uint64_t, PeerProbeState> peer_probes_;
   bool wait_for_peer(PeerProbe& probe);
 
   static constexpr int kPostError = -3;
@@ -739,17 +752,69 @@ void a_compressed_write_waits_for_the_peer(bool dead, bool slot_taken) {
     std::cerr << "FAIL: " << what << ": the write never returned\n";
     std::exit(1);
   };
+  uccl_saw_cqe_error = false;
   int64_t const ret = conn.compress_write_request_split_first(req);
   if (!dead) {
     check(ret == id, what + ": the write was not posted");
+    check(!uccl_saw_cqe_error, what + ": spurious cqe_error");
     expect(conn, id, "done", what);
+    check(conn.peer_probes_.empty(), what + ": leaked peer probe");
     return;
   }
   check(ret == SendConnection::kPostError, what + ": no error reported");
+  check(uccl_saw_cqe_error, what + ": uccl_saw_cqe_error not set");
   check(probes == 1 && conn.chunks_posted == 0, what + ": data was posted");
+  check(conn.peer_probes_.empty(), what + ": leaked peer probe");
   if (!slot_taken) conn.decompress_arena_.release(held);
   check(conn.decompress_arena_.try_reserve(bytes, &held),
         what + ": the write keeps its arena space");
+}
+
+// The oldest WR ID is waiting for an arena while the next 65535 IDs have
+// completed: the tracker window is full, yet the probe still fires using its
+// own non-message WR ID and reports the dead peer with uccl_saw_cqe_error.
+void a_compressed_write_probes_a_dead_peer_with_a_full_window() {
+  constexpr uint32_t kWindow = 65536;
+  constexpr uint64_t bytes = 4096;
+  SendConnection conn;
+  conn.decompress_arena_.size = bytes;
+  uint64_t held = 0;
+  check(conn.decompress_arena_.try_reserve(bytes, &held), "full-win: reserve");
+  RDMADataChannel* ch = conn.channel(1);
+  check(conn.reserve_wr_ids(kWindow) == 0, "full-win: first wr_id");
+  conn.tracker_->init_packet(0, 1);
+  for (uint32_t i = 1; i < kWindow; ++i) {
+    conn.tracker_->init_packet(i, 1);
+    conn.tracker_->acknowledge(i);
+  }
+  check(conn.try_reserve_wr_ids(1) < 0, "full-win: tracker window is full");
+
+  auto req = std::make_shared<RDMASendRequest>();
+  req->wr_id = 0;
+  req->local_mem = std::make_shared<RegMemBlock>();
+  req->local_mem->size = bytes;
+  req->remote_mem = std::make_shared<RemoteMemInfo>();
+
+  size_t probes = 0;
+  auto const deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  conn.on_send_routine = [&] {
+    while (probes < ch->posted.size()) {
+      uint64_t const wid = ch->posted[probes++];
+      check(is_peer_probe_wr_id(wid), "full-win: probe has probe wr_id");
+      ch->complete(wid, IBV_WC_RETRY_EXC_ERR);
+    }
+    conn.poll_data_channels();
+    if (std::chrono::steady_clock::now() < deadline) return;
+    std::cerr << "FAIL: full-win: the write never returned\n";
+    std::exit(1);
+  };
+  uccl_saw_cqe_error = false;
+  int64_t const ret = conn.compress_write_request_split_first(req);
+  check(ret == SendConnection::kPostError, "full-win: no error reported");
+  check(uccl_saw_cqe_error, "full-win: uccl_saw_cqe_error not set");
+  check(probes == 1 && conn.chunks_posted == 0, "full-win: probe count");
+  check(conn.peer_probes_.empty(), "full-win: leaked peer probe");
 }
 
 void a_flushed_recv_wr_retires_no_message() {
@@ -1159,6 +1224,7 @@ int main() {
   for (bool dead : {true, false})
     for (bool slot_taken : {false, true})
       a_compressed_write_waits_for_the_peer(dead, slot_taken);
+  a_compressed_write_probes_a_dead_peer_with_a_full_window();
   a_compressed_write(false, 2, "late CQEs, the last one failed");
   a_failed_wr_of_a_partly_posted_list();
   for (bool raw : {true, false})
@@ -1221,6 +1287,8 @@ class CompletionPathTests(unittest.TestCase):
                 "void SendConnection::drain_failed_request(",
                 "bool SendConnection::post_compressed_segment(",
                 "void SendConnection::maybe_push_compressed_meta(",
+                "void SendConnection::complete_peer_probe(",
+                "void SendConnection::cancel_peer_probe(",
                 "bool SendConnection::wait_for_peer(",
                 "int64_t SendConnection::compress_write_request_split_first(",
                 "bool SendConnection::DecompressArena::try_reserve(",
