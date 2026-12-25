@@ -785,7 +785,7 @@ bool SendConnection::post_compressed_segment(
   for (size_t i = 0; i < num_chunks; ++i) {
     uint64_t offset = static_cast<uint64_t>(i) * chunk_size;
     if (offset >= seg_size) break;
-    size_t this_size = std::min(chunk_size, seg_size - static_cast<size_t>(offset));
+    size_t this_size = std::min(chunk_size, seg_size - offset);
     MessageChunk chunk(offset, this_size);
     if (!post_single_chunk(req, chunk, i, num_chunks, num_channels,
                            dummy_expected)) {
