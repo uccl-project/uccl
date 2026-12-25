@@ -388,6 +388,11 @@ class _LLTensor(_FakeTensor):
 class _FakeLLRuntime:
     def __init__(self):
         self.combine_args = None
+        self.dispatch_args = None
+
+    def low_latency_dispatch_dedup(self, *args):
+        self.dispatch_args = args
+        return None, None
 
     def low_latency_combine(self, *args, fp4_mode=0):
         self.combine_args = args
@@ -429,6 +434,37 @@ def _ll_combine(deep_ep, buffer, x, handle, zero_copy):
     deep_ep.Buffer.low_latency_combine(
         buffer, x, topk, weights, handle, zero_copy=zero_copy
     )
+
+
+@pytest.mark.parametrize(
+    "method", ["low_latency_combine", "low_latency_dispatch_dedup"]
+)
+@pytest.mark.parametrize(
+    ("idx_shape", "weight_shape"),
+    [((3, 2), (3, 3)), ((3, 2), (2, 3)), ((3, 2, 1), (3, 2, 1))],
+)
+def test_ll_rejects_invalid_routing_shapes(
+    isolated_deep_ep_import, method, idx_shape, weight_shape
+):
+    _, buffer, runtime, handle = _ll_setup(
+        isolated_deep_ep_import, handle_device="cuda:0"
+    )
+    indices = _LLTensor(idx_shape, dtype="int64")
+    weights = _LLTensor(weight_shape, dtype="float32")
+    with pytest.raises(ValueError, match="topk_idx.*topk_weights"):
+        if method == "low_latency_combine":
+            buffer.low_latency_combine(_LLTensor(_LL_X_SHAPE), indices, weights, handle)
+        else:
+            buffer.low_latency_dispatch_dedup(
+                _LLTensor((3, _LL_HIDDEN)),
+                indices,
+                weights,
+                _LL_MAX_TOKENS,
+                _LL_NUM_EXPERTS,
+                use_fp8=False,
+            )
+    assert runtime.combine_args is None
+    assert runtime.dispatch_args is None
 
 
 def test_ll_combine_staging_follows_handle_device(isolated_deep_ep_import):
