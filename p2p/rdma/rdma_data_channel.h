@@ -5,6 +5,7 @@
 #include "transport_type.h"
 #include "util/debug.h"
 #include "util/util.h"
+#include <atomic>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -51,9 +52,18 @@ class RDMADataChannel {
   int post_request(std::shared_ptr<RDMASendRequest> req);
 
   // Flush all accumulated batched send requests in one doorbell. Safe to call
-  // when nothing is batched (returns 0).
+  // when nothing is batched (returns 0). After an error, take_rejected()
+  // returns the wr_ids that the QP did not take.
   int flush_batch();
   int post_raw_batch(std::vector<RawSendRequest> const& batch);
+
+  // Take the wr_ids of batched WRs that the QP rejected. They get no CQE, so
+  // the caller must fail them. Returns false if there are none.
+  bool take_rejected(std::vector<uint64_t>& wr_ids);
+
+  // Post the drain WR that a full send queue or a broken QP did not take yet.
+  // The poller calls this, since completions make room for it.
+  void retry_drain();
 
   // ── Completion polling ─────────────────────────────────────────────────────
   // Given a CQE wr_id, return all wr_ids that should be acknowledged in the
@@ -63,6 +73,13 @@ class RDMADataChannel {
   // any pending batch (i.e. immediate-path WRs that signaled themselves),
   // only the original wr_id is returned.
   void expand_completion(uint64_t cqe_wr_id, std::vector<uint64_t>& acks);
+
+  // Same for an error CQE. Every WR that completes in error gets its own CQE,
+  // signaled or not, so only the batch entries posted before cqe_wr_id are
+  // implied, and they completed successfully (RC completes in order). Those
+  // are appended to `succeeded`; cqe_wr_id itself is the caller's to fail.
+  void expand_failed_completion(uint64_t cqe_wr_id,
+                                std::vector<uint64_t>& succeeded);
 
   bool poll_once(std::vector<CQMeta>& cq_datas);
 
@@ -83,6 +100,7 @@ class RDMADataChannel {
   // ── Constants ──────────────────────────────────────────────────────────────
   static constexpr uint64_t kAckSignalMarker = 0xACCAFEFEull;
   static constexpr uint32_t kAckSigEvery = 64;
+  static constexpr size_t kSignalEvery = 64;
 
   // ── Members ────────────────────────────────────────────────────────────────
   std::shared_ptr<RdmaContext> ctx_;
@@ -118,6 +136,17 @@ class RDMADataChannel {
   std::deque<PendingSignalGroup> pending_groups_;
   std::mutex pending_mu_;
 
+  // wr_ids of batched WRs that the QP rejected; see take_rejected().
+  std::vector<uint64_t> rejected_wr_ids_;
+  std::atomic<bool> any_rejected_{false};
+  std::mutex rejected_mu_;
+
+  // wr_ids of unsignaled WRs on the QP that no signaled WR of the batch paths
+  // follows yet. Guarded by pending_mu_: a failed WR's CQE removes it.
+  std::vector<uint64_t> partial_wr_ids_;
+  std::atomic<bool> drain_due_{false};  // see retry_drain()
+  bool drain_failed_qp_ = false;        // guarded by post_mu_
+
   uint32_t ack_unsig_count_ = 0;  // selective-signal counter for post_ack_write
   std::mutex ack_mu_;             // serializes ibv_post_send for ack WRs
 
@@ -141,11 +170,23 @@ class RDMADataChannel {
   int __flush_batch_ex(
       std::vector<std::shared_ptr<RDMASendRequest>> const& batch);
 
-  // Legacy verbs path: build a linked ibv_send_wr list and post once. Only
-  // the last WR is IBV_SEND_SIGNALED.
+  // Give the WRs in partial_wr_ids_ a completion after the rest of their list
+  // was rejected: an unsignaled WR that succeeds has no CQE, and there may be
+  // no later WR to report it. Posts a signaled zero-byte write behind them,
+  // whose CQE proves that they are done. Called with post_mu_ held.
+  void drain_unsignaled();
+
+  // Posts wrs[posted..] with ibv_post_send, choosing which WRs are signaled,
+  // and advances posted over the ones the send queue accepted.
+  int __post_wr_list(std::vector<struct ibv_send_wr>& wrs, size_t& posted);
+
+  // Legacy verbs path: build a linked ibv_send_wr list and post once.
+  // `posted` is advanced over the WRs that the QP took.
   int __flush_batch_legacy(
-      std::vector<std::shared_ptr<RDMASendRequest>> const& batch);
+      std::vector<std::shared_ptr<RDMASendRequest>> const& batch,
+      size_t& posted);
 
   int __post_raw_batch_ex(std::vector<RawSendRequest> const& batch);
-  int __post_raw_batch_legacy(std::vector<RawSendRequest> const& batch);
+  int __post_raw_batch_legacy(std::vector<RawSendRequest> const& batch,
+                              size_t& posted);
 };

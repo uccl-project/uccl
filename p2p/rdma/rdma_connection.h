@@ -123,10 +123,14 @@ class SendConnection : public RDMAConnection {
   bool can_use_raw_one_sided_batch(SendType send_type,
                                    size_t max_iov_bytes = 0);
 
+  // With window_full set, the call does not wait for room in the wr_id
+  // window: if the whole batch does not fit, it posts nothing, takes no
+  // wr_ids, sets *window_full and returns false.
   bool post_write_or_read_batch(SendType send_type, OneSidedBatchOp const* ops,
                                 size_t num_ops, int64_t* wr_ids,
                                 RawBatchWait* waits = nullptr,
-                                size_t* num_waits = nullptr);
+                                size_t* num_waits = nullptr,
+                                bool* window_full = nullptr);
 
   // ── Compression setup ──────────────────────────────────────────────────────
   void set_remote_decompress_buf(RemoteMemInfo const& m);
@@ -135,6 +139,9 @@ class SendConnection : public RDMAConnection {
 
   // ── Completion ─────────────────────────────────────────────────────────────
   bool check_completion(int64_t wr_id);
+  // After check_completion() returned true: whether one of wr_id's WRs
+  // completed in error.
+  bool request_failed(int64_t wr_id) const;
 
   // ── Polling ────────────────────────────────────────────────────────────────
   void send_routine();
@@ -207,6 +214,13 @@ class SendConnection : public RDMAConnection {
   size_t current_inflight_bytes();
 
   // ── Internal posting ───────────────────────────────────────────────────────
+  // Reserve `count` consecutive wr_ids and return the first. Drives completions
+  // until the tracker window has room for all of them.
+  uint32_t reserve_wr_ids(uint32_t count);
+  // One pass of that wait: returns the first wr_id, or -1 if the window still
+  // has no room for all of them.
+  int64_t try_reserve_wr_ids(uint32_t count);
+
   int64_t submit_request(RDMADataChannel* channel,
                          std::shared_ptr<RDMASendRequest> const& req,
                          bool immediate = false);
