@@ -185,18 +185,19 @@ def skip_kind(reason):
 
 
 def suite_status(ranks):
-    """Collapse per-rank results; precedence: skip > timeout > crash > fail > pass."""
+    """A skipped peer must not hide a failure already reported by another rank."""
     ranks = [r for r in ranks if not r.get("not_participating")]
     if not ranks:
         return {"status": SKIPPED}
-    skips = [skip_kind(r["skip_reason"]) for r in ranks if r.get("skip_reason")]
-    if skips:
-        return {"status": UNREACHABLE if UNREACHABLE in skips else skips[0]}
     seconds = max(
         [s for s in (as_float(r.get("seconds")) for r in ranks) if s is not None],
         default=None,
     )
-    codes = [(as_int(r.get("exit_code")), as_int(r.get("node"))) for r in ranks]
+    codes = [
+        (as_int(r.get("exit_code")), as_int(r.get("node")))
+        for r in ranks
+        if not r.get("skip_reason")
+    ]
     for status, test in (
         (TIMEOUT, lambda c: c == 124),
         (CRASH, lambda c: c < 0),
@@ -210,6 +211,9 @@ def suite_status(ranks):
                 "node": hit[0][1],
                 "seconds": seconds,
             }
+    skips = [skip_kind(r["skip_reason"]) for r in ranks if r.get("skip_reason")]
+    if skips:
+        return {"status": UNREACHABLE if UNREACHABLE in skips else skips[0]}
     return {"status": PASS, "seconds": seconds}
 
 

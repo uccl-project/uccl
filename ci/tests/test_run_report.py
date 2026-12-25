@@ -139,6 +139,21 @@ class RunReportTests(unittest.TestCase):
         self.assertIn("[#100]", body)
         self.assertIn("[#90]", body)
 
+    def test_unreachable_peer_does_not_hide_a_failed_rank(self):
+        current = self.f.run(
+            "current",
+            {"l4": ["p2p.e"]},
+            {
+                "l4": [
+                    result("p2p.e", node=0, seconds=0, skip_reason="SSH unavailable"),
+                    result("p2p.e", 1, node=1),
+                ]
+            },
+        )
+        body = self.f.render(current)
+        self.assertIn("0/1 executed suites passed", body)
+        self.assertIn("<code>p2p.e</code> — L4 node 1, exit 1", body)
+
     def test_skips_infra_and_missing_results_use_fixed_labels(self):
         plan = {"l4": ["ep.a"], "gh200": ["ep.a", "ep.b"], "gb10": ["p2p.e"]}
         current = self.f.run(
