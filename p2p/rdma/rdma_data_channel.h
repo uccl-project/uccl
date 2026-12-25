@@ -61,6 +61,10 @@ class RDMADataChannel {
   // the caller must fail them. Returns false if there are none.
   bool take_rejected(std::vector<uint64_t>& wr_ids);
 
+  // Post the drain WR that a full send queue or a broken QP did not take yet.
+  // The poller calls this, since completions make room for it.
+  void retry_drain();
+
   // ── Completion polling ─────────────────────────────────────────────────────
   // Given a CQE wr_id, return all wr_ids that should be acknowledged in the
   // tracker. With selective signaling, a single signaled CQE represents
@@ -96,6 +100,7 @@ class RDMADataChannel {
   // ── Constants ──────────────────────────────────────────────────────────────
   static constexpr uint64_t kAckSignalMarker = 0xACCAFEFEull;
   static constexpr uint32_t kAckSigEvery = 64;
+  static constexpr size_t kSignalEvery = 64;
 
   // ── Members ────────────────────────────────────────────────────────────────
   std::shared_ptr<RdmaContext> ctx_;
@@ -136,6 +141,12 @@ class RDMADataChannel {
   std::atomic<bool> any_rejected_{false};
   std::mutex rejected_mu_;
 
+  // wr_ids of unsignaled WRs on the QP that no signaled WR of the batch paths
+  // follows yet. Guarded by pending_mu_: a failed WR's CQE removes it.
+  std::vector<uint64_t> partial_wr_ids_;
+  std::atomic<bool> drain_due_{false};  // see retry_drain()
+  bool drain_failed_qp_ = false;        // guarded by post_mu_
+
   uint32_t ack_unsig_count_ = 0;  // selective-signal counter for post_ack_write
   std::mutex ack_mu_;             // serializes ibv_post_send for ack WRs
 
@@ -159,9 +170,18 @@ class RDMADataChannel {
   int __flush_batch_ex(
       std::vector<std::shared_ptr<RDMASendRequest>> const& batch);
 
-  // Legacy verbs path: build a linked ibv_send_wr list and post once. Only
-  // the last WR is IBV_SEND_SIGNALED. On an error, `posted` is set to the
-  // number of WRs that the QP took.
+  // Give the WRs in partial_wr_ids_ a completion after the rest of their list
+  // was rejected: an unsignaled WR that succeeds has no CQE, and there may be
+  // no later WR to report it. Posts a signaled zero-byte write behind them,
+  // whose CQE proves that they are done. Called with post_mu_ held.
+  void drain_unsignaled();
+
+  // Posts wrs[posted..] with ibv_post_send, choosing which WRs are signaled,
+  // and advances posted over the ones the send queue accepted.
+  int __post_wr_list(std::vector<struct ibv_send_wr>& wrs, size_t& posted);
+
+  // Legacy verbs path: build a linked ibv_send_wr list and post once.
+  // `posted` is advanced over the WRs that the QP took.
   int __flush_batch_legacy(
       std::vector<std::shared_ptr<RDMASendRequest>> const& batch,
       size_t& posted);
