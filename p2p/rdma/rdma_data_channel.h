@@ -66,6 +66,10 @@ class RDMADataChannel {
   // the caller must fail them. Returns false if there are none.
   bool take_rejected(std::vector<uint64_t>& wr_ids);
 
+  // Post the drain WR that a full send queue or a broken QP did not take yet.
+  // The poller calls this, since completions make room for it.
+  void retry_drain();
+
   // ── Completion polling ─────────────────────────────────────────────────────
   // Given a CQE wr_id, return all wr_ids that should be acknowledged in the
   // tracker. With selective signaling, a single signaled CQE represents
@@ -149,6 +153,8 @@ class RDMADataChannel {
   // wr_ids of unsignaled WRs on the QP that no signaled WR of the batch paths
   // follows yet. Guarded by pending_mu_: a failed WR's CQE removes it.
   std::vector<uint64_t> partial_wr_ids_;
+  std::atomic<bool> drain_due_{false};  // see retry_drain()
+  bool drain_failed_qp_ = false;        // guarded by post_mu_
 
   // WRs that the send queue ever took, and those of them whose completion was
   // polled, which is when the provider frees their slots. The posting side
@@ -186,6 +192,12 @@ class RDMADataChannel {
 
   // Counts WRs whose completion was polled. Called with pending_mu_ held.
   void retire_sq_slots(size_t count);
+
+  // Give the WRs in partial_wr_ids_ a completion after the rest of their list
+  // was rejected: an unsignaled WR that succeeds has no CQE, and there may be
+  // no later WR to report it. Posts a signaled zero-byte write behind them,
+  // whose CQE proves that they are done. Called with post_mu_ held.
+  void drain_unsignaled();
 
   // Post batch[posted..] using a single ibv_wr_start/ibv_wr_complete pair (one
   // doorbell). The QP takes all of them, and `posted` becomes batch.size(), or

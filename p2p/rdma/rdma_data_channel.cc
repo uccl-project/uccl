@@ -5,6 +5,7 @@
 #include "providers/ib_data_channel_impl.h"
 #include "util/debug.h"
 #include "util/util.h"
+#include "wr_id.h"
 #include <algorithm>
 #include <cassert>
 #include <cerrno>
@@ -144,6 +145,7 @@ int RDMADataChannel::flush_batch() {
       for (size_t i = begin + posted; i < queued.size(); ++i)
         rejected_wr_ids_.push_back(static_cast<uint64_t>(queued[i]->wr_id));
       any_rejected_.store(true, std::memory_order_release);
+      drain_unsignaled();
     }
     if (ret != 0) return ret;
   }
@@ -164,6 +166,7 @@ int RDMADataChannel::post_raw_batch(std::vector<RawSendRequest> const& batch,
     for (size_t i = posted; i < batch.size(); ++i)
       rejected_wr_ids_.push_back(batch[i].wr_id);
     any_rejected_.store(true, std::memory_order_release);
+    drain_unsignaled();
   }
   return ret;
 }
@@ -175,6 +178,44 @@ bool RDMADataChannel::take_rejected(std::vector<uint64_t>& wr_ids) {
   wr_ids.clear();
   wr_ids.swap(rejected_wr_ids_);
   return !wr_ids.empty();
+}
+
+void RDMADataChannel::retry_drain() {
+  if (likely(!drain_due_.load(std::memory_order_relaxed))) return;
+  std::lock_guard<std::mutex> post_lock(post_mu_);
+  drain_unsignaled();
+}
+
+void RDMADataChannel::drain_unsignaled() {
+  std::lock_guard<std::mutex> lock(pending_mu_);
+  if (partial_wr_ids_.empty()) {
+    // Never needed, or their own error CQEs or a later batch retired them.
+    drain_due_.store(false, std::memory_order_relaxed);
+    return;
+  }
+  // The peer does not check the address and rkey of a zero-byte write.
+  struct ibv_send_wr wr {};
+  struct ibv_send_wr* bad_wr = nullptr;
+  wr.wr_id = kDrainWrId;
+  wr.opcode = IBV_WR_RDMA_WRITE;
+  wr.send_flags = IBV_SEND_SIGNALED;
+  int const ret = ibv_post_send(qp_, &wr, &bad_wr);
+  drain_due_.store(ret != 0, std::memory_order_relaxed);
+  if (ret == 0) {
+    ++sq_posted_;
+    pending_groups_.push_back({kDrainWrId, std::move(partial_wr_ids_)});
+    partial_wr_ids_.clear();
+    return;
+  }
+  if (ret == ENOMEM || ret == EAGAIN || ret == EINTR || drain_failed_qp_)
+    return;
+  // The QP is of no more use. Once it is in the error state, the WRs still on
+  // it are flushed with a CQE each, and so is the drain WR of the next retry.
+  UCCL_LOG(ERROR) << "The QP rejected a drain WR: " << ret << " "
+                  << strerror(ret) << ", local_qpn=" << qp_->qp_num;
+  struct ibv_qp_attr attr {};
+  attr.qp_state = IBV_QPS_ERR;
+  drain_failed_qp_ = ibv_modify_qp(qp_, &attr, IBV_QP_STATE) == 0;
 }
 
 // ── Completion polling ─────────────────────────────────────────────────────

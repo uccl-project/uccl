@@ -970,6 +970,7 @@ void SendConnection::poll_data_channels() {
         maybe_push_compressed_meta(static_cast<int64_t>(wid));
       }
     }
+    if (channel) channel->retry_drain();
     if (channel && channel->poll_once(cq_datas)) {
       std::vector<uint64_t> acks;
       std::vector<uint32_t> succeeded;
@@ -978,7 +979,7 @@ void SendConnection::poll_data_channels() {
         // After the first error the QP flushes every later WR with an error
         // CQE, so each outstanding message completes (as failed) and no DMA
         // is left in flight when the caller sees the failure.
-        bool const cqe_failed = cq_data.status != IBV_WC_SUCCESS;
+        bool cqe_failed = cq_data.status != IBV_WC_SUCCESS;
         // A signaled CQE produced by batched flush represents completion
         // of itself + all preceding unsignaled WRs on this QP. Expand
         // the wr_id list accordingly.
@@ -988,6 +989,11 @@ void SendConnection::poll_data_channels() {
           acks.push_back(cq_data.wr_id);
         } else {
           channel->expand_completion(cq_data.wr_id, acks);
+        }
+        if (unlikely(cq_data.wr_id & kNoMessageWrIdMask)) {
+          // Nothing to retire but the WRs before it, which succeeded.
+          acks.pop_back();
+          cqe_failed = false;
         }
         for (size_t i = 0; i < acks.size(); ++i) {
           uint64_t const wid = acks[i];

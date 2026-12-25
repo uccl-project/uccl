@@ -53,6 +53,7 @@ enum ibv_wc_status { IBV_WC_SUCCESS, IBV_WC_WR_FLUSH_ERR, IBV_WC_RETRY_EXC_ERR }
 enum ibv_wc_opcode { IBV_WC_RDMA_WRITE, IBV_WC_RDMA_READ, IBV_WC_RECV,
   IBV_WC_RECV_RDMA_WITH_IMM, IBV_WC_COMP_SWAP, IBV_WC_FETCH_ADD };
 enum { IBV_SEND_SIGNALED = 1 };
+enum { IBV_QP_STATE = 1, IBV_QPS_ERR = 6 };
 enum { IBV_WR_RDMA_WRITE, IBV_WR_RDMA_WRITE_WITH_IMM, IBV_WR_RDMA_READ };
 struct ibv_wc {
   uint64_t wr_id; ibv_wc_status status; ibv_wc_opcode opcode;
@@ -95,6 +96,13 @@ inline void ibv_wr_abort(ibv_qp_ex*) {}
 size_t post_accept = SIZE_MAX;
 int post_error = ENOMEM;
 int extended_posts = 0, list_posts = 0;  // calls of either kind
+std::vector<ibv_send_wr> sent;  // the WRs that ibv_post_send took
+int failed_qps = 0;             // calls that move a QP to the error state
+struct ibv_qp_attr { int qp_state; };
+inline int ibv_modify_qp(ibv_qp*, ibv_qp_attr* attr, int mask) {
+  if (mask == IBV_QP_STATE && attr->qp_state == IBV_QPS_ERR) ++failed_qps;
+  return 0;
+}
 inline int ibv_wr_complete(ibv_qp_ex*) {
   ++extended_posts;
   if (on_post) on_post();
@@ -104,9 +112,11 @@ inline int ibv_post_send(ibv_qp*, ibv_send_wr* wr, ibv_send_wr** bad_wr) {
   ++list_posts;
   if (on_post) on_post();
   for (size_t n = 0; wr; wr = wr->next, ++n) {
-    if (n < post_accept) continue;
-    *bad_wr = wr;
-    return post_error;
+    if (n == post_accept) {
+      *bad_wr = wr;
+      return post_error;
+    }
+    sent.push_back(*wr);
   }
   return 0;
 }
@@ -224,6 +234,8 @@ struct RDMADataChannel {
   std::vector<uint64_t> rejected_wr_ids_;
   std::atomic<bool> any_rejected_{false};
   std::vector<uint64_t> partial_wr_ids_;
+  std::atomic<bool> drain_due_{false};
+  bool drain_failed_qp_ = false;
   uint64_t sq_posted_ = 0, sq_retired_seen_ = 0;
   std::atomic<uint64_t> sq_retired_{0};
   std::shared_ptr<RdmaContext> ctx_ = std::make_shared<RdmaContext>();
@@ -265,6 +277,8 @@ struct RDMADataChannel {
   int flush_batch();
   int post_raw_batch(std::vector<RawSendRequest> const& batch, size_t& posted);
   bool take_rejected(std::vector<uint64_t>& wr_ids);
+  void retry_drain();
+  void drain_unsignaled();
   int __post_wr_list(std::vector<ibv_send_wr>& wrs, size_t& posted);
   bool poll_once(std::vector<CQMeta>& cq_datas) {
     uint32_t nb_post_recv = 0;
@@ -499,6 +513,166 @@ void a_rejected_batch_fails_its_messages() {
   }
 }
 
+// What the NIC does with the WRs in `sent`: one that succeeds has a CQE only if
+// it is signaled; one that fails, and each one after it, always has a CQE.
+void finish_sent(RDMADataChannel* ch, uint64_t failed_wr_id = UINT64_MAX) {
+  bool broken = false;
+  for (auto const& wr : sent) {
+    if (wr.wr_id == failed_wr_id) {
+      ch->complete(wr.wr_id, IBV_WC_RETRY_EXC_ERR);
+      broken = true;
+    } else if (broken) {
+      ch->complete(wr.wr_id, IBV_WC_WR_FLUSH_ERR);
+    } else if (wr.send_flags & IBV_SEND_SIGNALED) {
+      ch->complete(wr.wr_id, IBV_WC_SUCCESS);
+    }
+  }
+  sent.clear();
+}
+
+// Posts one write per id as a batch on a provider that has only ibv_post_send.
+int post_list(bool raw, RDMADataChannel* ch, std::vector<uint32_t> const& ids) {
+  legacy_provider = true;
+  std::vector<RawSendRequest> raws;
+  for (uint32_t id : ids) {
+    RawSendRequest wr{};
+    wr.wr_id = id;
+    wr.send_type = SendType::Write;
+    raws.push_back(wr);
+    auto req = std::make_shared<RDMASendRequest>();
+    req->wr_id = id;
+    if (!raw) ch->batch_.push_back(req);
+  }
+  size_t posted = 0;
+  return raw ? ch->post_raw_batch(raws, posted) : ch->flush_batch();
+}
+
+// The QP takes A and B, both unsignaled, and rejects C, and nothing is posted
+// after them. A and B must stay pending while the NIC may read their buffers,
+// and complete once it is done. `drain_error`: what the QP answers to the WR
+// that is to report them, until the first poll after that.
+void the_accepted_part_of_a_rejected_list_completes(bool raw, bool b_fails,
+                                                    int drain_error) {
+  std::string const what = std::string(raw ? "raw" : "flushed") +
+                           " list, C rejected, " +
+                           (b_fails ? "B fails" : "A and B succeed") +
+                           ", drain error " + std::to_string(drain_error);
+  SendConnection conn;
+  RDMADataChannel* ch = conn.channel(1);
+  uint32_t a = conn.message(1), b = conn.message(1), c = conn.message(1);
+  sent.clear();
+  failed_qps = 0;
+  int posts = 0;
+  post_error = EINVAL;
+  post_accept = 2;
+  on_post = [&] {
+    if (++posts == 1) return;
+    if (drain_error) {
+      post_error = drain_error;
+      post_accept = 0;
+    } else {
+      post_accept = SIZE_MAX;
+    }
+  };
+  check(post_list(raw, ch, {a, b, c}) == EINVAL, what + ": post");
+  conn.poll_data_channels();
+  expect(conn, a, "pending", what + ", A on the wire");
+  expect(conn, b, "pending", what + ", B on the wire");
+  expect(conn, c, "failed", what + ", C");
+  check(failed_qps == (drain_error == EINVAL), what + ": QP state");
+  on_post = nullptr;
+  post_error = ENOMEM;
+  post_accept = SIZE_MAX;
+  finish_sent(ch, b_fails ? b : UINT64_MAX);
+  for (int i = 0; i < 128; ++i) {
+    conn.poll_data_channels();
+    finish_sent(ch);
+  }
+  expect(conn, a, "done", what + ", A");
+  expect(conn, b, b_fails ? "failed" : "done", what + ", B");
+  check(ch->partial_wr_ids_.empty() && ch->pending_groups_.empty(),
+        what + ": retired WRs are still pending a signal");
+  posts = 0;
+  on_post = [&] { ++posts; };
+  conn.poll_data_channels();
+  on_post = nullptr;
+  check(posts == 0, what + ": a drain WR posted with nothing to drain");
+  uint32_t next = conn.message(1);
+  check(post_list(raw, ch, {next}) == 0, what + ": a later post");
+  finish_sent(ch);
+  conn.poll_data_channels();
+  expect(conn, next, "done", what + ", a later message");
+}
+
+// The QP refuses every further WR and flushes the ones it has, each with its
+// own CQE. No drain WR is needed then.
+void a_qp_that_takes_no_drain_wr() {
+  SendConnection conn;
+  RDMADataChannel* ch = conn.channel(1);
+  uint32_t a = conn.message(1), b = conn.message(1), c = conn.message(1);
+  sent.clear();
+  failed_qps = 0;
+  post_error = EINVAL;
+  post_accept = 2;
+  on_post = [&] { if (sent.size() == 2) post_accept = 0; };
+  check(post_list(true, ch, {a, b, c}) == EINVAL, "no drain WR: post");
+  for (int i = 0; i < 3; ++i) conn.poll_data_channels();
+  check(failed_qps == 1, "no drain WR: the QP goes to the error state once");
+  expect(conn, a, "pending", "no drain WR, A on the wire");
+  ch->complete(a, IBV_WC_WR_FLUSH_ERR);
+  ch->complete(b, IBV_WC_WR_FLUSH_ERR);
+  for (int i = 0; i < 3; ++i) conn.poll_data_channels();
+  expect(conn, a, "failed", "no drain WR, A");
+  expect(conn, b, "failed", "no drain WR, B");
+  check(!ch->drain_due_ && ch->partial_wr_ids_.empty(), "no drain WR: retired");
+  on_post = nullptr;
+  post_error = ENOMEM;
+  post_accept = SIZE_MAX;
+}
+
+// A list longer than the send queue: the queue holds nothing but this list, so
+// room for the drain WR appears only if a WR of the list reports completion.
+void a_list_that_fills_the_send_queue() {
+  constexpr size_t kDepth = 100;
+  SendConnection conn;
+  RDMADataChannel* ch = conn.channel(1);
+  std::vector<uint32_t> ids;
+  for (size_t i = 0; i < kDepth + 1; ++i) ids.push_back(conn.message(1));
+  sent.clear();
+  int posts = 0;
+  on_post = [&] {
+    if (++posts == 1) {
+      post_error = EINVAL;
+      post_accept = kDepth;
+    } else {
+      post_error = ENOMEM;
+      post_accept = kDepth - sent.size();
+    }
+  };
+  check(post_list(true, ch, ids) == EINVAL, "full queue: post");
+  check(sent.size() == kDepth, "full queue: WRs taken");
+  for (int i = 0; i < 128; ++i) {
+    // Polling a CQE frees the slots up to its WR.
+    size_t freed = 0;
+    for (size_t n = 0; n < sent.size(); ++n) {
+      if (!(sent[n].send_flags & IBV_SEND_SIGNALED)) continue;
+      ch->complete(sent[n].wr_id, IBV_WC_SUCCESS);
+      freed = n + 1;
+    }
+    conn.poll_data_channels();
+    sent.erase(sent.begin(), sent.begin() + freed);
+  }
+  on_post = nullptr;
+  post_error = ENOMEM;
+  post_accept = SIZE_MAX;
+  size_t done = 0;
+  for (size_t i = 0; i < kDepth; ++i)
+    done += conn.state(ids[i]) == std::string("done");
+  check(done == kDepth, "full queue: " + std::to_string(done) + " of " +
+                            std::to_string(kDepth) + " WRs taken are done");
+  expect(conn, ids[kDepth], "failed", "full queue, the WR it did not take");
+}
+
 // The proxy reports a transfer whose post the QP rejected like one that got an
 // error CQE. A full send queue is retried, and is no failure.
 void a_rejected_post_marks_its_task() {
@@ -608,10 +782,10 @@ void a_failed_batch_leaves_the_chunk_on_a_healthy_qp_pending() {
 }
 
 // With congestion control the wr_id carries a TSC id above the message seq.
-void the_tsc_counter_crosses_31_bits() {
+void the_tsc_counter_crosses_30_bits() {
   SendConnection conn;
   conn.cc_.on = true;
-  conn.chunk_tsc_counter_ = 0x7ffffffeu;
+  conn.chunk_tsc_counter_ = 0x3ffffffeu;
   RDMADataChannel* ch = conn.channel(1);
   uint32_t id = conn.message(4);
   auto req = std::make_shared<RDMASendRequest>();
@@ -620,11 +794,12 @@ void the_tsc_counter_crosses_31_bits() {
     check(conn.submit_request(ch, req, true) == 0, "submit");
   check(req->wr_id == id, "the request's wr_id is restored");
   check(ch->posted.size() == 4, "four WRs posted");
-  uint32_t const tsc[] = {0x7ffffffeu, 0x7fffffffu, 0, 1};
+  uint32_t const tsc[] = {0x3ffffffeu, 0x3fffffffu, 0, 1};
   for (size_t i = 0; i < ch->posted.size(); ++i) {
     uint64_t const wid = ch->posted[i];
     check(!(wid & kRecvWrIdMask), "a send wr_id looks like a recv WR");
-    check(wr_id_tsc_id(wid) == tsc[i], "TSC id wraps at 31 bits");
+    check(!(wid & kNoMessageWrIdMask), "a send wr_id looks like a drain WR");
+    check(wr_id_tsc_id(wid) == tsc[i], "TSC id wraps at 30 bits");
     check(wr_id_msg_seq(wid) == id, "message seq survives");
     // The first WR past the wrap fails: its CQE must not be filtered.
     ch->complete(wid, i == 2 ? IBV_WC_WR_FLUSH_ERR : IBV_WC_SUCCESS);
@@ -973,6 +1148,13 @@ int main() {
   a_compressed_write(true, -1, "early CQEs");
   a_compressed_write(true, 1, "early CQEs, one failed");
   a_rejected_batch_fails_its_messages();
+  for (bool raw : {true, false})
+    for (bool b_fails : {true, false})
+      for (int drain_error : {0, ENOMEM, EINVAL})
+        the_accepted_part_of_a_rejected_list_completes(raw, b_fails,
+                                                       drain_error);
+  a_qp_that_takes_no_drain_wr();
+  a_list_that_fills_the_send_queue();
   a_rejected_post_marks_its_task();
   for (bool dead : {true, false})
     for (bool slot_taken : {false, true})
@@ -983,7 +1165,7 @@ int main() {
     a_batch_uses_the_ex_path_only_while_it_fits(raw);
   a_flushed_recv_wr_retires_no_message();
   a_failed_batch_leaves_the_chunk_on_a_healthy_qp_pending();
-  the_tsc_counter_crosses_31_bits();
+  the_tsc_counter_crosses_30_bits();
   return failures ? 1 : 0;
 }
 """
@@ -1014,6 +1196,8 @@ class CompletionPathTests(unittest.TestCase):
                 "int RDMADataChannel::flush_batch(",
                 "int RDMADataChannel::post_raw_batch(",
                 "bool RDMADataChannel::take_rejected(",
+                "void RDMADataChannel::retry_drain(",
+                "void RDMADataChannel::drain_unsignaled(",
                 "void RDMADataChannel::expand_completion(",
                 "void RDMADataChannel::expand_failed_completion(",
                 "bool RDMADataChannel::use_extended_post(",
