@@ -2,6 +2,7 @@
 #include "adaptive_sleeper.hpp"
 #include "common.hpp"
 #include "proxy_ctx.hpp"
+#include "rdma_fork_init.hpp"
 #include "rdma_util.hpp"
 #include "util/gpu_rt.h"
 #include <infiniband/verbs.h>
@@ -2978,15 +2979,24 @@ void remote_send_ack(ProxyCtx* ctx, struct ibv_qp* ack_qp, uint64_t& wr_id,
 }
 
 void local_post_ack_buf(ProxyCtx& S, int depth) {
-  if (!S.pd || !S.recv_ack_qp) {
+  if (!S.pd || !S.recv_ack_qp || depth <= 0) {
     fprintf(stderr,
-            "local_post_ack_buf: PD/QP not ready (pd=%p, recv_ack_qp=%p)\n",
-            (void*)S.pd, (void*)S.recv_ack_qp);
+            "local_post_ack_buf: PD/QP/depth not ready (pd=%p, "
+            "recv_ack_qp=%p, depth=%d)\n",
+            (void*)S.pd, (void*)S.recv_ack_qp, depth);
     std::abort();
   }
-  S.ack_recv_buf.resize(static_cast<size_t>(depth), 0);
-  S.ack_recv_mr = ibv_reg_mr(S.pd, S.ack_recv_buf.data(),
-                             S.ack_recv_buf.size() * sizeof(uint64_t),
+  if (S.ack_recv_mr) return;
+  size_t const ack_bytes = static_cast<size_t>(depth) * sizeof(uint64_t);
+  if (!S.ack_recv_buf) {
+    S.ack_recv_buf =
+        static_cast<uint64_t*>(alloc_ibv_fork_safe_host_buf(ack_bytes));
+    if (!S.ack_recv_buf) {
+      fprintf(stderr, "alloc_ibv_fork_safe_host_buf failed for ack_recv_buf\n");
+      std::abort();
+    }
+  }
+  S.ack_recv_mr = ibv_reg_mr(S.pd, S.ack_recv_buf, ack_bytes,
                              IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);
   if (!S.ack_recv_mr) {
     perror("ibv_reg_mr(ack_recv)");

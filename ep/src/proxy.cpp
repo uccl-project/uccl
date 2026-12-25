@@ -3,6 +3,7 @@
 #include "d2h_queue_host.hpp"
 #include "ep_util.hpp"
 #include "rdma.hpp"
+#include "rdma_fork_init.hpp"
 #include "rdma_util.hpp"
 #include "util/util.h"
 #include <arpa/inet.h>  // for htonl, ntohl
@@ -135,7 +136,17 @@ Proxy::Proxy(Config const& cfg) : cfg_(cfg) {
   listen_port_ = uccl::create_listen_socket(&listen_fd_);
 }
 
-Proxy::~Proxy() { close(listen_fd_); }
+Proxy::~Proxy() {
+  if (!ring.ack_mr && ack_send_buf_) {
+    free(ack_send_buf_);
+    ack_send_buf_ = nullptr;
+  }
+  if (!ctx_.atomic_old_values_mr && ctx_.atomic_old_values_buf) {
+    free(ctx_.atomic_old_values_buf);
+    ctx_.atomic_old_values_buf = nullptr;
+  }
+  close(listen_fd_);
+}
 
 double Proxy::avg_rdma_write_us() const {
   if (kIterations == 0) return 0.0;
@@ -436,15 +447,16 @@ void Proxy::init_common() {
   // here.
   if (!ctx_.atomic_old_values_buf || !ctx_.atomic_old_values_mr) {
     size_t const atomic_buf_size = ProxyCtx::kMaxAtomicOps * sizeof(uint64_t);
-    void* p = nullptr;
-    int rc = posix_memalign(&p, /*alignment=*/8, atomic_buf_size);
-    if (rc != 0 || !p) {
-      fprintf(stderr,
-              "posix_memalign failed for atomic_old_values_buf (rc=%d)\n", rc);
-      std::abort();
+    if (!ctx_.atomic_old_values_buf) {
+      void* p = alloc_ibv_fork_safe_host_buf(atomic_buf_size);
+      if (!p) {
+        fprintf(stderr,
+                "alloc_ibv_fork_safe_host_buf failed for "
+                "atomic_old_values_buf\n");
+        std::abort();
+      }
+      ctx_.atomic_old_values_buf = static_cast<uint64_t*>(p);
     }
-    std::memset(p, 0, atomic_buf_size);
-    ctx_.atomic_old_values_buf = static_cast<uint64_t*>(p);
 
     ctx_.atomic_old_values_mr =
         ibv_reg_mr(ctx_.pd, ctx_.atomic_old_values_buf, atomic_buf_size,
@@ -688,7 +700,15 @@ void Proxy::init_remote() {
 #ifndef EFA
   local_post_ack_buf(*ctx_ptr, kSenderAckQueueDepth);
 #endif
-  remote_reg_ack_buf(ctx_ptr->pd, ring.ack_buf, ring.ack_mr);
+  if (!ack_send_buf_) {
+    ack_send_buf_ = static_cast<uint64_t*>(
+        alloc_ibv_fork_safe_host_buf(sizeof(uint64_t) * RECEIVER_BATCH_SIZE));
+    if (!ack_send_buf_) {
+      fprintf(stderr, "alloc_ibv_fork_safe_host_buf failed for ack_send_buf\n");
+      std::abort();
+    }
+  }
+  remote_reg_ack_buf(ctx_ptr->pd, ack_send_buf_, ring.ack_mr);
   ring.ack_qp = ctx_ptr->ack_qp;
 #ifndef EFA
   post_receive_buffer_for_imm(*ctx_ptr);
@@ -746,7 +766,16 @@ void Proxy::run_dual() {
     // EFA: posted once on the shared recv_ack_qp in init_common.
     local_post_ack_buf(*ctx_ptr, kSenderAckQueueDepth);
 #endif
-    remote_reg_ack_buf(ctx_ptr->pd, ring.ack_buf, ring.ack_mr);
+    if (!ack_send_buf_) {
+      ack_send_buf_ = static_cast<uint64_t*>(
+          alloc_ibv_fork_safe_host_buf(sizeof(uint64_t) * RECEIVER_BATCH_SIZE));
+      if (!ack_send_buf_) {
+        fprintf(stderr,
+                "alloc_ibv_fork_safe_host_buf failed for ack_send_buf\n");
+        std::abort();
+      }
+    }
+    remote_reg_ack_buf(ctx_ptr->pd, ack_send_buf_, ring.ack_mr);
     ring.ack_qp = ctx_ptr->ack_qp;
 #ifndef EFA
     post_receive_buffer_for_imm(*ctx_ptr);
@@ -1649,11 +1678,22 @@ void Proxy::destroy() {
   for (auto& ctx_ptr : ctxs_for_all_ranks_) {
     if (!ctx_ptr) continue;
     dereg(ctx_ptr->ack_recv_mr);
+    if (!ctx_ptr->qps_are_shared && !ctx_ptr->ack_recv_mr &&
+        ctx_ptr->ack_recv_buf) {
+      free(ctx_ptr->ack_recv_buf);
+      ctx_ptr->ack_recv_buf = nullptr;
+    }
+    ctx_ptr->atomic_old_values_buf = nullptr;
+    ctx_ptr->atomic_old_values_mr = nullptr;
   }
 #ifdef EFA
   // Shared recv_ack_qp's recv MR lives on ctx_.
   dereg(ctx_.ack_recv_mr);
 #endif
+  if (!ctx_.qps_are_shared && !ctx_.ack_recv_mr && ctx_.ack_recv_buf) {
+    free(ctx_.ack_recv_buf);
+    ctx_.ack_recv_buf = nullptr;
+  }
   dereg(ring.ack_mr);
   dereg(ctx_.atomic_old_values_mr);
   dereg(ctx_.atomic_buffer_mr);
@@ -1678,7 +1718,11 @@ void Proxy::destroy() {
   dereg(ctx_.mr);
 #endif
 
-  if (ctx_.atomic_old_values_buf) {
+  if (!ring.ack_mr && ack_send_buf_) {
+    free(ack_send_buf_);
+    ack_send_buf_ = nullptr;
+  }
+  if (!ctx_.atomic_old_values_mr && ctx_.atomic_old_values_buf) {
     free(ctx_.atomic_old_values_buf);
     ctx_.atomic_old_values_buf = nullptr;
   }
