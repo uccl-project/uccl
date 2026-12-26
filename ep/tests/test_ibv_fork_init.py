@@ -90,14 +90,21 @@ static std::vector<int> selected_rdma_device_indices(ibv_device**, int n, bool) 
 @REG_ACK@
 @POST_ACK@
 static void post_receive_buffer_for_imm(ProxyCtx&) {}
+struct PeerMeta { std::string ip; };
 struct FakeRing { ibv_qp* ack_qp = nullptr; ibv_mr* ack_mr = nullptr; uint64_t ack_buf[RECEIVER_BATCH_SIZE] = {}; };
 struct Proxy {
-  struct { int rank = 1; } cfg_; FakeRing ring; ProxyCtx ctx_; std::vector<std::unique_ptr<ProxyCtx>> ctxs_for_all_ranks_;
+  struct Config { int rank = 1, num_nodes = 0, num_ranks = 0; bool use_normal_mode = false; } cfg_;
+  FakeRing ring; ProxyCtx ctx_; std::vector<PeerMeta> peers_;
+  std::vector<std::unique_ptr<ProxyCtx>> ctxs_for_all_ranks_;
   @PROXY_FIELDS@
-  void init_common() { @ATOMIC_BUF@ } void init_remote();
+  bool use_cxi_transport() const { return false; }
+  void init_common() { @ATOMIC_BUF@ } void init_remote(); void run_dual();
 };
+static bool is_normal_mode_remote_peer(Proxy::Config const&, int, int) { return true; }
 @INIT_REMOTE@
-static int check_mr_isolation() {
+@RUN_DUAL@
+}
+static int check_mr_isolation(bool dual) {
   size_t const ps = ::sysconf(_SC_PAGESIZE) > 0 ? size_t(::sysconf(_SC_PAGESIZE)) : 4096u;
   ProxyCtx probe{}; per_thread_rdma_init(probe, nullptr, 4096, 0, 0, 0, 0);
   ibv_context* ctx = ibv_open_device(&g_dev); ibv_pd* pd = ibv_alloc_pd(ctx);
@@ -105,16 +112,21 @@ static int check_mr_isolation() {
   auto spray = [&] { for (int i = 0; i < 32; ++i) if (void* m = std::malloc(64)) neighbors.push_back(m); };
   { std::lock_guard<std::mutex> lk(g_mu); g_mrs.clear(); } spray();
   auto proxy = std::make_unique<Proxy>(); void* const raw_proxy = proxy.get(); neighbors.push_back(raw_proxy);
-  proxy->ctx_.pd = pd; proxy->ctxs_for_all_ranks_.push_back(std::make_unique<ProxyCtx>());
-  auto& r0 = *proxy->ctxs_for_all_ranks_[0]; r0.pd = pd; r0.ack_qp = &ack_qp; r0.recv_ack_qp = &recv_qp;
-  spray(); proxy->init_remote(); spray();
-  int rc = g_mrs.size() == 3 ? 0 : 30;
+  proxy->ctx_.pd = pd; proxy->peers_ = {{"10.0.0.1"}, {"10.0.0.2"}, {"10.0.0.2"}, {"10.0.0.3"}};
+  size_t const n_ranks = dual ? proxy->peers_.size() : 1u;
+  for (size_t i = 0; i < n_ranks; ++i) {
+    proxy->ctxs_for_all_ranks_.push_back(std::make_unique<ProxyCtx>());
+    auto& r = *proxy->ctxs_for_all_ranks_[i]; r.pd = pd; r.ack_qp = &ack_qp; r.recv_ack_qp = &recv_qp;
+  }
+  spray(); if (dual) proxy->run_dual(); else proxy->init_remote(); spray();
+  int rc = g_mrs.size() == (dual ? 4u : 3u) ? 0 : 30;
   for (auto [base, len] : g_mrs) {
     if (base % ps != 0) rc = 31;
     uintptr_t const hi = (base + len + ps - 1) & ~(ps - 1);
     for (void* nb : neighbors) if ((reinterpret_cast<uintptr_t>(nb) & ~(ps - 1)) >= base && (reinterpret_cast<uintptr_t>(nb) & ~(ps - 1)) < hi) rc = 32;
   }
-  ibv_dereg_mr(r0.ack_recv_mr); ibv_dereg_mr(proxy->ring.ack_mr);
+  for (auto& c : proxy->ctxs_for_all_ranks_) if (c && c->ack_recv_mr) { ibv_dereg_mr(c->ack_recv_mr); @FREE_RECV@ }
+  ibv_dereg_mr(proxy->ring.ack_mr);
   ibv_dereg_mr(proxy->ctx_.atomic_old_values_mr); std::free(proxy->ctx_.atomic_old_values_buf); @CLEANUP@
   proxy.reset(); for (void* nb : neighbors) if (nb != raw_proxy) std::free(nb);
   ibv_dealloc_pd(pd); ibv_close_device(ctx); return rc;
@@ -131,7 +143,10 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 6; ++i) ts.emplace_back([i] { if (i % 2) { ProxyCtx c{}; per_thread_rdma_init(c, nullptr, 4096, i, i, 0, 0); } else can_register_gpu_memory_for_rdma(i, 4096); });
     for (auto& t : ts) t.join();
   } else if (m == "einval") { g_fork_rc = EINVAL; if (!has_any_nic()) return 14; }
-  else if (m == "mr_isolation") { if (int rc = check_mr_isolation()) return rc; }
+  else if (m == "mr_isolation") {
+    if (int rc = check_mr_isolation(false)) return rc;
+    if (int rc = check_mr_isolation(true)) return rc;
+  }
   return (g_fork_calls == 1 && g_early_verbs == 0 && g_dev_calls > 0) ? 0 : 20;
 }"""
 
@@ -186,7 +201,7 @@ RULES = """@ACK_FIELDS@\tinclude/proxy_ctx.hpp\t  // ACK receive ring\t  // GPU 
 @REG_ACK@\tsrc/rdma.cpp\tvoid remote_reg_ack_buf(\tvoid remote_send_ack(
 @POST_ACK@\tsrc/rdma.cpp\tvoid local_post_ack_buf(ProxyCtx& S, int depth) {\t// Normal mode implementation
 @ATOMIC_BUF@\tsrc/proxy.cpp\t  if (!ctx_.atomic_old_values_buf || !ctx_.atomic_old_values_mr) {\t  int num_ranks = ctxs_for_all_ranks_.size();
-@INIT_REMOTE@\tsrc/proxy.cpp\tvoid Proxy::init_remote() {\tvoid Proxy::run_sender() {"""
+@RUN_DUAL@\tsrc/proxy.cpp\tvoid Proxy::run_dual() {\t  uint64_t my_tail = 0;"""
 MODES = "has_any_nic rdma atomics managed per_thread race einval mr_isolation".split()
 
 
@@ -208,14 +223,34 @@ class IbvForkInitTest(unittest.TestCase):
     def test_ep_entry_points_and_host_mr_page_isolation(self):
         rdma = (EP / "src/rdma.cpp").read_text()
         pctx = (EP / "include/proxy_ctx.hpp").read_text()
+        phpp = (EP / "include/proxy.hpp").read_text()
+        pcpp = (EP / "src/proxy.cpp").read_text()
         inc = '#include "rdma_fork_init.hpp"' if "rdma_fork_init.hpp" in rdma else ""
-        has_send = "ack_send_buf_" in (EP / "include/proxy.hpp").read_text()
-        pf = "uint64_t* ack_send_buf_ = nullptr;" if has_send else ""
-        cl = ("std::free(proxy->ack_send_buf_);" if has_send else "") + (
-            " std::free(r0.ack_recv_buf);" if "uint64_t* ack_recv_buf" in pctx else ""
+        has_send = "ack_send_buf_" in phpp
+        has_reg_helper = "reg_ack_send_buf" in phpp
+        pf = ("uint64_t* ack_send_buf_ = nullptr;" if has_send else "") + (
+            " void reg_ack_send_buf(ibv_pd* pd);" if has_reg_helper else ""
         )
+        free_recv = (
+            "std::free(c->ack_recv_buf);" if "uint64_t* ack_recv_buf" in pctx else ""
+        )
+        cl = "std::free(proxy->ack_send_buf_);" if has_send else ""
+        init_start = (
+            "void Proxy::reg_ack_send_buf("
+            if "void Proxy::reg_ack_send_buf(" in pcpp
+            else "void Proxy::init_remote() {"
+        )
+        init_remote = pcpp[
+            pcpp.index(init_start) : pcpp.index(
+                "void Proxy::run_sender() {", pcpp.index(init_start)
+            )
+        ]
         src = HARNESS_CPP.replace("@INC@", inc).replace("@PROXY_FIELDS@", pf)
-        src = src.replace("@CLEANUP@", cl)
+        src = (
+            src.replace("@FREE_RECV@", free_recv)
+            .replace("@CLEANUP@", cl)
+            .replace("@INIT_REMOTE@", init_remote)
+        )
         for row in RULES.splitlines():
             tag, rel, a, b = row.replace("\\n", "\n").split("\t")
             t = (EP / rel).read_text()

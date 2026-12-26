@@ -106,6 +106,7 @@ class Proxy {
   void init_common();
   void init_sender();
   void init_remote();
+  void reg_ack_send_buf(ibv_pd* pd);
   bool use_cxi_transport() const;
   bool should_connect_peer(int peer) const;
   void exchange_peer_connection_info(int num_ranks);

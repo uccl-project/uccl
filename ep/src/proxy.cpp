@@ -693,13 +693,7 @@ void Proxy::init_sender() {
 #endif
 }
 
-void Proxy::init_remote() {
-  init_common();
-  assert(cfg_.rank == 1);
-  auto& ctx_ptr = ctxs_for_all_ranks_[0];
-#ifndef EFA
-  local_post_ack_buf(*ctx_ptr, kSenderAckQueueDepth);
-#endif
+void Proxy::reg_ack_send_buf(ibv_pd* pd) {
   if (!ack_send_buf_) {
     ack_send_buf_ = static_cast<uint64_t*>(
         alloc_ibv_fork_safe_host_buf(sizeof(uint64_t) * RECEIVER_BATCH_SIZE));
@@ -708,7 +702,17 @@ void Proxy::init_remote() {
       std::abort();
     }
   }
-  remote_reg_ack_buf(ctx_ptr->pd, ack_send_buf_, ring.ack_mr);
+  remote_reg_ack_buf(pd, ack_send_buf_, ring.ack_mr);
+}
+
+void Proxy::init_remote() {
+  init_common();
+  assert(cfg_.rank == 1);
+  auto& ctx_ptr = ctxs_for_all_ranks_[0];
+#ifndef EFA
+  local_post_ack_buf(*ctx_ptr, kSenderAckQueueDepth);
+#endif
+  reg_ack_send_buf(ctx_ptr->pd);
   ring.ack_qp = ctx_ptr->ack_qp;
 #ifndef EFA
   post_receive_buffer_for_imm(*ctx_ptr);
@@ -766,16 +770,7 @@ void Proxy::run_dual() {
     // EFA: posted once on the shared recv_ack_qp in init_common.
     local_post_ack_buf(*ctx_ptr, kSenderAckQueueDepth);
 #endif
-    if (!ack_send_buf_) {
-      ack_send_buf_ = static_cast<uint64_t*>(
-          alloc_ibv_fork_safe_host_buf(sizeof(uint64_t) * RECEIVER_BATCH_SIZE));
-      if (!ack_send_buf_) {
-        fprintf(stderr,
-                "alloc_ibv_fork_safe_host_buf failed for ack_send_buf\n");
-        std::abort();
-      }
-    }
-    remote_reg_ack_buf(ctx_ptr->pd, ack_send_buf_, ring.ack_mr);
+    reg_ack_send_buf(ctx_ptr->pd);
     ring.ack_qp = ctx_ptr->ack_qp;
 #ifndef EFA
     post_receive_buffer_for_imm(*ctx_ptr);
