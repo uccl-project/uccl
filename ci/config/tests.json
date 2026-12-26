@@ -89,6 +89,69 @@
       "command": "python3 -m pytest -q p2p/tests/test_backend_config.py --junitxml=\"$CI_TEST_JUNIT\""
     },
     {
+      "id": "p2p.cpu.c_api_xfer_status",
+      "sources": [
+        "p2p/tests/test_c_api_xfer_status.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_c_api_xfer_status.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
+      "id": "p2p.cpu.completion_path",
+      "sources": [
+        "p2p/tests/test_completion_path.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_completion_path.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
+      "id": "p2p.cpu.post_after_failure",
+      "sources": [
+        "p2p/tests/test_post_after_failure.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_post_after_failure.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
       "id": "p2p.cpu.cnrt_staging",
       "sources": [
         "p2p/tests/test_cnrt_staging.py"
@@ -340,6 +403,27 @@
       "gpus": 0,
       "timeout": 180,
       "command": "python3 p2p/tests/scenario_rdma_request_lifetime.py"
+    },
+    {
+      "id": "p2p.cpu.rdma_post_retry",
+      "sources": [
+        "p2p/tests/scenario_rdma_post_retry.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 p2p/tests/scenario_rdma_post_retry.py"
     },
     {
       "id": "p2p.cpu.transport_factory",
@@ -841,6 +925,32 @@
       ]
     },
     {
+      "id": "p2p.engine_writev_sq_full",
+      "sources": [
+        "p2p/tests/test_engine_writev_sq_full.py"
+      ],
+      "tier": "integration",
+      "enabled": true,
+      "targets": [
+        "l4",
+        "gh200"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cuda",
+        "gpu-rdma"
+      ],
+      "nodes": 1,
+      "gpus": 1,
+      "timeout": 300,
+      "command": "python3 p2p/tests/test_engine_writev_sq_full.py",
+      "setup": [
+        "p2p"
+      ]
+    },
+    {
       "id": "p2p.register_memory_cache",
       "sources": [
         "p2p/tests/test_register_memory_cache.py"
@@ -1280,6 +1390,35 @@
       "gpus": 1,
       "timeout": 300,
       "command": "bash ci/torchrun.sh p2p/tests/test_engine_write_compress.py",
+      "setup": [
+        "compression"
+      ],
+      "env": {
+        "UCCL_P2P_COMPRESS_STRATEGY": "split"
+      }
+    },
+    {
+      "id": "p2p.engine_write_compress_concurrent",
+      "sources": [
+        "p2p/tests/test_engine_write_compress_concurrent.py"
+      ],
+      "tier": "integration",
+      "enabled": true,
+      "targets": [
+        "l4",
+        "gh200"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cuda",
+        "gpu-rdma"
+      ],
+      "nodes": 2,
+      "gpus": 1,
+      "timeout": 300,
+      "command": "bash ci/torchrun.sh p2p/tests/test_engine_write_compress_concurrent.py",
       "setup": [
         "compression"
       ],

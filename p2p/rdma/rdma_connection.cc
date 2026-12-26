@@ -1,6 +1,7 @@
 #include "rdma_connection.h"
 #include "util/debug.h"
 #include "util/util.h"
+#include "wr_id.h"
 #include <cerrno>
 
 static constexpr uint32_t compressed_write_slot(int64_t wr_id) {
@@ -235,7 +236,8 @@ int64_t SendConnection::post_write_or_read(
     }
   }
 
-  int64_t wr_id = tracker_->send_packet(req->get_local_len());
+  int64_t wr_id = reserve_wr_ids(1);
+  tracker_->init_packet(static_cast<uint32_t>(wr_id), req->get_local_len());
   req->wr_id = wr_id;
 
   if (will_compress_write(req)) {
@@ -299,8 +301,10 @@ bool SendConnection::post_write_or_read_batch(SendType send_type,
                                               OneSidedBatchOp const* ops,
                                               size_t num_ops, int64_t* wr_ids,
                                               RawBatchWait* waits,
-                                              size_t* num_waits) {
+                                              size_t* num_waits,
+                                              bool* window_full) {
   if (num_waits != nullptr) *num_waits = 0;
+  if (window_full != nullptr) *window_full = false;
   if (unlikely(send_type != SendType::Write && send_type != SendType::Read)) {
     UCCL_LOG(ERROR) << "SendConnection::post_write_or_read_batch - invalid "
                        "send_type";
@@ -385,21 +389,29 @@ bool SendConnection::post_write_or_read_batch(SendType send_type,
     channel_batches[i].reserve(reserve_per_channel);
   }
 
+  // All at once: waiting for room with part of the batch numbered but not yet
+  // posted would wait for itself.
+  uint32_t next_wr_id;
+  if (window_full == nullptr) {
+    next_wr_id = reserve_wr_ids(static_cast<uint32_t>(num_ops));
+  } else {
+    int64_t first = try_reserve_wr_ids(static_cast<uint32_t>(num_ops));
+    if (first < 0) {
+      *window_full = true;
+      return false;
+    }
+    next_wr_id = static_cast<uint32_t>(first);
+  }
   for (auto const& prepared : prepared_ops) {
     auto const& op = ops[prepared.op_index];
 
-    int64_t wr_id = tracker_->send_packet(op.size);
-    if (unlikely(wr_id < 0)) {
-      UCCL_LOG(ERROR) << "SendConnection::post_write_or_read_batch - failed to "
-                         "allocate tracker wr_id for op "
-                      << prepared.op_index;
-      return false;
-    }
+    uint32_t wr_id = next_wr_id++;
+    tracker_->init_packet(wr_id, op.size);
     wr_ids[prepared.op_index] = wr_id;
 
     RDMADataChannel::RawSendRequest raw{};
     raw.send_type = send_type;
-    raw.wr_id = static_cast<uint64_t>(wr_id);
+    raw.wr_id = wr_id;
     raw.local_addr = reinterpret_cast<uint64_t>(op.local_addr);
     raw.local_len = static_cast<uint32_t>(op.size);
     raw.local_key = prepared.local_key;
@@ -414,8 +426,20 @@ bool SendConnection::post_write_or_read_batch(SendType send_type,
   bool const wait_all_wr_ids = is_efa_transport();
   for (size_t i = 0; i < num_channels; ++i) {
     if (channel_batches[i].empty()) continue;
-    if (unlikely(channel_ptrs[i] == nullptr ||
-                 channel_ptrs[i]->post_raw_batch(channel_batches[i]) != 0)) {
+    RDMADataChannel* const channel = channel_ptrs[i];
+    size_t posted = 0;
+    int ret = 0;
+    if (likely(channel != nullptr)) {
+      // The send queue is full of WRs whose completions have not been polled
+      // yet (e.g. earlier write_async() calls), or the post was interrupted.
+      // Reap completions and post the rest again.
+      while (is_retryable_post_error(
+          ret = channel->post_raw_batch(channel_batches[i], posted))) {
+        send_routine();
+        std::this_thread::yield();
+      }
+    }
+    if (unlikely(channel == nullptr)) {
       UCCL_LOG(FATAL) << "SendConnection::post_write_or_read_batch - failed to "
                          "post channel batch "
                       << (i + 1)
@@ -424,7 +448,10 @@ bool SendConnection::post_write_or_read_batch(SendType send_type,
       return false;
     }
     if (waits != nullptr) {
-      if (wait_all_wr_ids) {
+      // Any other error means the QP is broken: some providers reject posts to
+      // a QP in the error state. The rejected WRs fail at the next poll; wait
+      // for each WR, since those taken before them are still in flight.
+      if (wait_all_wr_ids || unlikely(ret != 0)) {
         for (auto const& raw : channel_batches[i]) {
           size_t const wait_idx = (*num_waits)++;
           waits[wait_idx].wr_id = static_cast<int64_t>(raw.wr_id);
@@ -449,14 +476,20 @@ void SendConnection::set_remote_decompress_buf(RemoteMemInfo const& m) {
   decompress_arena_.size = m.length;
 }
 
-void SendConnection::set_local_ack_ring(std::shared_ptr<RegMemBlock> ring) {
-  ack_ring_ = ring;
+void SendConnection::set_local_compression_buffers(
+    std::shared_ptr<RegMemBlock> ring, std::shared_ptr<RegMemBlock> buffer) {
+  ack_ring_ = std::move(ring);
+  compress_buffer_ = std::move(buffer);
 }
 
 // ── SendConnection: Completion ───────────────────────────────────────────────
 
 bool SendConnection::check_completion(int64_t wr_id) {
   return tracker_->is_acknowledged(wr_id);
+}
+
+bool SendConnection::request_failed(int64_t wr_id) const {
+  return tracker_->is_failed(wr_id);
 }
 
 // ── SendConnection: Polling ──────────────────────────────────────────────────
@@ -490,31 +523,47 @@ size_t SendConnection::current_inflight_bytes() {
 
 // ── SendConnection: Internal posting ─────────────────────────────────────────
 
+uint32_t SendConnection::reserve_wr_ids(uint32_t count) {
+  int64_t first;
+  while (unlikely((first = tracker_->reserve(count)) < 0)) {
+    // One stalled QP can hold back the oldest request while the others go on.
+    // Reap first, so that the flush finds room in the send queues; the requests
+    // that must complete may still sit in an unposted batch.
+    send_routine();
+    flush_batches();
+    std::this_thread::yield();
+  }
+  return static_cast<uint32_t>(first);
+}
+
+int64_t SendConnection::try_reserve_wr_ids(uint32_t count) {
+  int64_t first = tracker_->reserve(count);
+  if (first >= 0) return first;
+  send_routine();
+  flush_batches();
+  return tracker_->reserve(count);
+}
+
 int64_t SendConnection::submit_request(
     RDMADataChannel* channel, std::shared_ptr<RDMASendRequest> const& req,
     bool immediate) {
   if (!cc_.enabled() && !immediate && g_uccl_batch_post)
     return channel->submit_request(req);
-  if (!cc_.enabled() && g_uccl_batch_post) {
-    // Preserve QP order with smaller WRs queued before this chunk.
-    int ret = channel->flush_batch();
-    if (ret != 0) return ret;
-  }
-
   uint32_t tsc_id = 0;
   size_t bytes = req->get_local_len();
   if (cc_.enabled()) {
     std::lock_guard<std::mutex> guard(cc_send_mu_);
     do {
-      tsc_id = chunk_tsc_counter_.fetch_add(1, std::memory_order_relaxed);
+      tsc_id = chunk_tsc_counter_.fetch_add(1, std::memory_order_relaxed) &
+               kTscIdMask;
     } while (cc_send_bytes_.count(tsc_id));
     cc_send_bytes_.emplace(tsc_id, bytes);
     cc_inflight_bytes_.fetch_add(bytes, std::memory_order_relaxed);
   }
   int64_t saved_wr_id = req->wr_id;
   if (cc_.enabled()) {
-    req->wr_id = static_cast<int64_t>((static_cast<uint64_t>(tsc_id) << 32) |
-                                      static_cast<uint32_t>(saved_wr_id));
+    req->wr_id = static_cast<int64_t>(
+        pack_send_wr_id(tsc_id, static_cast<uint32_t>(saved_wr_id)));
   }
 
   // Post immediately: a deferred batch would observe the restored wr_id.
@@ -522,8 +571,10 @@ int64_t SendConnection::submit_request(
   int ret;
   for (;;) {
     if (cc_.enabled()) cc_.recordSendTsc(tsc_id);
-    ret = channel->post_request(req);
-    if (ret != ENOMEM && ret != EAGAIN && ret != EINTR) break;
+    // Preserve QP order with smaller WRs queued before this chunk.
+    ret = channel->flush_batch();
+    if (ret == 0) ret = channel->post_request(req);
+    if (!is_retryable_post_error(ret)) break;
     // The rejected WR has no CQE. Retry it without advancing chunk state or
     // reserving another CC credit, and make room by progressing earlier WRs.
     flush_batches();
@@ -533,6 +584,7 @@ int64_t SendConnection::submit_request(
   req->wr_id = saved_wr_id;
   if (ret != 0) {
     UCCL_LOG(ERROR) << "SendConnection: Failed to post WR: rc=" << ret;
+    uccl_saw_cqe_error = true;
     if (cc_.enabled()) {
       std::lock_guard<std::mutex> guard(cc_send_mu_);
       cc_send_bytes_.erase(tsc_id);
@@ -558,8 +610,8 @@ void SendConnection::drain_failed_request(int64_t wr_id, size_t posted_chunks) {
   // compression metadata before retiring it, and keep buffers live until DMA
   // completes, including the remote compression arena reservation.
   tracker_->update_expected_ack_count(wr_id, posted_chunks);
-  flush_batches();
   while (!check_completion(wr_id)) {
+    flush_batches();
     send_routine();
     std::this_thread::yield();
   }
@@ -725,6 +777,9 @@ bool SendConnection::post_compressed_segment(
     std::shared_ptr<RDMASendRequest> const& req, size_t seg_size,
     size_t num_chunks, size_t num_channels, size_t posted_before) {
   if (num_chunks == 0 || seg_size == 0) return true;
+  // Split and encode return slices of the shared codec buffer. Use this
+  // endpoint's keys when building the work requests for either segment.
+  req->local_mem->mr_array.copy_from(compress_buffer_->mr_array);
   size_t chunk_size = (seg_size + num_chunks - 1) / num_chunks;
   int dummy_expected = static_cast<int>(num_chunks);
   for (size_t i = 0; i < num_chunks; ++i) {
@@ -740,6 +795,88 @@ bool SendConnection::post_compressed_segment(
       return false;
     }
   }
+  return true;
+}
+
+void SendConnection::complete_peer_probe(uint64_t wr_id, bool failed) {
+  std::lock_guard<std::mutex> lk(peer_probe_mu_);
+  auto it = peer_probes_.find(wr_id);
+  if (it != peer_probes_.end()) {
+    it->second = failed ? PeerProbeState::kFailed : PeerProbeState::kDone;
+  }
+}
+
+void SendConnection::cancel_peer_probe(uint64_t wr_id) {
+  std::lock_guard<std::mutex> lk(peer_probe_mu_);
+  peer_probes_.erase(wr_id);
+}
+
+bool SendConnection::wait_for_peer(PeerProbe& probe) {
+  send_routine();
+  std::this_thread::yield();
+  auto const now = std::chrono::steady_clock::now();
+  if (probe.wr_id != 0) {
+    PeerProbeState state = PeerProbeState::kPending;
+    {
+      std::lock_guard<std::mutex> lk(peer_probe_mu_);
+      auto it = peer_probes_.find(probe.wr_id);
+      if (it != peer_probes_.end()) {
+        state = it->second;
+        if (state != PeerProbeState::kPending) peer_probes_.erase(it);
+      } else {
+        state = PeerProbeState::kDone;
+      }
+    }
+    if (state == PeerProbeState::kPending) return true;
+    probe.wr_id = 0;
+    if (state == PeerProbeState::kFailed) {
+      UCCL_LOG(ERROR) << "SendConnection: peer is gone, giving up on its "
+                         "decompression ACKs";
+      uccl_saw_cqe_error = true;
+      return false;
+    }
+    probe.last = now;
+  }
+  if (now - probe.last < kPeerProbeInterval) return true;
+
+  auto [channel_id, channel] = select_next_channel_round_robin_fast();
+  if (unlikely(channel_id == 0 || channel == nullptr)) {
+    uccl_saw_cqe_error = true;
+    return false;
+  }
+  // Probe uses a dedicated non-message WR ID outside the tracker window so a
+  // dead peer is still detected when the window is full.
+  uint64_t const wr_id = make_peer_probe_wr_id(
+      next_probe_id_.fetch_add(1, std::memory_order_relaxed));
+  {
+    std::lock_guard<std::mutex> lk(peer_probe_mu_);
+    peer_probes_.emplace(wr_id, PeerProbeState::kPending);
+  }
+  // Both keys are valid, though a zero-byte write touches neither buffer.
+  auto local = std::make_shared<RegMemBlock>(*compress_buffer_);
+  local->size = 0;
+  auto req = std::make_shared<RDMASendRequest>(
+      local, std::make_shared<RemoteMemInfo>(remote_decompress_buf_));
+  req->send_type = SendType::Write;
+  req->channel_id = channel_id;
+  req->wr_id = static_cast<int64_t>(wr_id);
+  int ret;
+  for (;;) {
+    ret = channel->flush_batch();
+    if (ret == 0) ret = channel->post_request(req);
+    if (!is_retryable_post_error(ret)) break;
+    flush_batches();
+    send_routine();
+    std::this_thread::yield();
+  }
+  if (ret != 0) {
+    cancel_peer_probe(wr_id);
+    UCCL_LOG(ERROR) << "SendConnection: Failed to post peer probe WR: rc="
+                    << ret;
+    uccl_saw_cqe_error = true;
+    return false;
+  }
+  probe.wr_id = wr_id;
   return true;
 }
 
@@ -761,9 +898,12 @@ int64_t SendConnection::compress_write_request_split_first(
     return kPostError;
   }
   uint64_t arena_offset = 0;
+  PeerProbe probe(this);
   while (!decompress_arena_.try_reserve(arena_bytes, &arena_offset)) {
-    send_routine();
-    std::this_thread::yield();
+    if (!wait_for_peer(probe)) {
+      drain_failed_request(wr_id, 0);
+      return kPostError;
+    }
   }
   uint32_t ack_slot = compressed_write_slot(wr_id);
   PendingCompressed entry{};
@@ -789,13 +929,20 @@ int64_t SendConnection::compress_write_request_split_first(
         break;
       }
     }
-    send_routine();
-    std::this_thread::yield();
+    if (!wait_for_peer(probe)) {
+      decompress_arena_.release(arena_offset);
+      drain_failed_request(wr_id, 0);
+      return kPostError;
+    }
   }
   tracker_->update_expected_ack_count(wr_id,
                                       std::numeric_limits<uint32_t>::max());
 
   uint64_t slot_base = remote_decompress_buf_.addr + arena_offset;
+  // Held until this function returns, by which time the NIC is done with the
+  // buffer. Taken after the arena and ACK slot waits above, which depend on
+  // the peer.
+  auto buffer_lock = Compressor::get_instance().lock_compress_buffer();
   // Phase 1: split into compress_buffer, post to slot_base.
   Compressor::get_instance().compress_split_one_batch(req);
   uint32_t first_seg = req->local_mem->size;
@@ -837,6 +984,19 @@ int64_t SendConnection::compress_write_request_split_first(
                                first_chunks))
     return kPostError;
   tracker_->update_expected_ack_count(wr_id, first_chunks + second_chunks);
+  // The next message overwrites the bytes these WRs are still reading, so the
+  // buffer stays locked until all of them have completed. A failed WR completes
+  // with an error CQE, and so does every WR its QP flushes after it, so this
+  // ends for a failed write too; the caller sees the failure in
+  // request_failed().
+  flush_batches();
+  while (!check_completion(wr_id)) {
+    send_routine();
+    std::this_thread::yield();
+  }
+  // A poller may have drained every CQE while the count was still UINT32_MAX.
+  // No CQE is left to push the metadata (or drop a failed write), so do it now.
+  maybe_push_compressed_meta(wr_id);
   return wr_id;
 }
 
@@ -844,20 +1004,51 @@ void SendConnection::poll_data_channels() {
   std::shared_lock<std::shared_mutex> lock(mutex_);
   for (auto& [channel_id, channel] : channels_) {
     std::vector<CQMeta> cq_datas;
+    std::vector<uint64_t> rejected;
+    if (channel && channel->take_rejected(rejected)) {
+      // Batched only without congestion control: the wr_id is the message seq.
+      for (uint64_t const wid : rejected) {
+        tracker_->acknowledge(static_cast<uint32_t>(wid), /*failed=*/true);
+        maybe_push_compressed_meta(static_cast<int64_t>(wid));
+      }
+    }
+    if (channel) channel->retry_drain();
     if (channel && channel->poll_once(cq_datas)) {
       std::vector<uint64_t> acks;
+      std::vector<uint32_t> succeeded;
       for (auto const& cq_data : cq_datas) {
+        // An error CQE retires its WR like a success, but fails its message.
+        // After the first error the QP flushes every later WR with an error
+        // CQE, so each outstanding message completes (as failed) and no DMA
+        // is left in flight when the caller sees the failure.
+        bool cqe_failed = cq_data.status != IBV_WC_SUCCESS;
         // A signaled CQE produced by batched flush represents completion
         // of itself + all preceding unsignaled WRs on this QP. Expand
         // the wr_id list accordingly.
         acks.clear();
-        channel->expand_completion(cq_data.wr_id, acks);
-        for (uint64_t wid : acks) {
+        if (cqe_failed) {
+          channel->expand_failed_completion(cq_data.wr_id, acks);
+          acks.push_back(cq_data.wr_id);
+        } else {
+          channel->expand_completion(cq_data.wr_id, acks);
+        }
+        if (unlikely(cq_data.wr_id & kNoMessageWrIdMask)) {
+          if (is_peer_probe_wr_id(cq_data.wr_id)) {
+            complete_peer_probe(cq_data.wr_id, cqe_failed);
+          }
+          // Nothing to retire but the WRs before it, which succeeded.
+          acks.pop_back();
+          cqe_failed = false;
+        }
+        for (size_t i = 0; i < acks.size(); ++i) {
+          uint64_t const wid = acks[i];
+          // Only the CQE's own WR (always last) failed.
+          bool const failed = cqe_failed && i + 1 == acks.size();
           uint32_t msg_seq;
           if (cc_.enabled()) {
             // Decode: low 32 bits = message seq (tracker), high 32 = TSC ID
-            msg_seq = static_cast<uint32_t>(wid);
-            uint32_t tsc_id = static_cast<uint32_t>(wid >> 32);
+            msg_seq = wr_id_msg_seq(wid);
+            uint32_t tsc_id = wr_id_tsc_id(wid);
             size_t bytes;
             {
               std::lock_guard<std::mutex> guard(cc_send_mu_);
@@ -870,18 +1061,27 @@ void SendConnection::poll_data_channels() {
               bytes = it->second;
               cc_send_bytes_.erase(it);
             }
-            cc_.onAck(tsc_id, bytes);
-            cc_window_bytes_.store(cc_.getWindowBytes(),
-                                   std::memory_order_relaxed);
+            if (!failed) {
+              cc_.onAck(tsc_id, bytes);
+              cc_window_bytes_.store(cc_.getWindowBytes(),
+                                     std::memory_order_relaxed);
+            }
             cc_inflight_bytes_.fetch_sub(bytes, std::memory_order_relaxed);
-            tracker_->acknowledge(msg_seq);
           } else {
             msg_seq = static_cast<uint32_t>(wid);
-            tracker_->acknowledge(msg_seq);
           }
-          maybe_push_compressed_meta(static_cast<int64_t>(msg_seq));
+          if (failed) {
+            tracker_->acknowledge(msg_seq, /*failed=*/true);
+            maybe_push_compressed_meta(static_cast<int64_t>(msg_seq));
+          } else {
+            succeeded.push_back(msg_seq);
+          }
         }
       }
+      // Together, so that the window is locked once per poll, not once per WR.
+      tracker_->acknowledge_all(succeeded);
+      for (uint32_t const msg_seq : succeeded)
+        maybe_push_compressed_meta(static_cast<int64_t>(msg_seq));
     }
   }
   poll_ack_ring();
@@ -916,6 +1116,8 @@ void SendConnection::poll_ack_ring() {
 void SendConnection::maybe_push_compressed_meta(int64_t wr_id) {
   WriteReqMeta meta_to_push{};
   uint32_t push_slot = 0;
+  bool dropped = false;
+  std::optional<uint64_t> dropped_arena_offset;
   {
     std::lock_guard<std::mutex> lk(pending_compressed_mu_);
     auto it = pending_compressed_.find(compressed_write_slot(wr_id));
@@ -923,9 +1125,22 @@ void SendConnection::maybe_push_compressed_meta(int64_t wr_id) {
         it->second.meta_pushed)
       return;
     if (!tracker_->is_acknowledged(wr_id)) return;
-    it->second.meta_pushed = true;
-    meta_to_push = it->second.meta;
-    push_slot = it->first;
+    if (tracker_->is_failed(wr_id)) {
+      // The payload did not arrive, so the peer must not decompress it.
+      dropped = true;
+      if (it->second.arena_bytes > 0)
+        dropped_arena_offset = it->second.arena_offset;
+      pending_compressed_.erase(it);
+      pending_compressed_count_.fetch_sub(1, std::memory_order_relaxed);
+    } else {
+      it->second.meta_pushed = true;
+      meta_to_push = it->second.meta;
+      push_slot = it->first;
+    }
+  }
+  if (dropped) {
+    if (dropped_arena_offset) decompress_arena_.release(*dropped_arena_offset);
+    return;
   }
   UCCL_LOG(INFO, UCCL_RDMA)
       << "SendConnection::maybe_push_compressed_meta - pushing wr_id=" << wr_id
@@ -967,7 +1182,14 @@ void SendConnection::DecompressArena::release(uint64_t offset) {
 
 RecvConnection::RecvConnection() = default;
 
-RecvConnection::~RecvConnection() = default;
+RecvConnection::~RecvConnection() {
+  if (decompress_buf_) {
+    // A host callback cannot free GPU memory. Drain pending decodes here
+    // and close the data QPs before dropping the peer's write target.
+    Compressor::get_instance().drain_decompression();
+    channels_.clear();
+  }
+}
 
 // ── RecvConnection: Channel registry ─────────────────────────────────────────
 
@@ -1006,6 +1228,11 @@ void RecvConnection::set_remote_ack_ring(RemoteMemInfo const& m) {
   remote_ack_ring_ = m;
 }
 
+void RecvConnection::set_decompress_buffer(
+    std::shared_ptr<RegMemBlock> buffer) {
+  decompress_buf_ = std::move(buffer);
+}
+
 void RecvConnection::handle_compressed_write_arrival(WriteReqMeta const& m) {
   UCCL_LOG(INFO, UCCL_RDMA)
       << "RecvConnection::handle_compressed_write_arrival - wr_id=" << m.wr_id
@@ -1013,7 +1240,7 @@ void RecvConnection::handle_compressed_write_arrival(WriteReqMeta const& m) {
       << " compressed_size=" << m.compressed_size
       << " total_uncomp=" << m.total_uncomp_size
       << " float_type=" << m.float_type << " ack_slot=" << m.ack_slot;
-  auto decomp_buf = Compressor::get_instance().get_decompress_buffer();
+  auto decomp_buf = decompress_buf_;
   if (unlikely(!decomp_buf || remote_ack_ring_.length == 0)) {
     UCCL_LOG(WARN) << "handle_compressed_write_arrival: missing infra";
     return;

@@ -58,7 +58,12 @@ bool SendControlChannel::push_write_meta(WriteReqMeta const& meta,
   req->channel_id = kControlChannelID;
   req->wr_id = static_cast<int64_t>(slot);
   req->send_type = SendType::Send;  // -> RDMA_WRITE_WITH_IMM
-  return post_request(req) == 0;
+  int const ret = post_request(req);
+  if (ret != 0) {
+    UCCL_LOG(ERROR) << "Failed to send compressed write metadata: "
+                    << strerror(ret);
+  }
+  return ret == 0;
 }
 
 bool SendControlChannel::noblocking_poll() {

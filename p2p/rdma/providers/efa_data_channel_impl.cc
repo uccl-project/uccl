@@ -164,6 +164,10 @@ bool EFADataChannelImpl::poll_once(struct ibv_cq_ex* cq_ex,
       UCCL_LOG(WARN) << "poll_once - channel_id: " << channel_id
                      << ", CQE error, wr_id=" << wr_id << ", status=" << status
                      << " (" << ibv_wc_status_str(status) << ")";
+      CQMeta cq_data{};
+      cq_data.wr_id = wr_id;
+      cq_data.status = status;
+      cq_datas.emplace_back(cq_data);
     } else {
       CQMeta cq_data{};
       cq_data.wr_id = wr_id;

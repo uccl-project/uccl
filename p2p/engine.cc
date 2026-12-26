@@ -857,13 +857,10 @@ bool Endpoint::read(uint64_t conn_id, uint64_t mr_id, void* dst, size_t size,
                     FifoItem const& slot_item) {
   if (!remote_extent_fits(size, slot_item)) return false;
   UCCL_DCHECK(size <= 0xffffffff) << "size must be < 4 GB";
+  auto conn = get_net_conn(conn_id, "read");
+  if (unlikely(conn == nullptr)) return false;
   if constexpr (uccl::device::Backend::staged_network)
     return staging_.read(conn_id, dst, size, slot_item);
-  auto conn = get_conn(conn_id);
-  if (unlikely(conn == nullptr)) {
-    std::cerr << "[read] Error: Invalid conn_id " << conn_id << std::endl;
-    return false;
-  }
 
   P2PMhandle* mhandle = get_mhandle(mr_id);
   if (unlikely(mhandle == nullptr)) {
@@ -898,6 +895,10 @@ bool Endpoint::read(uint64_t conn_id, uint64_t mr_id, void* dst, size_t size,
       done = true;
     }
   }
+  if (ureq.failed) {
+    UCCL_LOG(ERROR) << "read failed: a work request completed in error";
+    return false;
+  }
 
   return true;
 }
@@ -907,13 +908,9 @@ bool Endpoint::read_async(uint64_t conn_id, uint64_t mr_id, void* dst,
                           uint64_t* transfer_id) {
   *transfer_id = 0;
   if (!remote_extent_fits(size, slot_item)) return false;
+  auto conn = get_net_conn(conn_id, "read_async");
+  if (unlikely(conn == nullptr)) return false;
   if (size <= kDirectAsyncNetThreshold) {
-    auto conn = get_conn(conn_id);
-    if (unlikely(conn == nullptr)) {
-      std::cerr << "[read_async] Error: Invalid conn_id " << conn_id
-                << std::endl;
-      return false;
-    }
     P2PMhandle* mhandle = get_mhandle(mr_id);
     if (unlikely(mhandle == nullptr)) {
       std::cerr << "[read_async] Error: Invalid mr_id " << mr_id << std::endl;
@@ -985,16 +982,17 @@ bool Endpoint::readv(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
     return false;
   }
   if (!remote_extents_fit(size_v, slot_item_v, num_iovs)) return false;
-  auto conn = get_conn(conn_id);
-  if (unlikely(conn == nullptr)) {
-    std::cerr << "[readv] Error: Invalid conn_id " << conn_id << std::endl;
-    return false;
-  }
+  auto conn = get_net_conn(conn_id, "readv");
+  if (unlikely(conn == nullptr)) return false;
 
-  // Pre-resolve all mhandles once to avoid per-iov mutex + map lookup.
+  // Pre-resolve all mhandles once to avoid per-iov mutex + map lookup, and hold
+  // every registration until return: a concurrent dereg() must not free one
+  // while later iovs are still to be posted.
+  std::vector<std::shared_ptr<MR>> pins(num_iovs);
   std::vector<P2PMhandle*> mhandle_v(num_iovs);
   for (size_t i = 0; i < num_iovs; ++i) {
-    mhandle_v[i] = get_mhandle(mr_id_v[i]);
+    pins[i] = pin_mr(mr_id_v[i]);
+    mhandle_v[i] = pins[i] ? pins[i]->mhandle_ : nullptr;
     if (unlikely(mhandle_v[i] == nullptr)) {
       std::cerr << "[readv] Error: Invalid mr_id " << mr_id_v[i] << std::endl;
       return false;
@@ -1032,9 +1030,11 @@ bool Endpoint::readv(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
   size_t num_completed = 0;
   size_t num_inflight = 0;
   bool post_failed = false;
+  bool any_failed = false;
 
-  while ((!post_failed && num_completed < num_iovs) || num_inflight > 0) {
-    while (!post_failed && next_iov < num_iovs &&
+  while ((!post_failed && !any_failed && num_completed < num_iovs) ||
+         num_inflight > 0) {
+    while (!post_failed && !any_failed && next_iov < num_iovs &&
            num_inflight < max_inflight_ops) {
       size_t slot = 0;
       while (slot < kMaxInflightOps && active[slot]) {
@@ -1085,6 +1085,8 @@ bool Endpoint::readv(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
       for (size_t slot = 0; slot < kMaxInflightOps; slot++) {
         if (!active[slot]) continue;
         if (uccl_check_wr_fast(send_group, ureq[slot].engine_idx)) {
+          if (uccl_wr_failed(send_group, ureq[slot].engine_idx))
+            any_failed = true;
           active[slot] = false;
           num_completed++;
           num_inflight--;
@@ -1094,6 +1096,7 @@ bool Endpoint::readv(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
       for (size_t slot = 0; slot < kMaxInflightOps; slot++) {
         if (!active[slot]) continue;
         if (uccl_check_ureq_once(ep_, &ureq[slot])) {
+          if (ureq[slot].failed) any_failed = true;
           active[slot] = false;
           num_completed++;
           num_inflight--;
@@ -1102,7 +1105,7 @@ bool Endpoint::readv(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
     }
   }
 
-  return !post_failed;
+  return !post_failed && !any_failed;
 }
 
 bool Endpoint::readv_async(uint64_t conn_id, std::vector<uint64_t> mr_id_v,
@@ -1111,6 +1114,8 @@ bool Endpoint::readv_async(uint64_t conn_id, std::vector<uint64_t> mr_id_v,
                            uint64_t* transfer_id) {
   *transfer_id = 0;
   if (!remote_extents_fit(size_v, slot_item_v, num_iovs)) return false;
+  auto conn = get_net_conn(conn_id, "readv_async");
+  if (unlikely(conn == nullptr)) return false;
   // Use move semantics to reduce memory copies
   auto task_ptr =
       create_readv_task(conn_id, std::move(dst_v), std::move(size_v),
@@ -1145,11 +1150,12 @@ bool Endpoint::run_raw_one_sided_pipeline(
   size_t num_inflight = 0;
   size_t num_pending = 0;
   bool post_ok = true;
+  bool any_failed = false;
 
   for (;;) {
     size_t const batch_iovs =
         std::min(max_inflight_ops - num_inflight, num_iovs - next_iov);
-    if (post_ok && batch_iovs != 0) {
+    if (post_ok && !any_failed && batch_iovs != 0) {
       std::array<SendConnection::OneSidedBatchOp, kMaxInflightOps> ops{};
       int64_t wr_ids[kMaxInflightOps];
       for (size_t i = 0; i < batch_iovs; ++i) {
@@ -1174,7 +1180,7 @@ bool Endpoint::run_raw_one_sided_pipeline(
     }
 
     // A rejected window leaves earlier DMA in flight until its waits retire.
-    if (num_pending == 0) return post_ok;
+    if (num_pending == 0) return post_ok && !any_failed;
 
     auto _ = inside_python ? (check_python_signals(), nullptr) : nullptr;
     uccl_drive_send(ep_);
@@ -1183,6 +1189,8 @@ bool Endpoint::run_raw_one_sided_pipeline(
                               [&](SendConnection::RawBatchWait const& wait) {
                                 if (!uccl_check_wr_fast(send_group, wait.wr_id))
                                   return false;
+                                if (uccl_wr_failed(send_group, wait.wr_id))
+                                  any_failed = true;
                                 UCCL_DCHECK(num_inflight >= wait.iov_count);
                                 num_inflight -= wait.iov_count;
                                 return true;
@@ -1195,13 +1203,10 @@ bool Endpoint::write(uint64_t conn_id, uint64_t mr_id, void* src, size_t size,
                      FifoItem const& slot_item) {
   if (!remote_extent_fits(size, slot_item)) return false;
   UCCL_DCHECK(size <= 0xffffffff) << "size must be < 4 GB";
+  auto conn = get_net_conn(conn_id, "write");
+  if (unlikely(conn == nullptr)) return false;
   if constexpr (uccl::device::Backend::staged_network)
     return staging_.write(conn_id, src, size, slot_item);
-  auto conn = get_conn(conn_id);
-  if (unlikely(conn == nullptr)) {
-    std::cerr << "[write] Error: Invalid conn_id " << conn_id << std::endl;
-    return false;
-  }
   P2PMhandle* mhandle = get_mhandle(mr_id);
   if (unlikely(mhandle == nullptr)) {
     std::cerr << "[write] Error: Invalid mr_id " << mr_id << std::endl;
@@ -1233,6 +1238,10 @@ bool Endpoint::write(uint64_t conn_id, uint64_t mr_id, void* src, size_t size,
       done = true;
     }
   }
+  if (ureq.failed) {
+    UCCL_LOG(ERROR) << "write failed: a work request completed in error";
+    return false;
+  }
 
   return true;
 }
@@ -1242,13 +1251,9 @@ bool Endpoint::write_async(uint64_t conn_id, uint64_t mr_id, void* src,
                            uint64_t* transfer_id) {
   *transfer_id = 0;
   if (!remote_extent_fits(size, slot_item)) return false;
+  auto conn = get_net_conn(conn_id, "write_async");
+  if (unlikely(conn == nullptr)) return false;
   if (size <= kDirectAsyncNetThreshold) {
-    auto conn = get_conn(conn_id);
-    if (unlikely(conn == nullptr)) {
-      std::cerr << "[write_async] Error: Invalid conn_id " << conn_id
-                << std::endl;
-      return false;
-    }
     P2PMhandle* mhandle = get_mhandle(mr_id);
     if (unlikely(mhandle == nullptr)) {
       std::cerr << "[write_async] Error: Invalid mr_id " << mr_id << std::endl;
@@ -1307,16 +1312,17 @@ bool Endpoint::writev(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
     return false;
   }
   if (!remote_extents_fit(size_v, slot_item_v, num_iovs)) return false;
-  auto conn = get_conn(conn_id);
-  if (unlikely(conn == nullptr)) {
-    std::cerr << "[writev] Error: Invalid conn_id " << conn_id << std::endl;
-    return false;
-  }
+  auto conn = get_net_conn(conn_id, "writev");
+  if (unlikely(conn == nullptr)) return false;
 
-  // Pre-resolve all mhandles once to avoid per-iov mutex + map lookup.
+  // Pre-resolve all mhandles once to avoid per-iov mutex + map lookup, and hold
+  // every registration until return: a concurrent dereg() must not free one
+  // while later iovs are still to be posted.
+  std::vector<std::shared_ptr<MR>> pins(num_iovs);
   std::vector<P2PMhandle*> mhandle_v(num_iovs);
   for (size_t i = 0; i < num_iovs; ++i) {
-    mhandle_v[i] = get_mhandle(mr_id_v[i]);
+    pins[i] = pin_mr(mr_id_v[i]);
+    mhandle_v[i] = pins[i] ? pins[i]->mhandle_ : nullptr;
     if (unlikely(mhandle_v[i] == nullptr)) {
       std::cerr << "[writev] Error: Invalid mr_id " << mr_id_v[i] << std::endl;
       return false;
@@ -1371,9 +1377,11 @@ bool Endpoint::writev(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
   size_t num_completed = 0;
   size_t num_inflight = 0;
   bool post_failed = false;
+  bool any_failed = false;
 
-  while ((!post_failed && num_completed < num_iovs) || num_inflight > 0) {
-    while (!post_failed && next_iov < num_iovs &&
+  while ((!post_failed && !any_failed && num_completed < num_iovs) ||
+         num_inflight > 0) {
+    while (!post_failed && !any_failed && next_iov < num_iovs &&
            num_inflight < max_inflight_ops) {
       size_t slot = 0;
       while (slot < kMaxInflightOps && active[slot]) {
@@ -1424,6 +1432,8 @@ bool Endpoint::writev(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
       for (size_t slot = 0; slot < kMaxInflightOps; slot++) {
         if (!active[slot]) continue;
         if (uccl_check_wr_fast(send_group, ureq[slot].engine_idx)) {
+          if (uccl_wr_failed(send_group, ureq[slot].engine_idx))
+            any_failed = true;
           active[slot] = false;
           num_completed++;
           num_inflight--;
@@ -1433,6 +1443,7 @@ bool Endpoint::writev(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
       for (size_t slot = 0; slot < kMaxInflightOps; slot++) {
         if (!active[slot]) continue;
         if (uccl_check_ureq_once(ep_, &ureq[slot])) {
+          if (ureq[slot].failed) any_failed = true;
           active[slot] = false;
           num_completed++;
           num_inflight--;
@@ -1441,7 +1452,7 @@ bool Endpoint::writev(uint64_t conn_id, std::vector<uint64_t> const& mr_id_v,
     }
   }
 
-  return !post_failed;
+  return !post_failed && !any_failed;
 }
 
 bool Endpoint::writev_async(uint64_t conn_id, std::vector<uint64_t> mr_id_v,
@@ -1451,6 +1462,8 @@ bool Endpoint::writev_async(uint64_t conn_id, std::vector<uint64_t> mr_id_v,
                             uint64_t* transfer_id) {
   *transfer_id = 0;
   if (!remote_extents_fit(size_v, slot_item_v, num_iovs)) return false;
+  auto conn = get_net_conn(conn_id, "writev_async");
+  if (unlikely(conn == nullptr)) return false;
   // Use move semantics to reduce memory copies
   auto task_ptr =
       create_writev_task(conn_id, std::move(src_v), std::move(size_v),
@@ -1617,7 +1630,8 @@ bool Endpoint::connect_local(std::string const& remote_gpu_bdf,
 
   {
     std::unique_lock lock(conn_mu_);
-    ConnID dummy{nullptr, 0, 0, 0};
+    // No network peer. 0 would be a valid peer id and fd.
+    ConnID dummy{nullptr, -1, 0, UINT64_MAX};
     conn->uccl_conn_id_ = dummy;
     conn->is_local_ = true;
     conn_id_to_conn_[conn_id] = make_conn(conn);
@@ -1708,7 +1722,8 @@ got:
 
   {
     std::unique_lock lock(conn_mu_);
-    ConnID dummy{nullptr, 0, 0, 0};
+    // No network peer. 0 would be a valid peer id and fd.
+    ConnID dummy{nullptr, -1, 0, UINT64_MAX};
     conn->uccl_conn_id_ = dummy;
     conn->is_local_ = true;
     conn_id_to_conn_[conn_id] = make_conn(conn);
@@ -2632,17 +2647,28 @@ bool Endpoint::take_passive_accept(bool local, std::string& peer,
   return false;
 }
 
-bool Endpoint::poll_async(uint64_t transfer_id, bool* is_done) {
+bool Endpoint::poll_async(uint64_t transfer_id, bool* is_done,
+                          bool keep_cqe_error) {
   auto* status = reinterpret_cast<TransferStatus*>(transfer_id);
   if (status->poll_net_ureq && !status->done.load(std::memory_order_acquire)) {
     if (uccl_poll_ureq_once(ep_, &status->ureq)) {
+      status->success = !status->ureq.failed;
+      status->cqe_error = status->ureq.failed;
       status->done.store(true, std::memory_order_release);
     }
   }
   *is_done = status->done.load(std::memory_order_acquire);
   if (*is_done) {
     bool success = status->success;
-    delete status;
+    if (keep_cqe_error && status->cqe_error) {
+      *is_done = false;
+      if (!status->failure_logged) {
+        status->failure_logged = true;
+        UCCL_LOG(ERROR) << "Transfer failed: " << transfer_id;
+      }
+    } else {
+      delete status;
+    }
     return success;
   }
   return true;
@@ -2707,6 +2733,12 @@ MR* Endpoint::get_mr(uint64_t mr_id) const {
   return it->second.get();
 }
 
+std::shared_ptr<MR> Endpoint::pin_mr(uint64_t mr_id) const {
+  std::shared_lock<std::shared_mutex> lock(mr_mu_);
+  auto it = mr_id_to_mr_.find(mr_id);
+  return it == mr_id_to_mr_.end() ? nullptr : it->second;
+}
+
 P2PMhandle* Endpoint::get_mhandle(uint64_t mr_id) const {
   auto mr = get_mr(mr_id);
   if (unlikely(mr == nullptr)) {
@@ -2722,6 +2754,23 @@ std::shared_ptr<Conn> Endpoint::get_conn(uint64_t conn_id) const {
     return nullptr;
   }
   return it->second;
+}
+
+std::shared_ptr<Conn> Endpoint::get_net_conn(uint64_t conn_id,
+                                             char const* op) const {
+  auto conn = get_conn(conn_id);
+  if (unlikely(conn == nullptr)) {
+    std::cerr << "[" << op << "] Error: Invalid conn_id " << conn_id
+              << std::endl;
+    return nullptr;
+  }
+  if (unlikely(conn->is_local_)) {
+    std::cerr << "[" << op << "] Error: conn_id " << conn_id
+              << " is a local (IPC) connection and has no network peer"
+              << std::endl;
+    return nullptr;
+  }
+  return conn;
 }
 
 GenericEndpoint Endpoint::get_endpoint() const { return ep_; }
@@ -2923,12 +2972,19 @@ struct Endpoint::CooperativeProxyBackend {
     }
 
     size_t num_waits = 0;
-    // Keep the transport's existing failure behavior, including its fatal
-    // handling of provider failures after raw tracker IDs are allocated.
-    if (!state->group->post_write_or_read_batch(state->send_type, ops.data(),
-                                                count, wr_ids.data(),
-                                                waits.data(), &num_waits))
-      return {uccl::ProxyPostStatus::Failed, 0, {}};
+    bool window_full = false;
+    // WRs that a broken QP rejects count as posted here and fail in poll().
+    // A full wr_id window is not a failure, but waiting for it here would
+    // hold this thread, and with it every other peer's requests, on one
+    // stalled QP. Nothing was posted or numbered; offer the batch again on a
+    // later turn.
+    if (!state->group->post_write_or_read_batch(
+            state->send_type, ops.data(), count, wr_ids.data(), waits.data(),
+            &num_waits, &window_full))
+      return {window_full ? uccl::ProxyPostStatus::Retry
+                          : uccl::ProxyPostStatus::Failed,
+              0,
+              {}};
 
     UCCL_CHECK(num_waits > 0 && num_waits <= count);
     uccl::ProxyPostResult result{uccl::ProxyPostStatus::Posted, count, {}};
@@ -2943,9 +2999,13 @@ struct Endpoint::CooperativeProxyBackend {
   }
 
   uccl::ProxyCompletion poll(Task& state, uccl::ProxyWait const& wait) {
-    return uccl_check_wr_fast(state->group, wait.wr_id)
-               ? uccl::ProxyCompletion::Complete
-               : uccl::ProxyCompletion::Pending;
+    if (!uccl_check_wr_fast(state->group, wait.wr_id))
+      return uccl::ProxyCompletion::Pending;
+    if (!uccl_wr_failed(state->group, wait.wr_id))
+      return uccl::ProxyCompletion::Complete;
+    // Tasks share this thread, so record the error on this one right away.
+    state->task->status_ptr->cqe_error = true;
+    return uccl::ProxyCompletion::Failed;
   }
 
   bool conflicts(Task const& a, Task const& b) {
@@ -2964,7 +3024,13 @@ struct Endpoint::CooperativeProxyBackend {
   }
 
   bool run_exclusive(Task& state) {
-    auto const& task = *state->task;
+    uccl_saw_cqe_error = false;
+    bool const success = run_blocking(*state->task);
+    state->task->status_ptr->cqe_error = uccl_saw_cqe_error;
+    return success;
+  }
+
+  bool run_blocking(UnifiedTask const& task) {
     switch (task.type) {
       case TaskType::WRITE_NET:
         return endpoint.write(task.conn_id, task.mr_id, task.data, task.size,
@@ -3082,6 +3148,7 @@ void Endpoint::send_proxy_thread_func() {
                               nullptr) == 1) {
       task = *reinterpret_cast<UnifiedTask**>(task_buffer);
       bool success = false;
+      uccl_saw_cqe_error = false;
       switch (task->type) {
         case TaskType::WRITE_NET:
           success = write(task->conn_id, task->mr_id, task->data, task->size,
@@ -3101,6 +3168,7 @@ void Endpoint::send_proxy_thread_func() {
       }
       auto* status = task->status_ptr;
       status->success = success;
+      status->cqe_error = uccl_saw_cqe_error;
       status->task_ptr.reset();
       status->done.store(true, std::memory_order_release);
       send_proxy_adaptive_sleeper_.update_timer();
@@ -3129,6 +3197,7 @@ void Endpoint::recv_proxy_thread_func() {
                               nullptr) == 1) {
       task = *reinterpret_cast<UnifiedTask**>(task_buffer);
       bool success = false;
+      uccl_saw_cqe_error = false;
       switch (task->type) {
         case TaskType::READ_NET:
           success = read(task->conn_id, task->mr_id, task->data, task->size,
@@ -3149,6 +3218,7 @@ void Endpoint::recv_proxy_thread_func() {
       }
       auto* status = task->status_ptr;
       status->success = success;
+      status->cqe_error = uccl_saw_cqe_error;
       status->task_ptr.reset();
       status->done.store(true, std::memory_order_release);
       recv_proxy_adaptive_sleeper_.update_timer();
