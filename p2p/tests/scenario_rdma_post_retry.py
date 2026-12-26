@@ -72,6 +72,8 @@ struct RDMADataChannel {
     posted = local.size();
     return 0;
   }
+  int drains = 0;
+  void drain_unsignaled() { ++drains; }
   int flush_batch();
   void add(int count) {
     for (int i = 0; i < count; ++i) {
@@ -119,6 +121,7 @@ int main() {
         require(ch.posted_ids[i] == i, "requests are posted once, in order");
       require(!ch.any_rejected_ && ch.rejected_wr_ids_.empty(), "none failed");
       require(ch.sq_posted_ == 10, "each posted WR counts once");
+      require(ch.drains == 0, "the retry signals what was accepted");
       ++cases;
     }
     // A later piece of a large backlog fails: the pieces before it are
@@ -156,6 +159,8 @@ int main() {
         efa ? std::vector<uint64_t>{0, 1, 2, 3, 4} : std::vector<uint64_t>{2, 3, 4};
     require(ch.any_rejected_ && ch.rejected_wr_ids_ == want, "rejected");
     require(ch.sq_posted_ == ch.posted_ids.size(), "only taken WRs count");
+    // No later WR of the batch will signal the ones the QP took.
+    require(ch.drains == 1, "taken WRs are drained");
     ++cases;
   }
   require(is_retryable_post_error(ENOMEM) && is_retryable_post_error(EAGAIN) &&
