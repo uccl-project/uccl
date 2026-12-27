@@ -106,6 +106,7 @@ class Proxy {
   void init_common();
   void init_sender();
   void init_remote();
+  void reg_ack_send_buf(ibv_pd* pd);
   bool use_cxi_transport() const;
   bool should_connect_peer(int peer) const;
   void exchange_peer_connection_info(int num_ranks);
@@ -153,6 +154,7 @@ class Proxy {
   std::vector<RDMAConnectionInfo> local_infos_, remote_infos_;
   std::vector<ProxyCtx*> ctx_by_tag_;
   void* atomic_buffer_ptr_ = nullptr;
+  uint64_t* ack_send_buf_ = nullptr;
   bool use_cxi_transport_ = false;
   CxiTransport* cxi_transport_ = nullptr;
   std::vector<std::unique_ptr<CxiTransport>> cxi_transports_by_rank_;
