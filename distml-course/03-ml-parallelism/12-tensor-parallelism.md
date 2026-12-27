@@ -118,7 +118,7 @@ AllReduce follows the output projection.
 
 **Replicated activations:** After the MLP AllReduce, GPU a and GPU b have exactly the same `Y`. Both GPUs now add the same residual and run the same normalization on every token. For 2,048 tokens with 4,096 BF16 features each, we keep `2,048 × 4,096 × 2 = 16 MiB` per GPU just for `Y`. Since LayerNorm only needs the features of one token at a time, why keep all the tokens on both GPUs?
 
-**Sharding along the sequence dimension:** Megatron SP [^sp] lets the two GPUs work on different tokens between attention and the MLP. Let's follow four tokens through both.
+**Sharding along the sequence dimension:** Megatron SP (sequence parallelism) [^sp] lets the two GPUs work on different tokens between attention and the MLP. Let's follow four tokens through both.
 
 * <u>Attention:</u> We AllGather the four tokens so that GPU a can compute heads 0 and 1 and GPU b can compute heads 2 and 3. After the output projection, we ReduceScatter the partial outputs. GPU a keeps tokens 0 and 1, and GPU b keeps tokens 2 and 3.
 * <u>MLP input:</u> Each GPU adds the residual and runs LayerNorm on its two tokens. We then AllGather the normalized rows of `X` because both GPUs need to apply their own MLP weight shards to *all four* tokens.
