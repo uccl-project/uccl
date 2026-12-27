@@ -151,23 +151,23 @@ Although TBO holds two sets of communication state, each kernel's temporary tens
 
 ## Performance measurement
 
-Let `C` be the compute time of a layer on the whole batch and `N` its communication time. Without overlap, a layer takes
+Let `T_comp` be the compute time of a layer on the whole batch and `T_comm` its communication time. Without overlap, a layer takes
 
-`T_seq = C + N`.
+`T_seq = T_comp + T_comm`.
 
-With TBO, each microbatch computes for `C/2` and communicates for `N/2`. Suppose splitting and contention multiply the total compute time by `1 + p`. Even when communication hides behind computation, neither resource can finish before its own work is done:
+With TBO, each microbatch computes for `T_comp/2` and communicates for `T_comm/2`. Suppose splitting and contention multiply the total compute time by `1 + p`. Even when communication hides behind computation, neither resource can finish before its own work is done:
 
-`T_tbo ≥ max((1 + p) · C, N)`.
+`T_tbo ≥ max((1 + p) · T_comp, T_comm)`.
 
 Let's plug in `p = 0.1` with hypothetical numbers to illustrate the model:
 
-| Case | `C` (ms) | `N` (ms) | `T_seq` (ms) | Lower bound of `T_tbo` (ms) | Best speedup |
+| Case | `T_comp` (ms) | `T_comm` (ms) | `T_seq` (ms) | Lower bound of `T_tbo` (ms) | Best speedup |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Balanced | 6 | 4 | 10 | 6.6 | 1.52× |
 | Compute-heavy | 9 | 1 | 10 | 9.9 | 1.01× |
 | Communication-heavy | 2 | 8 | 10 | 8 | 1.25× |
 
-TBO helps most when `C` and `N` are close: if compute dominates, there is little communication to hide and the penalty absorbs almost all of the gain, whereas if communication dominates, the network becomes the limit and the GPU still waits.
+TBO helps most when `T_comp` and `T_comm` are close: if compute dominates, there is little communication to hide and the penalty absorbs almost all of the gain, whereas if communication dominates, the network becomes the limit and the GPU still waits.
 
 On H100 GPUs, the SGLang team compared DeepSeek serving with and without TBO [^blog]:
 
