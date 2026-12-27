@@ -2119,6 +2119,29 @@
       "command": "python3 collective/tests/test_rdma_chunk.py"
     },
     {
+      "id": "collective.cpu.rdma_retransmit",
+      "sources": [
+        "collective/tests/rdma_retransmit_test.cc",
+        "collective/tests/test_rdma_retransmit.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "collective/rdma/**",
+        "collective/tests/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 collective/tests/test_rdma_retransmit.py"
+    },
+    {
       "id": "collective.rdma.eqds_credit",
       "sources": [
         "collective/rdma/eqds_credit_test.cc"

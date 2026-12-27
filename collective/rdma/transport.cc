@@ -2840,11 +2840,14 @@ void RDMAContext::uc_rx_ack(T* wc_or_cq_ex, UcclSackHdr* ucclsackh) {
 
     update_sackbitmap = true;
 
-    subflow->pcb.duplicate_acks++;
+    // The ACK of a retransmission carries no path. The receiver also sends it
+    // for a chunk that it already had, so it is no sign of a missing chunk.
+    bool const for_rtx = qpidx >= port_entropy_;
+    if (!for_rtx) subflow->pcb.duplicate_acks++;
     subflow->pcb.snd_ooo_acks = ucclsackh->sack_bitmap_count.value();
     int fast_rexmit_thres = ((is_roce()) ? ROCE_DUP_ACK_THRES : 65536);
 
-    if (subflow->pcb.duplicate_acks < fast_rexmit_thres) {
+    if (for_rtx || subflow->pcb.duplicate_acks < fast_rexmit_thres) {
       // We have not reached the threshold yet, so we do not do
       // retransmission.
     } else if (subflow->pcb.duplicate_acks == fast_rexmit_thres) {
@@ -3095,6 +3098,13 @@ void RDMAContext::uc_rx_rtx_chunk(T* wc_or_cq_ex, uint64_t chunk_addr) {
   auto* flow = reinterpret_cast<UcclFlow*>(receiver_flow_tbl_[fid]);
   auto* subflow = flow->sub_flows_[engine_offset_];
 
+  auto queue_ack = [&] {
+    if (list_empty(&subflow->ack.ack_link))
+      list_add_tail(&subflow->ack.ack_link, &ack_list_);
+    // Don't let sender update the path's rtt.
+    subflow->next_ack_path_ = std::numeric_limits<uint16_t>::max();
+  };
+
   UCCL_LOG_IO << "Received retransmission chunk: (csn, rid, fid): " << csn
               << ", " << rid << ", " << fid;
 
@@ -3106,6 +3116,9 @@ void RDMAContext::uc_rx_rtx_chunk(T* wc_or_cq_ex, uint64_t chunk_addr) {
                    "invalid for this retransmission chunk. Dropping. "
                 << req->type;
     subflow->pcb.stats_retr_chunk_drop++;
+    // The request is released once its message is complete. The sender
+    // retransmits until an ACK covers the chunk, so acknowledge again.
+    queue_ack();
     return;
   }
 
@@ -3119,6 +3132,7 @@ void RDMAContext::uc_rx_rtx_chunk(T* wc_or_cq_ex, uint64_t chunk_addr) {
                    "retransmission chunk for flow"
                 << fid;
     subflow->pcb.stats_retr_chunk_drop++;
+    queue_ack();
     return;
   }
 
@@ -3134,6 +3148,7 @@ void RDMAContext::uc_rx_rtx_chunk(T* wc_or_cq_ex, uint64_t chunk_addr) {
                    "retransmission chunk for flow"
                 << fid;
     subflow->pcb.stats_retr_chunk_drop++;
+    queue_ack();
     return;
   }
 
@@ -3167,10 +3182,7 @@ void RDMAContext::uc_rx_rtx_chunk(T* wc_or_cq_ex, uint64_t chunk_addr) {
   try_update_csn(subflow);
 
   /// FIXME: Should we send ACK immediately here?
-  if (list_empty(&subflow->ack.ack_link))
-    list_add_tail(&subflow->ack.ack_link, &ack_list_);
-  // Don't let sender update the path's rtt.
-  subflow->next_ack_path_ = std::numeric_limits<uint16_t>::max();
+  queue_ack();
 
   EventOnRxRTXData(subflow, &imm_data);
 
