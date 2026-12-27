@@ -49,9 +49,12 @@ We want to stress that because these accelerators are designed from scratch, the
 
 ## Acknowledgment
 
-We thank Mibura for sponsoring the servers used for all performance measurements in this course.
+We thank Mibura and Verda for sponsoring the servers used for all performance measurements in this course.
 
-<img class="block mx-auto" src="/distml/00-overview/images/00-mibura-logo.png" alt="Mibura" width="180" />
+<div class="not-prose my-8 flex items-center justify-center gap-8">
+  <img class="min-w-0" src="/distml/00-overview/images/00-mibura-logo.png" alt="Mibura" width="180" />
+  <img class="min-w-0" src="/distml/00-overview/images/00-verda-logo.png" alt="Verda" width="140" />
+</div>
 
 ## References
 

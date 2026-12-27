@@ -133,6 +133,22 @@ Use `###` for subsections. Fenced code blocks, tables, links, images, and Markdo
 footnotes use the course's Markdown support. MDX chapters with the same naming
 pattern are also supported.
 
+### Tensor notation
+
+Use the same symbols in chapter text, equations, figures, and captions.
+
+| Symbol | Meaning |
+| --- | --- |
+| `B` | Batch size |
+| `S` | Sequence length |
+| `H` | Hidden dimension |
+| `N` | Number of attention heads (query heads for grouped-query attention) |
+| `D` | Head dimension, typically `H / N` |
+
+For example, a batch of hidden states has shape `B × S × H`. When showing
+one sequence, omit the batch dimension and write `S × H`. Keep `.T` for
+matrix transposes in code, as in `Q @ K.T`.
+
 ## Add or reorder chapters
 
 Add a numbered `.md` file directly to the appropriate part folder with the
