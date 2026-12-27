@@ -158,7 +158,7 @@ Each GPU keeps two rows of dX.
 
 Each GPU now backpropagates through LayerNorm and the residual addition for its two tokens before the backward pass through attention. Since the GPUs use the same LayerNorm weights on different tokens, we also need to sum the weight gradients [^norm] across the TP group.
 
-**SP vs. context parallelism:** These two are easy to confuse because both split the sequence across GPUs. With Megatron SP, each GPU still sees the entire sequence inside attention for its local heads. With [context parallelism](/distml/ml-parallelism/sequence-context-parallelism/) [^cp], each GPU only handles a subset of the queries and needs to access remote K and V to attend to tokens on other GPUs.
+**Megatron SP vs. context parallelism:** These two are easy to confuse because both split the sequence across GPUs. With Megatron SP, each GPU still sees the entire sequence inside attention for its local heads. With [context parallelism](/distml/ml-parallelism/sequence-context-parallelism/) [^cp], each GPU only handles a subset of the queries and needs to access remote K and V to attend to tokens on other GPUs.
 
 ## Performance Evaluation
 
