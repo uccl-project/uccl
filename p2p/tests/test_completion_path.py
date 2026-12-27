@@ -707,6 +707,27 @@ void a_rejected_post_marks_its_task() {
   }
 }
 
+// The same when the QP rejects the batch that is posted ahead of a request.
+void a_rejected_batch_ahead_of_a_request_marks_its_task() {
+  SendConnection conn;
+  RDMADataChannel* ch = conn.channel(1);
+  auto queued = std::make_shared<RDMASendRequest>();
+  queued->wr_id = conn.message(1);
+  ch->batch_.push_back(queued);
+  auto req = std::make_shared<RDMASendRequest>();
+  req->wr_id = conn.message(1);
+  g_uccl_batch_post = legacy_provider = true;
+  post_error = EINVAL;
+  post_accept = 0;
+  uccl_saw_cqe_error = false;
+  check(conn.submit_request(ch, req, true) == EINVAL, "submit after a batch");
+  check(uccl_saw_cqe_error, "the task's error flag after a rejected batch");
+  check(ch->posted.empty(), "a request was posted after a rejected batch");
+  g_uccl_batch_post = legacy_provider = false;
+  post_error = ENOMEM;
+  post_accept = SIZE_MAX;
+}
+
 // The peer owes a decompression ACK, so a compressed write waits for its arena
 // space or its ACK slot with nothing of its own on the wire. It must give up
 // if the peer is dead, and keep waiting if the peer is only slow.
@@ -1334,6 +1355,7 @@ int main() {
   a_qp_that_takes_no_drain_wr();
   a_list_that_fills_the_send_queue();
   a_rejected_post_marks_its_task();
+  a_rejected_batch_ahead_of_a_request_marks_its_task();
   for (bool dead : {true, false})
     for (bool slot_taken : {false, true})
       a_compressed_write_waits_for_the_peer(dead, slot_taken);
