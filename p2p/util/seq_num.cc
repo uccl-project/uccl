@@ -219,17 +219,19 @@ void AtomicBitmapPacketTrackerMultiAck::init_packet(uint32_t seq_num,
 
 void AtomicBitmapPacketTrackerMultiAck::acknowledge(uint32_t seq_num,
                                                     bool failed) {
+  std::lock_guard<std::mutex> lock(slide_mu_);
   uint32_t base = base_seq_num_.load(std::memory_order_acquire);
   if (seq_num - base >= WINDOW_SIZE) return;
 
   // Publish the failure before the ack that may complete the seq_num.
   if (failed) {
-    std::lock_guard<std::mutex> lock(failed_mu_);
+    std::lock_guard<std::mutex> failed_lock(failed_mu_);
     failed_ids_.insert(seq_num);
     any_failed_.store(true, std::memory_order_release);
   }
 
-  if (count_ack(seq_num)) complete(seq_num);
+  count_ack(seq_num);
+  slide_window();
 }
 
 void AtomicBitmapPacketTrackerMultiAck::acknowledge_all(
@@ -240,23 +242,28 @@ void AtomicBitmapPacketTrackerMultiAck::acknowledge_all(
   // below.
   uint32_t base = base_seq_num_.load(std::memory_order_acquire);
   for (uint32_t const seq_num : seq_nums) {
-    if (seq_num - base < WINDOW_SIZE && count_ack(seq_num)) {
-      acked_seq_[seq_num % WINDOW_SIZE].store(seq_num,
-                                              std::memory_order_release);
-    }
+    if (seq_num - base < WINDOW_SIZE) count_ack(seq_num);
   }
   slide_window();
 }
 
-bool AtomicBitmapPacketTrackerMultiAck::count_ack(uint32_t seq_num) {
+void AtomicBitmapPacketTrackerMultiAck::count_ack(uint32_t seq_num) {
+  current_ack_count_[seq_num % WINDOW_SIZE].fetch_add(
+      1, std::memory_order_acq_rel);
+  mark_if_complete(seq_num);
+}
+
+void AtomicBitmapPacketTrackerMultiAck::mark_if_complete(uint32_t seq_num) {
   size_t pos = seq_num % WINDOW_SIZE;
-  uint32_t cur =
-      current_ack_count_[pos].fetch_add(1, std::memory_order_acq_rel) + 1;
-  return cur >= expected_ack_count_[pos].load(std::memory_order_acquire);
+  if (current_ack_count_[pos].load(std::memory_order_acquire) >=
+      expected_ack_count_[pos].load(std::memory_order_acquire)) {
+    acked_seq_[pos].store(seq_num, std::memory_order_release);
+  }
 }
 
 bool AtomicBitmapPacketTrackerMultiAck::update_expected_ack_count(
     uint32_t seq_num, uint32_t new_expected_ack) {
+  std::lock_guard<std::mutex> lock(slide_mu_);
   uint32_t base = base_seq_num_.load(std::memory_order_acquire);
   uint32_t next = next_seq_num_.load(std::memory_order_acquire);
 
@@ -265,18 +272,10 @@ bool AtomicBitmapPacketTrackerMultiAck::update_expected_ack_count(
     return false;
   }
 
-  size_t pos = seq_num % WINDOW_SIZE;
-
-  // Update expected ack count
-  expected_ack_count_[pos].store(new_expected_ack, std::memory_order_release);
-
-  // If new expected count is already satisfied, mark as acked
-  uint32_t cur = current_ack_count_[pos].load(std::memory_order_acquire);
-
-  if (cur >= new_expected_ack) {
-    complete(seq_num);
-  }
-
+  expected_ack_count_[seq_num % WINDOW_SIZE].store(new_expected_ack,
+                                                   std::memory_order_release);
+  mark_if_complete(seq_num);
+  slide_window();
   return true;
 }
 
@@ -365,16 +364,6 @@ void AtomicBitmapPacketTrackerMultiAck::update_packet_size(uint32_t seq_num,
 
   packet_sizes_[seq_num % WINDOW_SIZE].store(packet_size,
                                              std::memory_order_release);
-}
-
-void AtomicBitmapPacketTrackerMultiAck::complete(uint32_t seq_num) {
-  std::lock_guard<std::mutex> lock(slide_mu_);
-  uint32_t base = base_seq_num_.load(std::memory_order_acquire);
-  // The last ack and the final ack count can both complete a seq_num. Once one
-  // of them has retired it, the slot may belong to a newer seq_num.
-  if (seq_num - base >= WINDOW_SIZE) return;
-  acked_seq_[seq_num % WINDOW_SIZE].store(seq_num, std::memory_order_release);
-  slide_window();
 }
 
 void AtomicBitmapPacketTrackerMultiAck::slide_window() {

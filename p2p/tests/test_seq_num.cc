@@ -237,6 +237,59 @@ void a_reused_slot_keeps_its_own_acks() {
   CHECK(lost == 0);
 }
 
+void the_last_ack_races_the_final_count(bool failed) {
+  // A compressed write learns its number of chunks only after posting them. The
+  // poller may count the last CQE while the sender sets the final count.
+  constexpr int kTrials = 500000;
+  AtomicBitmapPacketTrackerMultiAck tracker(0);
+  std::atomic<int> sent{0}, ready{0}, done{0};
+  std::atomic<uint32_t> id{0};
+  auto wait_for = [](std::atomic<int>& counter, int value) {
+    for (int spins = 0; counter.load() < value; ++spins)
+      if (spins > 1000) std::this_thread::yield();
+  };
+  auto delay = [](int steps) {
+    for (std::atomic<int> i{0}; i.load(std::memory_order_relaxed) < steps;)
+      i.store(i.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+  };
+  std::thread poller([&] {
+    for (int i = 1; i <= kTrials; ++i) {
+      wait_for(sent, i);
+      uint32_t const request = id.load();
+      tracker.acknowledge(request);
+      tracker.acknowledge(request);
+      // Both threads leave together, with a varying head start for either.
+      ready.fetch_add(1);
+      wait_for(ready, 2 * i);
+      delay(i % 32);
+      tracker.acknowledge(request, failed);
+      done.store(i);
+    }
+  });
+  int pending = 0, wrong_outcome = 0;
+  for (int i = 1; i <= kTrials; ++i) {
+    uint32_t const request =
+        tracker.send_packet(4096, std::numeric_limits<uint32_t>::max());
+    id.store(request);
+    sent.store(i);
+    ready.fetch_add(1);
+    wait_for(ready, 2 * i);
+    delay(i / 32 % 32);
+    tracker.update_expected_ack_count(request, 3);
+    wait_for(done, i);
+    if (!tracker.is_acknowledged(request)) {
+      ++pending;
+      tracker.update_expected_ack_count(request, 3);  // go on counting
+    }
+    if (tracker.is_failed(request) != failed) ++wrong_outcome;
+  }
+  poller.join();
+  if (pending != 0)
+    std::cerr << pending << " of " << kTrials << " requests stay pending\n";
+  CHECK(pending == 0);
+  CHECK(wrong_outcome == 0);
+}
+
 void an_acknowledged_request_never_reads_as_pending_again() {
   // Of each pair the odd request fails first and the even one retires both. A
   // poller that saw the odd request complete then reads it again while the base
@@ -326,6 +379,10 @@ int main() {
       {"concurrent senders stay inside the window",
        concurrent_senders_stay_inside_the_window},
       {"a reused slot keeps its own acks", a_reused_slot_keeps_its_own_acks},
+      {"the last ack races the final count",
+       [] { the_last_ack_races_the_final_count(false); }},
+      {"the last failed ack races the final count",
+       [] { the_last_ack_races_the_final_count(true); }},
       {"acks taken together count like single ones",
        acks_taken_together_count_like_single_ones},
       {"an acknowledged request never reads as pending again",

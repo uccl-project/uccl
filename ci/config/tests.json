@@ -89,6 +89,27 @@
       "command": "python3 -m pytest -q p2p/tests/test_backend_config.py --junitxml=\"$CI_TEST_JUNIT\""
     },
     {
+      "id": "p2p.cpu.benchmark_uccl",
+      "sources": [
+        "p2p/tests/test_benchmark_uccl.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_benchmark_uccl.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
       "id": "p2p.cpu.c_api_xfer_status",
       "sources": [
         "p2p/tests/test_c_api_xfer_status.py"
@@ -508,6 +529,27 @@
       "gpus": 0,
       "timeout": 180,
       "command": "python3 -m pytest -q ep/tests/test_gh200_atomic_buffer.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
+      "id": "ep.cpu.ibv_fork_init",
+      "sources": [
+        "ep/tests/test_ibv_fork_init.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "ep/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q ep/tests/test_ibv_fork_init.py --junitxml=\"$CI_TEST_JUNIT\""
     },
     {
       "id": "ep.cpu.buffer_compatibility",

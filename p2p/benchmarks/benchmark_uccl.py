@@ -84,6 +84,15 @@ def _pretty_size(num_bytes: int) -> str:
     return f"{num_bytes} B"  # fallback
 
 
+def _finish_size(ep, mr_ids):
+    # The server's advertised buffers must stay registered until the client
+    # finishes its last transfer. Both ranks still own their buffers here.
+    dist.barrier()
+    for mr_id in mr_ids:
+        if not ep.dereg(mr_id):
+            raise RuntimeError(f"Failed to deregister memory region {mr_id}")
+
+
 def _run_server(args, ep, remote_metadata):
     peer = 0
     ok, r_ip, r_gpu, conn_id = ep.accept()
@@ -116,7 +125,7 @@ def _run_server(args, ep, remote_metadata):
         assert ok, "[Server] advertisev failed"
         for fifo_blob in fifo_blob_v:
             dist.send(torch.ByteTensor(list(fifo_blob)), dst=peer)
-        dist.barrier()
+        _finish_size(ep, mr_id_v)
     print("[Server] Benchmark complete")
 
 
@@ -223,7 +232,7 @@ def _run_client(args, ep, remote_metadata):
         print(
             f"[Client] {_pretty_size(size):>8} : {gbps:6.2f} Gbps | {gb_sec:6.2f} GB/s  | {lat * 1e6:8.2f} us"
         )
-        dist.barrier()
+        _finish_size(ep, mr_id_v)
     print("[Client] Benchmark complete")
 
 

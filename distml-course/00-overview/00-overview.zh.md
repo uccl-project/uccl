@@ -47,9 +47,12 @@ type: overview
 
 ## 致谢
 
-感谢Mibura为本课程提供服务器赞助。课程中的所有性能测试都在这些服务器上完成。
+感谢Mibura和Verda为本课程提供服务器赞助。课程中的所有性能测试都在这些服务器上完成。
 
-<img class="block mx-auto" src="/distml/00-overview/images/00-mibura-logo.png" alt="Mibura" width="180" />
+<div class="not-prose my-8 flex items-center justify-center gap-8">
+  <img class="min-w-0" src="/distml/00-overview/images/00-mibura-logo.png" alt="Mibura" width="180" />
+  <img class="min-w-0" src="/distml/00-overview/images/00-verda-logo.png" alt="Verda" width="140" />
+</div>
 
 ## 参考资料
 

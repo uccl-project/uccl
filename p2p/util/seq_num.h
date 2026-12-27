@@ -88,7 +88,10 @@ class AtomicBitmapPacketTrackerMultiAck {
   std::unordered_set<uint32_t> failed_ids_;
   std::atomic<bool> any_failed_{false};
 
-  // Held to move the base, so that no slot is cleared after its reuse.
+  // Held to move the base, so that no slot is cleared after its reuse, and to
+  // change either ack count and compare the two. Otherwise the last ack and the
+  // final expected count could each miss the other, and the seq_num would never
+  // complete.
   std::mutex slide_mu_;
   std::atomic<uint32_t> base_seq_num_;
   std::atomic<uint32_t> next_seq_num_;
@@ -138,12 +141,15 @@ class AtomicBitmapPacketTrackerMultiAck {
   void update_packet_size(uint32_t seq_num, size_t packet_size);
 
  private:
-  // Mark seq_num as fully acknowledged and retire the oldest finished ones.
-  void complete(uint32_t seq_num);
+  // The caller of these holds slide_mu_ and has checked that seq_num is inside
+  // the window.
 
-  // Count one sub-ACK. Returns true if seq_num has all it expects.
-  bool count_ack(uint32_t seq_num);
+  // Count one sub-ACK.
+  void count_ack(uint32_t seq_num);
 
-  // Retire the oldest finished seq_nums. The caller holds slide_mu_.
+  // Mark seq_num as acknowledged if it has all the sub-ACKs it expects.
+  void mark_if_complete(uint32_t seq_num);
+
+  // Retire the oldest finished seq_nums.
   void slide_window();
 };

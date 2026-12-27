@@ -91,6 +91,17 @@ def _require_packed(name: str, tensor: Optional[torch.Tensor], dtype) -> None:
         raise ValueError(f"{name} must be contiguous, got strides {tensor.stride()}")
 
 
+def _require_ll_routing(topk_idx: torch.Tensor, topk_weights: torch.Tensor) -> None:
+    _require_packed("topk_idx", topk_idx, torch.int64)
+    _require_packed("topk_weights", topk_weights, torch.float32)
+    # Both kernels index the weights using the row width of topk_idx.
+    if topk_idx.dim() != 2 or topk_weights.shape != topk_idx.shape:
+        raise ValueError(
+            "topk_idx and topk_weights must have the same 2D shape, "
+            f"got {tuple(topk_idx.shape)} and {tuple(topk_weights.shape)}"
+        )
+
+
 class Buffer:
     """
     The core expert-parallel (EP) communication buffers for Mixture of Experts (MoE) model, which supports:
@@ -764,8 +775,7 @@ class Buffer:
                 "with DeepEP and SGLang SBO callers; enabling the overlap kernel path requires "
                 "changes to internode_ll::combine() that will land in a follow-up PR."
             )
-        _require_packed("topk_idx", topk_idx, torch.int64)
-        _require_packed("topk_weights", topk_weights, torch.float32)
+        _require_ll_routing(topk_idx, topk_weights)
         _require_packed("out", out, torch.bfloat16)
         _require_packed(
             "combine_wait_recv_cost_stats", combine_wait_recv_cost_stats, torch.int64
@@ -879,8 +889,7 @@ class Buffer:
         `low_latency_combine_dedup`.
         """
         _require_packed("x", x, torch.bfloat16)
-        _require_packed("topk_idx", topk_idx, torch.int64)
-        _require_packed("topk_weights", topk_weights, torch.float32)
+        _require_ll_routing(topk_idx, topk_weights)
         for proxy in self.proxies:
             proxy.notify_proxy_thread_adaptive_sleeper()
         num_ranks = self.group.size()
