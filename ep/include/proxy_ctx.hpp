@@ -3,6 +3,7 @@
 #include "util/gpu_rt.h"
 #include <infiniband/verbs.h>
 #include <atomic>
+#include <cstdlib>
 #include <map>
 #include <unordered_map>
 #include <vector>
@@ -61,6 +62,16 @@ struct WRSegment {
 #endif  // USE_DMABUF
 
 struct ProxyCtx {
+  ProxyCtx() = default;
+  ~ProxyCtx() {
+    if (!qps_are_shared && !ack_recv_mr && ack_recv_buf) {
+      std::free(ack_recv_buf);
+      ack_recv_buf = nullptr;
+    }
+  }
+  ProxyCtx(ProxyCtx const&) = delete;
+  ProxyCtx& operator=(ProxyCtx const&) = delete;
+
   // RDMA objects
   ibv_context* context = nullptr;
   ibv_pd* pd = nullptr;
@@ -175,8 +186,8 @@ struct ProxyCtx {
   std::atomic<uint64_t> completed{0};
   std::atomic<bool> progress_run{true};
 
-  // ACK receive ring
-  std::vector<uint64_t> ack_recv_buf;
+  // ACK receive ring (OS-page-aligned for ibv_fork_init() MADV_DONTFORK safety)
+  uint64_t* ack_recv_buf = nullptr;
   ibv_mr* ack_recv_mr = nullptr;
 
   // GPU copy helpers (moved from function-static thread_local)
