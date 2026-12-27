@@ -27,7 +27,7 @@ TBO 保持 kernel 本身不变，只调整它们的下发顺序和所在 stream�
 
 在第 2 段之后切开能让两边各有 4,000 个 token，不过只在请求边界上切并不总是够用。如果两段 prompt 分别是 7,000 和 1,000 个 token，唯一的请求边界会切出 7:1 的比例。SGLang 用了一个可配置的阈值（默认 0.48）来处理这种情况：如果较小一侧的 token 占比低于这个阈值，就改在总 token 数的一半处切开，哪怕切点落在某段 prompt 中间[^twochunk]。在这个例子里，A 拿到长 prompt 的前 4,000 个 token，B 拿到它剩下的 3,000 个 token 和那段短 prompt，这样两个 microbatch 各包含同一个请求的一部分。
 
-因为 dispatch 和 combine 都是集合操作，EP 组里的每块 GPU 必须按相同的顺序调用它们。如果一块 GPU 跑两个 microbatch，另一块只跑一个，调用就对不上了。每一步开始前，各 GPU 会先交换两个值：本地能不能跑 TBO，以及当前是 prefill 还是 decode。只有所有 GPU 都能跑且模式一致时，TBO 才会启用[^agree]，而各 GPU 的切分点仍可以不同，因为 dispatch 本来就允许每块 GPU 处理不同数量的 token。
+因为 dispatch 和 combine 都是集合操作，EP 组里的每块 GPU 必须按相同的顺序调用它们。如果一块 GPU 跑两个 microbatch，另一块只跑一个，调用就对不上了。每一步开始前，各 GPU 会先交换两个值：本地能不能跑 TBO，以及当前是 prefill 还是 decode。只有所有 GPU 都能跑，并且有任务的 GPU 模式一致时，TBO 才会启用[^agree]，而各 GPU 的切分点仍可以不同，因为 dispatch 本来就允许每块 GPU 处理不同数量的 token。
 
 ## 执行顺序
 
@@ -138,7 +138,7 @@ def dispatch_b(self, hidden_states, topk_ids, topk_weights, previous_event):
 </figcaption>
 </figure>
 
-Decode 使用 DeepEP 的 low-latency 模式，它的接收 buffer 提前分配好了[^blog]，无需等待大小信息。这时 `dispatch_a` 只下发发送 kernel，`dispatch_b` 再调用一个 hook，下发接收 kernel[^lowlat]。两个 kernel 都在计算 stream 上运行[^hook]，能与计算重叠的是两者之间的网络传输，这段时间不占用 SM。
+Decode 使用 DeepEP V1 的 low-latency 模式，它的接收 buffer 提前分配好了[^blog]，无需等待大小信息。这时 `dispatch_a` 只下发发送 kernel，`dispatch_b` 再调用一个 hook，下发接收 kernel[^lowlat]。两个 kernel 都在计算 stream 上运行[^hook]，能与计算重叠的是两者之间的网络传输，这段时间不占用 SM。这正是 DeepEP 一章讲的 zero-SM 重叠，DeepEP V2 放弃了它。
 
 同时让两个 microbatch 在途，还需要把两边的状态分开保存。从 dispatch 到 `combine_b`，dispatcher 要保存一个 handle 来记录每个 token 去了哪里，如果只用一个 dispatcher 对象，一个 microbatch 就会覆盖另一个的 handle。因此 SGLang 创建了两个 dispatcher，按 microbatch 的编号选用[^inner]。中间张量也需要同样的隔离：每个执行器都有自己的状态字典，不允许覆盖已有 key，并在每层结束时检查有没有遗留内容[^state]；这关系到显存占用，因为忘记释放的张量会在两个 microbatch 里各占一份。
 

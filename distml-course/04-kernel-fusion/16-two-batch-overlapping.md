@@ -26,7 +26,7 @@ The two microbatches should take about the same time; if A is much larger than B
 
 Cutting after the second prompt gives 4,000 tokens on each side, though a request boundary is not always enough. With prompts of 7,000 and 1,000 tokens, the only boundary gives a 7:1 split. SGLang handles this case with a configurable threshold, 0.48 by default: if the smaller side would fall below that fraction of the tokens, it cuts at half of the total token count instead, even when the cut lands inside a prompt [^twochunk]. Here A gets the first 4,000 tokens of the long prompt and B gets its other 3,000 tokens plus the short prompt, leaving both microbatches with part of the same request.
 
-Because dispatch and combine are collective operations, every GPU in the EP group has to call them in the same order. If one GPU ran two microbatches while another ran one, the calls wouldn't match. Before each step, the GPUs exchange two values: whether they can run TBO locally and whether they are in prefill or decode. TBO is enabled only if every GPU can run it and the modes agree [^agree], while the split points may still differ from GPU to GPU because dispatch already handles a different number of tokens on each one.
+Because dispatch and combine are collective operations, every GPU in the EP group has to call them in the same order. If one GPU ran two microbatches while another ran one, the calls wouldn't match. Before each step, the GPUs exchange two values: whether they can run TBO locally and whether they are in prefill or decode. TBO is enabled only if every GPU can run it and all GPUs with work are in the same mode [^agree], while the split points may still differ from GPU to GPU because dispatch already handles a different number of tokens on each one.
 
 ## Execution schedule
 
@@ -137,7 +137,7 @@ The CPU is blocked for the same time in both cases. Launching B's attention firs
 </figcaption>
 </figure>
 
-Decode uses DeepEP's low-latency mode, whose receive buffers are allocated ahead of time [^blog], so there is no size to wait for. Here `dispatch_a` launches only the sending kernel, and `dispatch_b` calls a hook that launches the receiving kernel [^lowlat]. Both kernels run on the compute stream [^hook]; the overlap comes from the network transfer between them, which uses no SMs.
+Decode uses DeepEP V1's low-latency mode, whose receive buffers are allocated ahead of time [^blog], so there is no size to wait for. Here `dispatch_a` launches only the sending kernel, and `dispatch_b` calls a hook that launches the receiving kernel [^lowlat]. Both kernels run on the compute stream [^hook]; the overlap comes from the network transfer between them, which uses no SMs. This is the zero-SM overlap that DeepEP V2 gives up.
 
 Keeping two microbatches in flight at once also requires separate state for each one. From dispatch until `combine_b`, the dispatcher stores a handle describing where each token went, so a single dispatcher object would let one microbatch overwrite the other's handle. SGLang therefore creates two dispatchers and selects one by the microbatch index [^inner]. Intermediate tensors need the same isolation: each executor owns a state dictionary that refuses to overwrite an existing key and checks at the end of a layer that nothing was left behind [^state], which matters for memory because a forgotten tensor would stay allocated for both microbatches.
 
