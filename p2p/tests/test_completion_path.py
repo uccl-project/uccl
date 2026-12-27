@@ -59,7 +59,11 @@ struct ibv_wc {
   uint64_t wr_id; ibv_wc_status status; ibv_wc_opcode opcode;
   uint32_t byte_len, vendor_err, qp_num, wc_flags, imm_data;
 };
-struct ibv_cq_ex { std::mutex mu; std::deque<ibv_wc> wcs; };
+struct ibv_cq_ex {
+  std::mutex mu;
+  std::deque<ibv_wc> wcs;
+  std::atomic<int> taken{0};  // CQEs that pollers have taken so far
+};
 using ibv_cq = ibv_cq_ex;
 inline ibv_cq* ibv_cq_ex_to_cq(ibv_cq_ex* cq) { return cq; }
 inline int ibv_poll_cq(ibv_cq* cq, int n, ibv_wc* out) {
@@ -69,6 +73,7 @@ inline int ibv_poll_cq(ibv_cq* cq, int n, ibv_wc* out) {
     out[i] = cq->wcs.front();
     cq->wcs.pop_front();
   }
+  if (i > 0) cq->taken += i;
   return i;
 }
 inline char const* ibv_wc_status_str(ibv_wc_status) { return "error"; }
@@ -1050,6 +1055,113 @@ void a_compressed_write(bool early, int failed_chunk, std::string what) {
   check(pushed.size() == 1, what + ": a second call pushed again");
 }
 
+// A poller counts the last CQE of a compressed write while the write sets its
+// final chunk count. One of the two must complete the write: it holds the
+// compression buffer that every connection shares until then. The writes go one
+// after another, so a write that kept the buffer would block the next one.
+void the_last_cqe_races_the_final_count(bool failed) {
+  std::string const what = std::string("last CQE ") +
+                           (failed ? "failed" : "succeeded") +
+                           ", racing the final count";
+  constexpr int kWrites = 100000;
+  SendConnection conn;
+  RDMADataChannel* ch = conn.channel(1);
+  conn.decompress_arena_.size = 8192;
+  auto& pushed = conn.ctrl_channel_->pushed;
+  auto& buffer_mu = Compressor::get_instance().buffer_mu;
+  std::atomic<int> posted{0}, polled{0};
+  auto wait_for = [](std::atomic<int>& counter, int value) {
+    for (int spins = 0; counter.load() < value; ++spins)
+      if (spins > 1000) std::this_thread::yield();
+  };
+  // The poller takes every CQE, one per chunk.
+  std::thread poller([&] {
+    for (int i = 1; i <= 3 * kWrites; ++i) {
+      wait_for(posted, i);
+      conn.poll_data_channels();
+      polled.store(i);
+    }
+  });
+  int stuck = 0, stuck_with_buffer = 0, wrong_outcome = 0, buffer_kept = 0;
+  int chunks = 0, empty_polls = 0, delay = 0;
+  uint32_t id = 0;
+  conn.on_chunk = [&](size_t index) {
+    bool const last = index == 2;
+    ch->complete(id, last && failed ? IBV_WC_RETRY_EXC_ERR : IBV_WC_SUCCESS);
+    posted.store(++chunks);
+    if (!last) {
+      wait_for(polled, chunks);
+      return true;
+    }
+    // The poller has the last CQE but still has to reach the tracker. Give it
+    // the head start that makes both sides get there together.
+    wait_for(ch->cq.taken, chunks);
+    for (std::atomic<int> i{0}; i < delay; ++i) {
+    }
+    return true;
+  };
+  conn.on_flush = [&] {
+    if (chunks % 3 != 0) return;  // the final count is not set yet
+    if (!conn.check_completion(id))
+      ++delay;
+    else if (delay > 0)
+      --delay;
+  };
+  conn.on_send_routine = [&] {
+    wait_for(polled, chunks);
+    conn.poll_data_channels();
+    if (++empty_polls != 128) return;
+    // Every CQE is counted and the write still waits. Set the count again to
+    // go on.
+    ++stuck;
+    // This thread holds the lock, so another one has to try it.
+    std::thread([&] {
+      if (buffer_mu.try_lock())
+        buffer_mu.unlock();
+      else
+        ++stuck_with_buffer;
+    }).join();
+    conn.tracker_->update_expected_ack_count(id, 3);
+  };
+  for (int i = 0; i < kWrites; ++i) {
+    id = conn.message(1);
+    auto req = std::make_shared<RDMASendRequest>();
+    req->wr_id = id;
+    req->local_mem = std::make_shared<RegMemBlock>();
+    req->local_mem->size = 8192;
+    req->remote_mem = std::make_shared<RemoteMemInfo>();
+    conn.chunks_posted = 0;
+    empty_polls = 0;
+    int64_t const ret = conn.compress_write_request_split_first(req);
+    if (buffer_mu.try_lock())
+      buffer_mu.unlock();
+    else
+      ++buffer_kept;
+    wait_for(polled, chunks);
+    if (ret != id || conn.request_failed(id) != failed ||
+        pushed.size() != (failed ? 0 : 1) ||
+        conn.pending_compressed_.size() != pushed.size())
+      ++wrong_outcome;
+    // The receiver's ACK frees the slot and the arena space.
+    if (!failed) {
+      conn.pending_compressed_.clear();
+      conn.pending_compressed_count_ = 0;
+      conn.decompress_arena_.release(0);
+    }
+    pushed.clear();
+  }
+  poller.join();
+  std::string const of = " of " + std::to_string(kWrites) + " writes ";
+  check(stuck == 0, what + ": " + std::to_string(stuck) + of +
+                        "never completed, " +
+                        std::to_string(stuck_with_buffer) +
+                        " of them with the compression buffer locked");
+  check(buffer_kept == 0,
+        what + ": " + std::to_string(buffer_kept) + of + "kept the buffer");
+  check(wrong_outcome == 0, what + ": " + std::to_string(wrong_outcome) + of +
+                                "had a wrong outcome");
+}
+
 // Two connections write compressed data at once; they share the one
 // compression buffer. On the failing connection one WR stays on the wire after
 // the buffer is filled: the last one, which then fails with retry exceeded, or
@@ -1212,6 +1324,7 @@ int main() {
   a_compressed_write(false, -1, "late CQEs");
   a_compressed_write(true, -1, "early CQEs");
   a_compressed_write(true, 1, "early CQEs, one failed");
+  for (bool failed : {false, true}) the_last_cqe_races_the_final_count(failed);
   a_rejected_batch_fails_its_messages();
   for (bool raw : {true, false})
     for (bool b_fails : {true, false})
@@ -1300,8 +1413,10 @@ class CompletionPathTests(unittest.TestCase):
             main = Path(directory) / "completion_path.cc"
             main.write_text(source)
             executable = Path(directory) / "completion-path"
+            # Without optimization the threads of the last-CQE race hardly ever
+            # overlap.
             command = (
-                [compiler, "-std=c++17", "-pthread", "-I", str(ROOT / "p2p")]
+                [compiler, "-std=c++17", "-O2", "-pthread", "-I", str(ROOT / "p2p")]
                 + shlex.split(os.environ.get("CXXFLAGS", ""))
                 + [str(main), str(ROOT / "p2p/util/seq_num.cc")]
                 + ["-o", str(executable)]
