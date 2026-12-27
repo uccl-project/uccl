@@ -1850,6 +1850,32 @@
       ]
     },
     {
+      "id": "collective.rdma.ctrl_chunk",
+      "sources": [
+        "collective/rdma/ctrl_chunk_test.cc"
+      ],
+      "tier": "integration",
+      "enabled": true,
+      "targets": [
+        "l4",
+        "gh200"
+      ],
+      "paths": [
+        "collective/rdma/**"
+      ],
+      "requires": [
+        "cuda",
+        "rdma"
+      ],
+      "nodes": 1,
+      "gpus": 1,
+      "timeout": 300,
+      "command": "bash ci/suites.sh rdma-test ctrl_chunk",
+      "setup": [
+        "collective"
+      ]
+    },
+    {
       "id": "collective.rdma.eqds",
       "sources": [
         "collective/rdma/eqds_test.cc"
