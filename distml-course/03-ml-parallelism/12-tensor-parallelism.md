@@ -114,7 +114,7 @@ AllReduce follows the output projection.
 
 **Collective count:** Suppose we pack the query, key, and value projections into one GEMM and the gate and up projections into another. Each dense Transformer layer then runs two AllReduces in the forward pass, one for the attention output and one for the MLP output. We run two more in the backward pass for their input gradients.
 
-## Megatron Sequence Parallelism
+## Megatron SP
 
 **Replicated activations:** After the MLP AllReduce, GPU a and GPU b have exactly the same `Y`. Both GPUs now add the same residual and run the same normalization on every token. For 2,048 tokens with 4,096 BF16 features each, we keep `2,048 × 4,096 × 2 = 16 MiB` per GPU just for `Y`. Since LayerNorm only needs the features of one token at a time, why keep all the tokens on both GPUs?
 
