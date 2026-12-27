@@ -89,6 +89,27 @@
       "command": "python3 -m pytest -q p2p/tests/test_backend_config.py --junitxml=\"$CI_TEST_JUNIT\""
     },
     {
+      "id": "p2p.cpu.benchmark_uccl",
+      "sources": [
+        "p2p/tests/test_benchmark_uccl.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_benchmark_uccl.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
       "id": "p2p.cpu.cnrt_staging",
       "sources": [
         "p2p/tests/test_cnrt_staging.py"
