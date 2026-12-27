@@ -540,7 +540,10 @@ int64_t SendConnection::submit_request(
   if (!cc_.enabled() && g_uccl_batch_post) {
     // Preserve QP order with smaller WRs queued before this chunk.
     int ret = channel->flush_batch();
-    if (ret != 0) return ret;
+    if (ret != 0) {
+      uccl_saw_cqe_error = true;
+      return ret;
+    }
   }
 
   uint32_t tsc_id = 0;

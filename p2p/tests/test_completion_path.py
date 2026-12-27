@@ -609,6 +609,25 @@ void a_rejected_post_marks_its_task() {
   }
 }
 
+// The same when the QP rejects the batch that is posted ahead of a request.
+void a_rejected_batch_ahead_of_a_request_marks_its_task() {
+  SendConnection conn;
+  RDMADataChannel* ch = conn.channel(1);
+  auto queued = std::make_shared<RDMASendRequest>();
+  queued->wr_id = conn.message(1);
+  ch->batch_.push_back(queued);
+  auto req = std::make_shared<RDMASendRequest>();
+  req->wr_id = conn.message(1);
+  g_uccl_batch_post = legacy_provider = true;
+  post_error = EINVAL;
+  uccl_saw_cqe_error = false;
+  check(conn.submit_request(ch, req, true) == EINVAL, "submit after a batch");
+  check(uccl_saw_cqe_error, "the task's error flag after a rejected batch");
+  check(ch->posted.empty(), "a request was posted after a rejected batch");
+  g_uccl_batch_post = legacy_provider = false;
+  post_error = 0;
+}
+
 void a_flushed_recv_wr_retires_no_message() {
   SendConnection conn;
   RDMADataChannel* ch = conn.channel(1);
@@ -797,6 +816,7 @@ int main() {
   a_qp_that_takes_no_drain_wr();
   a_list_that_fills_the_send_queue();
   a_rejected_post_marks_its_task();
+  a_rejected_batch_ahead_of_a_request_marks_its_task();
   a_flushed_recv_wr_retires_no_message();
   a_failed_batch_leaves_the_chunk_on_a_healthy_qp_pending();
   the_tsc_counter_crosses_30_bits();
