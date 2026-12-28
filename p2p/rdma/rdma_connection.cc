@@ -128,7 +128,9 @@ RDMAConnection::select_next_channel_round_robin_fast() {
 }
 
 void RDMAConnection::build_fast_channel_cache() {
-  std::shared_lock<std::shared_mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
+  // Another thread may have built it, and readers do not lock.
+  if (fast_channels_ready_.load(std::memory_order_relaxed)) return;
   size_t n = channels_.size();
   fast_channels_.assign(n, nullptr);
   for (auto const& [cid, ch] : channels_) {
