@@ -207,6 +207,9 @@ curl -s http://<PROXY_IP>:9000/v1/chat/completions \
   }' | jq -r '.choices[0].message.content'
 ```
 
+If prefill or decode returns an HTTP error, the proxy forwards its status and
+body. Check the status before parsing a completion or reading a stream of events.
+
 ## 6. Run Benchmark
 
 ```bash
