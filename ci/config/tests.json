@@ -1824,6 +1824,29 @@
       ]
     },
     {
+      "id": "collective.cpu.rdma_chunk",
+      "sources": [
+        "collective/tests/rdma_chunk_test.cc",
+        "collective/tests/test_rdma_chunk.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "collective/rdma/**",
+        "collective/tests/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 collective/tests/test_rdma_chunk.py"
+    },
+    {
       "id": "collective.rdma.eqds_credit",
       "sources": [
         "collective/rdma/eqds_credit_test.cc"
