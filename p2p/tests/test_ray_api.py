@@ -544,26 +544,33 @@ def test_transfer():
                 else:
                     raise RuntimeError("accepted a transfer past the remote tensor")
 
-        # The larger remote tensor accepts a shorter write.
-        ok, transfer_id = ep.transfer(conn_id, "write", local_descs, remote_descs[:1])
-        assert ok, "Failed to start transfer"
-        print(f"[Client] Started WRITE transfer")
+        # The larger remote tensors accept a shorter transfer. The first is in
+        # host memory and the second in GPU memory.
+        copied = torch.zeros_like(src_tensor)
+        copied_descs = ep.register_memory([copied])
+        for remote_desc in remote_descs[:2]:
+            for op, descs in (("write", local_descs), ("read", copied_descs)):
+                ok, transfer_id = ep.transfer(conn_id, op, descs, [remote_desc])
+                assert ok, "Failed to start transfer"
+                print(f"[Client] Started {op} transfer")
 
-        # Check transfer state until complete
-        max_wait = 100
-        wait_count = 0
-        while wait_count < max_wait:
-            ok, is_done = ep.poll_async(transfer_id)
-            assert ok, "Transfer polling failed"
-            if is_done:
-                print(f"[Client] Transfer completed")
-                break
-            wait_count += 1
-            import time
+                # Check transfer state until complete
+                max_wait = 100
+                wait_count = 0
+                while wait_count < max_wait:
+                    ok, is_done = ep.poll_async(transfer_id)
+                    assert ok, "Transfer polling failed"
+                    if is_done:
+                        print(f"[Client] Transfer completed")
+                        break
+                    wait_count += 1
+                    import time
 
-            time.sleep(0.01)
+                    time.sleep(0.01)
 
-        assert is_done, "Transfer did not complete in time"
+                assert is_done, "Transfer did not complete in time"
+            assert torch.equal(copied, src_tensor), "Read back different data"
+            copied.zero_()
         print("✓ Test 10 passed: transfer works correctly")
 
     elif rank == 1:
@@ -591,7 +598,12 @@ def test_transfer():
         # Create destination tensor for receiving
         # Use uint8 to match source tensor
         dst_tensor = torch.zeros(512, dtype=torch.uint8, device="cuda:0")
-        dst_tensors = [dst_tensor, torch.zeros(128, dtype=torch.uint8, device="cuda:0")]
+        host_tensor = torch.zeros(512, dtype=torch.uint8)
+        dst_tensors = [
+            host_tensor,
+            dst_tensor,
+            torch.zeros(128, dtype=torch.uint8, device="cuda:0"),
+        ]
         print(f"[Server] Created destination tensor for receiving")
 
         # Register remote memory
@@ -609,18 +621,18 @@ def test_transfer():
         time.sleep(3)
 
         # Verify data was written correctly
-        # Read the content from GPU memory
-        received_data = dst_tensor.cpu().numpy()
-        # Extract the message bytes (first 10 bytes for "hello uccl")
-        expected_message = "hello uccl"
-        message_length = len(expected_message)
-        received_message_bytes = bytes(received_data[:message_length])
-        received_message = received_message_bytes.decode("utf-8")
+        for tensor in (host_tensor, dst_tensor):
+            received_data = tensor.cpu().numpy()
+            # Extract the message bytes (first 10 bytes for "hello uccl")
+            expected_message = "hello uccl"
+            message_length = len(expected_message)
+            received_message_bytes = bytes(received_data[:message_length])
+            received_message = received_message_bytes.decode("utf-8")
 
-        assert (
-            received_message == expected_message
-        ), f"Message mismatch: expected '{expected_message}', got '{received_message}' (bytes: {received_message_bytes})"
-        print(f"[Server] Verified data was written correctly: '{received_message}'")
+            assert (
+                received_message == expected_message
+            ), f"Message mismatch: expected '{expected_message}', got '{received_message}' (bytes: {received_message_bytes})"
+            print(f"[Server] Verified data was written correctly: '{received_message}'")
         print("✓ Test 10 passed: transfer works correctly")
 
     return True

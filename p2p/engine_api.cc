@@ -30,10 +30,6 @@ struct XferHandle {
   uint64_t transfer_id;
 };
 
-bool is_host_ptr(void const* ptr) {
-  return uccl::get_dev_idx(const_cast<void*>(ptr)) == -1;
-}
-
 std::vector<uint8_t> serialize_xfer_descs(
     std::vector<XferDesc> const& xfer_desc_v) {
   size_t total_size = sizeof(size_t);
@@ -526,15 +522,14 @@ NB_MODULE(p2p, m) {
 
             if (is_local) {
               for (size_t i = 0; i < n; ++i) {
-                auto const& ldesc =
-                    nb::cast<XferDesc const&>(local_desc_list[i]);
                 auto const& rdesc =
                     nb::cast<XferDesc const&>(remote_desc_list[i]);
                 UCCL_CHECK(!rdesc.ipc_info.empty())
                     << "Remote descriptor has no IPC info for local transfer";
                 IpcTransferInfo info;
                 std::memcpy(&info, rdesc.ipc_info.data(), sizeof(info));
-                if (is_host_ptr(ldesc.addr) && info.is_host) {
+                // Host memory has no IPC handle that a local GPU could open.
+                if (info.is_host) {
                   use_loopback_rdma = true;
                   break;
                 }
