@@ -398,6 +398,10 @@ class _FakeLLRuntime:
         self.combine_args = args
         return None, None
 
+    def low_latency_combine_dedup(self, *args):
+        self.combine_args = args
+        return None, None
+
 
 _LL_NUM_EXPERTS, _LL_MAX_TOKENS, _LL_HIDDEN = 4, 3, 8
 # group size 2 -> 2 local experts, 2 * 3 receive slots per expert.
@@ -465,6 +469,39 @@ def test_ll_rejects_invalid_routing_shapes(
             )
     assert runtime.combine_args is None
     assert runtime.dispatch_args is None
+
+
+@pytest.mark.parametrize("dedup", [False, True])
+@pytest.mark.parametrize(
+    ("shape", "device"),
+    [
+        ((3, _LL_HIDDEN), "cuda:0"),  # capacity exceeds the two active tokens
+        ((_LL_HIDDEN, 2), "cuda:0"),  # same element count, wrong row width
+        ((2, _LL_HIDDEN), "cuda:1"),
+        ((2, _LL_HIDDEN), "cuda:0"),
+    ],
+)
+def test_ll_combine_preallocated_output(isolated_deep_ep_import, dedup, shape, device):
+    _, buffer, runtime, handle = _ll_setup(isolated_deep_ep_import, "cuda:0")
+    x = _LLTensor(_LL_X_SHAPE)
+    indices = _LLTensor((2, 2), dtype="int64")
+    out = _LLTensor(shape, device=device)
+
+    def combine():
+        if dedup:
+            dedup_handle = (*handle, _LLTensor((1,), dtype="int32"), (1, 2, 3))
+            return buffer.low_latency_combine_dedup(x, indices, dedup_handle, out=out)
+        weights = _LLTensor(indices.shape, dtype="float32")
+        return buffer.low_latency_combine(x, indices, weights, handle, out=out)
+
+    if shape == (2, _LL_HIDDEN) and device == x.device:
+        result, _, _ = combine()
+        assert result is out
+        assert runtime.combine_args[-2 if dedup else -1] == out.data_ptr()
+    else:
+        with pytest.raises(ValueError, match="out must"):
+            combine()
+        assert runtime.combine_args is None
 
 
 def test_ll_combine_staging_follows_handle_device(isolated_deep_ep_import):
