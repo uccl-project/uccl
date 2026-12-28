@@ -678,6 +678,27 @@
       "command": "python3 -m pytest -q ep/tests/test_ll_write_imm.py --junitxml=\"$CI_TEST_JUNIT\""
     },
     {
+      "id": "ep.cpu.proxy_quiet",
+      "sources": [
+        "ep/tests/test_proxy_quiet.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "ep/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q ep/tests/test_proxy_quiet.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
       "id": "ep.cpu.rdma_addressing",
       "sources": [
         "ep/tests/rdma_addressing_test.cpp"
