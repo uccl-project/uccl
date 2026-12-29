@@ -649,8 +649,7 @@ void RDMAEndpoint::process_meta(std::string const& input, std::string& output,
       UCCL_LOG(INFO, UCCL_RDMA)
           << "process_meta: Received notification from " << notify_msg.name
           << " (" << notify_msg.msg.size() << " bytes)";
-      std::lock_guard<std::mutex> lock(notify_mutex);
-      notify_list.push_back(std::move(notify_msg));
+      notifications.push(std::move(notify_msg));
       output = "";
       return;
     }

@@ -50,7 +50,8 @@ struct uccl_conn {
   std::thread* listener_thread;
   bool listener_running;
   std::mutex listener_mutex;
-  bool is_local = false;      // True for intra-node (IPC) connections
+  bool is_local = false;  // True for intra-node (IPC) connections
+  NotificationInbox::Receiver local_receiver;
   bool same_process = false;  // True for same-process local transfers
 };
 
@@ -245,6 +246,9 @@ uccl_conn_t* uccl_engine_connect(uccl_engine_t* engine, char const* ip_addr,
   conn->engine = engine;
   conn->is_local = is_local;
   conn->same_process = same_process;
+  if (same_process) {
+    conn->local_receiver = NotificationInbox::lookup(remote_port);
+  }
   conn->listener_thread = nullptr;
   conn->listener_running = false;
   return conn;
@@ -624,36 +628,19 @@ int uccl_engine_update_fifo(FifoItem& fifo_item, uint64_t remote_addr,
 }
 
 std::vector<notify_msg_t> uccl_engine_get_notifs() {
-  std::lock_guard<std::mutex> lock(notify_mutex);
-
-  std::vector<notify_msg_t> result;
-  result.reserve(notify_list.size());
-  for (auto const& oob_msg : notify_list) {
+  return NotificationInbox::drain<notify_msg_t>([](NotifyMsg const& oob_msg) {
     notify_msg_t msg{};
     std::strncpy(msg.name, oob_msg.name.c_str(), sizeof(msg.name) - 1);
-    msg.name[sizeof(msg.name) - 1] = '\0';
     size_t const n = std::min(oob_msg.msg.size(), sizeof(msg.msg));
     std::memcpy(msg.msg, oob_msg.msg.data(), n);
-    result.push_back(msg);
-  }
-
-  notify_list.clear();
-
-  return result;
+    return msg;
+  });
 }
 
 std::vector<notify_msg_v_t> uccl_engine_get_notifs_v() {
-  std::lock_guard<std::mutex> lock(notify_mutex);
-
-  std::vector<notify_msg_v_t> result;
-  result.reserve(notify_list.size());
-  for (auto& oob_msg : notify_list) {
-    result.push_back({std::move(oob_msg.name), std::move(oob_msg.msg)});
-  }
-
-  notify_list.clear();
-
-  return result;
+  return NotificationInbox::drain<notify_msg_v_t>([](NotifyMsg& oob_msg) {
+    return notify_msg_v_t{std::move(oob_msg.name), std::move(oob_msg.msg)};
+  });
 }
 
 static int send_notif_impl(uccl_conn_t* conn, NotifyMsg oob_msg) {
@@ -673,9 +660,9 @@ static int send_notif_impl(uccl_conn_t* conn, NotifyMsg oob_msg) {
   // Same-process local connection: push notification directly to the local
   // list — no network path needed regardless of transport.
   if (conn->same_process) {
-    std::lock_guard<std::mutex> lock(notify_mutex);
-    notify_list.push_back(std::move(oob_msg));
-    return 0;
+    return NotificationInbox::deliver(conn->local_receiver, std::move(oob_msg))
+               ? 0
+               : -1;
   }
 
   // Cross-process local connection: send via OOB client (works for both
@@ -827,6 +814,8 @@ int uccl_engine_get_metadata(uccl_engine_t* engine, char** metadata) {
         std::string bdf(metadata_vec.begin() + ip_len + 3,
                         metadata_vec.begin() + ip_len + 3 + bdf_len);
         result = ip_addr + ":" + std::to_string(port) + "?" + bdf;
+        std::visit([port](auto const& ep) { ep->notifications.publish(port); },
+                   engine->endpoint->get_endpoint());
       } else {
         // Fallback: hex
         for (size_t i = 0; i < metadata_vec.size(); ++i) {

@@ -25,6 +25,29 @@ static uccl_mr_t register_buffer(uccl_engine_t* engine, void* data,
   return mr;
 }
 
+static uccl_conn_t* connect_local(uccl_engine_t* local,
+                                  uccl_engine_t* peer_engine) {
+  char* metadata = nullptr;
+  if (uccl_engine_get_metadata(peer_engine, &metadata))
+    throw std::runtime_error("metadata failed");
+  std::string peer = metadata;
+  delete[] metadata;
+  auto colon = peer.rfind(':', peer.rfind('?'));
+  auto ip = peer.substr(0, colon);
+  if (ip.front() == '[') ip = ip.substr(1, ip.size() - 2);
+  return uccl_engine_connect(local, ip.c_str(), "0",
+                             std::stoi(peer.substr(colon + 1)), true);
+}
+
+static void notify(uccl_engine_t* sender, uccl_engine_t* receiver,
+                   std::string tag) {
+  auto* conn = connect_local(sender, receiver);
+  notify_msg_v_t message{"local", tag};
+  int rc = uccl_engine_send_notif_v(conn, &message);
+  uccl_engine_conn_destroy(conn);
+  if (rc < 0) throw std::runtime_error("local notification failed");
+}
+
 static bool exported(uccl_engine_t* engine, void* data) {
   char bytes[IPC_INFO_SIZE];
   bool has_ipc = false;
@@ -119,16 +142,7 @@ int main() {
       throw std::runtime_error("foreign registration exported");
 
     // A same-process scalar transfer resolves its peer by address.
-    char* metadata = nullptr;
-    if (uccl_engine_get_metadata(b, &metadata))
-      throw std::runtime_error("metadata failed");
-    std::string peer = metadata;
-    delete[] metadata;
-    auto colon = peer.rfind(':', peer.rfind('?'));
-    auto ip = peer.substr(0, colon);
-    if (ip.front() == '[') ip = ip.substr(1, ip.size() - 2);
-    auto* conn = uccl_engine_connect(a, ip.c_str(), "0",
-                                     std::stoi(peer.substr(colon + 1)), true);
+    auto* conn = connect_local(a, b);
     if (!uccl_engine_conn_is_local(conn))
       throw std::runtime_error("local connection failed");
     host_vectors(a, b, conn);
@@ -168,7 +182,18 @@ int main() {
     from = register_buffer(a, src);
     if (uccl_engine_prepare_fifo(b, to, dst, kBytes, fifo))
       throw std::runtime_error("peer FIFO disappeared");
+    notify(a, a, "first");
+    notify(a, b, "retired");
+    notify(b, a, "last");
+    notify(b, b, "retired");
     uccl_engine_destroy(b);
+    notify_msg_v_t late{"local", "late"};
+    if (uccl_engine_send_notif_v(conn, &late) >= 0)
+      throw std::runtime_error("notification sent after receiver teardown");
+    auto received = uccl_engine_get_notifs_v();
+    if (received.size() != 2 || received[0].msg != "first" ||
+        received[1].msg != "last")
+      throw std::runtime_error("notification lifetime or order mismatch");
     transfer = 1;
     if (uccl_engine_write(conn, from, src, kBytes, slot, &transfer) == 0 ||
         transfer != 0)

@@ -10,12 +10,15 @@
 #include "util/debug.h"
 #include "util/gpu_rt.h"
 #include "util/net.h"
+#include "util/notification_inbox.h"
 #include <cc/link_bandwidth.h>
 #include <unordered_map>
 #include <unordered_set>
 
 class RDMAEndpoint {
  public:
+  NotificationInbox notifications;
+
   // ── Lifecycle ──────────────────────────────────────────────────────────────
   explicit RDMAEndpoint(
       int gpu_index = INVALID_GPU, uint64_t port = 0,

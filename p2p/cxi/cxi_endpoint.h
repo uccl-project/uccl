@@ -5,6 +5,7 @@
 #include "epoll_server.h"
 #include "util/debug.h"
 #include "util/gpu_rt.h"
+#include "util/notification_inbox.h"
 #include <rdma/fabric.h>
 #include <rdma/fi_domain.h>
 #include <rdma/fi_endpoint.h>
@@ -49,6 +50,8 @@ struct UcclRequest;
 
 class CxiEndpoint {
  public:
+  NotificationInbox notifications;
+
   explicit CxiEndpoint(int gpu_index = INVALID_GPU, uint64_t port = 0);
   ~CxiEndpoint();
 

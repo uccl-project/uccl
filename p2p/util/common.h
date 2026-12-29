@@ -124,9 +124,6 @@ inline bool deserialize_notify_msg(std::string const& payload, NotifyMsg& out) {
   return true;
 }
 
-inline std::vector<NotifyMsg> notify_list;
-inline std::mutex notify_mutex;
-
 // FifoItem struct for RDMA operations (64-byte layout)
 struct FifoItem {
   uint64_t addr;
