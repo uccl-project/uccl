@@ -1646,6 +1646,29 @@
       "command": "make -C ep/tests barrier_concurrent CUDAFLAGS=\"-arch=sm_$SM\" && ep/tests/barrier_concurrent local 2 400 2 serial 30"
     },
     {
+      "id": "ep.internode_credit_reuse",
+      "sources": [
+        "ep/tests/internode_credit_reuse.cu"
+      ],
+      "tier": "integration",
+      "enabled": true,
+      "targets": [
+        "l4",
+        "gh200",
+        "gb10"
+      ],
+      "paths": [
+        "ep/**"
+      ],
+      "requires": [
+        "cuda"
+      ],
+      "nodes": 1,
+      "gpus": 1,
+      "timeout": 180,
+      "command": "make -C ep/tests internode_credit_reuse CUDAFLAGS=\"-arch=sm_$SM\" && ep/tests/internode_credit_reuse"
+    },
+    {
       "id": "ep.bench.pcie_bench",
       "sources": [
         "ep/tests/pcie_bench.cu"

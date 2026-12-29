@@ -125,6 +125,36 @@ __forceinline__ __device__ int translate_dst_rdma_rank(int const dst_rdma_rank,
   // TODO(MaoZiming): always cross-rail.
   return dst_rdma_rank * NUM_MAX_NVL_PEERS + nvl_rank;
 }
+
+// The first barrier orders peer sends, but only proxy 0 participates in it.
+// Let every receiving proxy apply queued write-with-immediate credits before
+// the next dispatch or combine reuses these counters.
+__device__ __forceinline__ void quiet_and_clear_rdma_counters(
+    uint64_t const* d2h_channel_addrs, int num_d2h_channel_addrs, int nvl_rank,
+    void* atomic_buffer_ptr, int num_rdma_ranks, int num_channels) {
+  auto const thread_id = static_cast<int>(threadIdx.x);
+  auto const num_threads = static_cast<int>(blockDim.x);
+  if (thread_id == WARP_SIZE)
+    uccl::quiet(d2h_channel_addrs, num_d2h_channel_addrs, nvl_rank);
+  __syncthreads();
+
+  auto atomic_ptr_u64 = reinterpret_cast<uint64_t*>(atomic_buffer_ptr);
+  auto rdma_channel_head = SymBuffer<uint64_t, false>(
+      atomic_buffer_ptr, 1, num_rdma_ranks, 0, num_channels);
+  auto rdma_channel_tail = SymBuffer<uint64_t, false>(
+      atomic_buffer_ptr, 1, num_rdma_ranks, 0, num_channels);
+  EP_DEVICE_ASSERT(rdma_channel_tail.total_bytes +
+                       rdma_channel_head.total_bytes <=
+                   kAtomicBufferSize);
+  int num_atomic_slots =
+      (rdma_channel_tail.total_bytes + rdma_channel_head.total_bytes) /
+      sizeof(uint64_t);
+#pragma unroll
+  for (int i = thread_id; i < num_atomic_slots; i += num_threads)
+    atomic_ptr_u64[i] = 0ull;
+  __syncthreads();
+}
+
 template <bool kLowLatencyMode, int kNumRDMARanks>
 __global__ void notify_dispatch(
     int const* num_tokens_per_rank, int* moe_recv_counter_mapped, int num_ranks,
@@ -184,22 +214,6 @@ __global__ void notify_dispatch(
     for (int i = thread_id; i < rdma_num_int_clean; i += num_threads)
       rdma_buffer_ptr_int[rdma_clean_offset + i] = 0;
 
-    auto atomic_ptr_u64 = reinterpret_cast<uint64_t*>(atomic_buffer_ptr);
-    auto rdma_channel_head = SymBuffer<uint64_t, false>(
-        atomic_buffer_ptr, 1, kNumRDMARanks, 0, num_channels);
-    auto rdma_channel_tail = SymBuffer<uint64_t, false>(
-        atomic_buffer_ptr, 1, kNumRDMARanks, 0, num_channels);
-    // Clean atomic_buffer_ptr
-    EP_DEVICE_ASSERT(rdma_channel_tail.total_bytes +
-                         rdma_channel_head.total_bytes <=
-                     kAtomicBufferSize);
-    int num_atomic_slots =
-        (rdma_channel_tail.total_bytes + rdma_channel_head.total_bytes) /
-        sizeof(uint64_t);
-#pragma unroll
-    for (int i = thread_id; i < num_atomic_slots; i += num_threads)
-      atomic_ptr_u64[i] = 0ull;
-
     __syncthreads();
 
 // Copy to send buffer
@@ -245,11 +259,9 @@ __global__ void notify_dispatch(
     }
     __syncthreads();
 
-    // Wait previous operations to be finished
-    if (thread_id == WARP_SIZE) {
-      uccl::quiet(d2h_channel_addrs, num_d2h_channel_addrs, nvl_rank);
-    }
-    __syncthreads();
+    quiet_and_clear_rdma_counters(d2h_channel_addrs, num_d2h_channel_addrs,
+                                  nvl_rank, atomic_buffer_ptr, kNumRDMARanks,
+                                  num_channels);
 
     // Barrier
     if (thread_id == 0) {
@@ -1791,23 +1803,9 @@ __global__ void cached_notify(
     for (int i = thread_id; i < nvl_num_int_clean; i += num_threads)
       nvl_buffer_ptr_int[nvl_clean_offset + i] = 0;
 
-    auto atomic_ptr_u64 = reinterpret_cast<uint64_t*>(atomic_buffer_ptr);
-    auto rdma_channel_head = SymBuffer<uint64_t, false>(
-        atomic_buffer_ptr, 1, num_rdma_ranks, 0, num_channels);
-    auto rdma_channel_tail = SymBuffer<uint64_t, false>(
-        atomic_buffer_ptr, 1, num_rdma_ranks, 0, num_channels);
-    // Clean atomic_buffer_ptr
-    EP_DEVICE_ASSERT(rdma_channel_tail.total_bytes +
-                         rdma_channel_head.total_bytes <=
-                     kAtomicBufferSize);
-    int num_atomic_slots =
-        (rdma_channel_tail.total_bytes + rdma_channel_head.total_bytes) /
-        sizeof(uint64_t);
-#pragma unroll
-    for (int i = thread_id; i < num_atomic_slots; i += num_threads)
-      atomic_ptr_u64[i] = 0ull;
-
-    __syncthreads();
+    quiet_and_clear_rdma_counters(d2h_channel_addrs, num_d2h_channel_addrs,
+                                  nvl_rank, atomic_buffer_ptr, num_rdma_ranks,
+                                  num_channels);
 
     // Barrier again
     if (thread_id == WARP_SIZE)

@@ -2333,7 +2333,8 @@ int poll_cq_once(ibv_cq* cq, ibv_wc* wc, int max_cqes) {
 #ifdef EFA
   auto cqx = reinterpret_cast<ibv_cq_ex*>(cq);
   ibv_poll_cq_attr attr{.comp_mask = 0};
-  if (ibv_start_poll(cqx, &attr)) return 0;
+  int ret = ibv_start_poll(cqx, &attr);
+  if (ret) return ret == ENOENT ? 0 : -ret;
 
   int n = 0;
   while (n < max_cqes) {
@@ -2372,27 +2373,26 @@ void local_poll_completions(ProxyCtx& S,
   // for (auto* cq : S.extra_cqs) poll_one(cq);
 }
 
-void poll_cq_dual(ProxyCtx& S, std::unordered_set<uint64_t>& acked_wrs,
-                  int thread_idx, CopyRingBuffer& g_ring,
-                  std::vector<ProxyCtx*>& ctx_by_tag, void* atomic_buffer_ptr,
-                  int num_ranks, int num_experts,
-                  std::set<PendingUpdate>& pending_atomic_updates, int my_rank,
-                  int num_nodes, EPAdaptiveSleeper& adaptive_sleeper,
-                  bool use_normal_mode) {
+int poll_cq_dual(ProxyCtx& S, std::unordered_set<uint64_t>& acked_wrs,
+                 int thread_idx, CopyRingBuffer& g_ring,
+                 std::vector<ProxyCtx*>& ctx_by_tag, void* atomic_buffer_ptr,
+                 int num_ranks, int num_experts,
+                 std::set<PendingUpdate>& pending_atomic_updates, int my_rank,
+                 int num_nodes, EPAdaptiveSleeper& adaptive_sleeper,
+                 bool use_normal_mode) {
+  auto* cq = get_cq(S);
+  if (!cq) return 0;
   ibv_wc wc[kMaxOutstandingSends];
-  auto poll_one = [&](ibv_cq* cq) {
-    int ne = poll_cq_once(cq, wc, kMaxOutstandingSends);
-    if (ne > 0) {
-      local_process_completions(S, acked_wrs, thread_idx, wc, ne, ctx_by_tag);
-      remote_process_completions(S, thread_idx, g_ring, ne, wc, ctx_by_tag,
-                                 atomic_buffer_ptr, num_ranks, num_experts,
-                                 pending_atomic_updates, my_rank, num_nodes,
-                                 use_normal_mode);
-      adaptive_sleeper.update_timer();
-    }
-  };
-  if (get_cq(S)) poll_one(get_cq(S));
-  // for (auto* cq : S.extra_cqs) poll_one(cq);
+  int ne = poll_cq_once(cq, wc, kMaxOutstandingSends);
+  if (ne > 0) {
+    local_process_completions(S, acked_wrs, thread_idx, wc, ne, ctx_by_tag);
+    remote_process_completions(S, thread_idx, g_ring, ne, wc, ctx_by_tag,
+                               atomic_buffer_ptr, num_ranks, num_experts,
+                               pending_atomic_updates, my_rank, num_nodes,
+                               use_normal_mode);
+    adaptive_sleeper.update_timer();
+  }
+  return ne;
 }
 
 void apply_pending_updates(ProxyCtx& ctx,
