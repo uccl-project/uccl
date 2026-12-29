@@ -495,8 +495,8 @@ int uccl_engine_recv(uccl_conn_t* conn, uccl_mr_t mr, void* data,
 }
 
 bool uccl_engine_xfer_status(uccl_conn_t* conn, uint64_t transfer_id) {
-  // Preserve the pending result for failures on which legacy callers used
-  // to wait indefinitely. Only the tri-state poll can report their failure.
+  // Keep failures marked by cqe_error for the tri-state poll. Other
+  // failures still return true and release the ID here.
   bool is_done;
   if (!conn->engine->endpoint->poll_async(transfer_id, &is_done,
                                           /*keep_cqe_error=*/true) &&

@@ -40,7 +40,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-// A proxy thread records failed completions and rejected QP posts for
+// A proxy thread records failed completions and rejected posts for
 // legacy polling. It clears this flag before each task and copies the result
 // to TransferStatus before publishing completion.
 inline thread_local bool uccl_saw_cqe_error = false;

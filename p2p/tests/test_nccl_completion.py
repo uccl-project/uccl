@@ -36,12 +36,13 @@ using NcclFifoItem = FifoItem;
 inline int get_numa_node_from_iface() { return 0; }
 template <typename T> struct EndpointOps;
 
-struct Event { bool ready = false; };
+struct Event { bool ready = false; bool failed = false; };
 using gpuEvent_t = Event*;
 using gpuError_t = int;
 constexpr int gpuSuccess = 0, gpuErrorNotReady = 1;
 inline int released = 0;
 inline int gpuEventQuery(Event* event) {
+  if (event->failed) return 2;
   return event->ready ? gpuSuccess : gpuErrorNotReady;
 }
 inline void gpuEventDestroy(Event* event) { delete event; ++released; }
@@ -155,6 +156,16 @@ int main() {
   if (!Ops::uccl_poll_ureq_once(endpoint, &last) || !last.failed ||
       !uccl_saw_cqe_error || last.context || released != 6) {
     std::cerr << "Missing ACK after EOF did not retire as a failure\n";
+    return 1;
+  }
+  auto fresh = std::make_shared<NCCLEndpoint>();
+  uccl_saw_cqe_error = false;
+  if (Ops::uccl_read_async(fresh, &conn, nullptr, nullptr, 64, item, &last))
+    return 1;
+  static_cast<NCCLEndpoint::AsyncHandle*>(last.context)->event->failed = true;
+  if (!Ops::uccl_poll_ureq_once(fresh, &last) || !last.failed ||
+      !uccl_saw_cqe_error || last.context || released != 7) {
+    std::cerr << "A failed local event must retire as a failure\n";
     return 1;
   }
 }
