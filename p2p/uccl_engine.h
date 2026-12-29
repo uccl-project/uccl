@@ -46,7 +46,7 @@ typedef struct md {
 uccl_engine_t* uccl_engine_create(int num_cpus, bool in_python);
 
 /**
- * Destroy the engine instance and free resources.
+ * Destroy the engine instance and discard its unread notifications.
  * @param engine        The engine instance to destroy.
  */
 void uccl_engine_destroy(uccl_engine_t* engine);
