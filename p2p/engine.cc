@@ -125,6 +125,28 @@ int ipc_owner_device(int local, Conn const* conn, int advertised) {
   return owner;
 }
 
+void copy_ipc_iov(void* dst, int dst_device, void const* src, int src_device,
+                  size_t size, std::vector<gpuStream_t> const& streams,
+                  size_t num_streams) {
+  if (src_device < 0 && dst_device < 0) {
+    // Overlapping direct ranges must move as one, across GPU chunk boundaries.
+    std::memmove(dst, src, size);
+    return;
+  }
+  auto kind = src_device < 0   ? gpuMemcpyHostToDevice
+              : dst_device < 0 ? gpuMemcpyDeviceToHost
+                               : gpuMemcpyDeviceToDevice;
+  size_t chunk_size = size / num_streams;
+  for (size_t i = 0; i < num_streams; ++i) {
+    size_t offset = i * chunk_size;
+    size_t bytes = i == num_streams - 1 ? size - offset : chunk_size;
+    GPU_RT_CHECK(uccl::device::ipc_copy_async(
+        static_cast<char*>(dst) + offset, dst_device,
+        static_cast<char const*>(src) + offset, src_device, bytes,
+        src_device < 0 || dst_device < 0, kind, streams[i]));
+  }
+}
+
 }  // namespace
 
 std::size_t VectorUint8Hash::operator()(std::vector<uint8_t> const& vec) const {
@@ -2240,24 +2262,16 @@ bool Endpoint::writev_ipc_async(uint64_t conn_id,
                                         info_v[iov].offset);
     }
 
-    bool is_host = (uccl::get_dev_idx(const_cast<void*>(data_v[iov])) == -1);
-    auto memcpy_kind =
-        is_host ? gpuMemcpyHostToDevice : gpuMemcpyDeviceToDevice;
+    int src_device = uccl::get_dev_idx(const_cast<void*>(data_v[iov]));
+    int dst_device = info_v[iov].direct_addr ? info_v[iov].gpu_idx : target_gpu;
 
     size_t sz = size_v[iov];
     int num_streams = std::min(
         streams.size(), sz < kIpcSizePerEngine ? 1 : sz / kIpcSizePerEngine);
-    size_t chunk_size = sz / num_streams;
+    copy_ipc_iov(dst_ptr, dst_device, data_v[iov], src_device, sz, streams,
+                 num_streams);
 
     for (int i = 0; i < num_streams; ++i) {
-      void* chunk_src = reinterpret_cast<void*>(
-          reinterpret_cast<uintptr_t>(data_v[iov]) + i * chunk_size);
-      void* chunk_dst = reinterpret_cast<void*>(
-          reinterpret_cast<uintptr_t>(dst_ptr) + i * chunk_size);
-      auto copy_size = i == num_streams - 1 ? sz - i * chunk_size : chunk_size;
-      GPU_RT_CHECK(uccl::device::ipc_copy_async(
-          chunk_dst, target_gpu, chunk_src, local_gpu_idx_, copy_size, is_host,
-          memcpy_kind, streams[i]));
       // Keep each shared stream's completion point at its last copy.
       if (last_iov[i] == iov) {
         gpuEvent_t ev;
@@ -2352,24 +2366,16 @@ bool Endpoint::readv_ipc_async(uint64_t conn_id, std::vector<void*> data_v,
                                         info_v[iov].offset);
     }
 
-    bool is_host = (uccl::get_dev_idx(data_v[iov]) == -1);
-    auto memcpy_kind =
-        is_host ? gpuMemcpyDeviceToHost : gpuMemcpyDeviceToDevice;
+    int src_device = info_v[iov].direct_addr ? info_v[iov].gpu_idx : target_gpu;
+    int dst_device = uccl::get_dev_idx(data_v[iov]);
 
     size_t sz = size_v[iov];
     int num_streams = std::min(
         streams.size(), sz < kIpcSizePerEngine ? 1 : sz / kIpcSizePerEngine);
-    size_t chunk_size = sz / num_streams;
+    copy_ipc_iov(data_v[iov], dst_device, src_ptr, src_device, sz, streams,
+                 num_streams);
 
     for (int i = 0; i < num_streams; ++i) {
-      void* chunk_src = reinterpret_cast<void*>(
-          reinterpret_cast<uintptr_t>(src_ptr) + i * chunk_size);
-      void* chunk_dst = reinterpret_cast<void*>(
-          reinterpret_cast<uintptr_t>(data_v[iov]) + i * chunk_size);
-      auto copy_size = i == num_streams - 1 ? sz - i * chunk_size : chunk_size;
-      GPU_RT_CHECK(uccl::device::ipc_copy_async(
-          chunk_dst, local_gpu_idx_, chunk_src, target_gpu, copy_size, is_host,
-          memcpy_kind, streams[i]));
       // Keep each shared stream's completion point at its last copy.
       if (last_iov[i] == iov) {
         gpuEvent_t ev;

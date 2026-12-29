@@ -89,7 +89,8 @@ static bool get_ipc_info_for_addr(uccl_conn_t const* conn, uintptr_t addr,
 }
 
 // Deserialize IpcTransferInfo from an opaque buffer.
-static void deserialize_ipc_info(char const* buf, IpcTransferInfo& info) {
+static void deserialize_ipc_info(char const* buf, IpcTransferInfo& info,
+                                 FifoItem const* direct = nullptr) {
   memset(&info, 0, sizeof(info));
   size_t off = 0;
   memcpy(&info.handle, buf + off, sizeof(info.handle));
@@ -99,7 +100,14 @@ static void deserialize_ipc_info(char const* buf, IpcTransferInfo& info) {
   memcpy(&info.size, buf + off, sizeof(info.size));
   off += sizeof(info.size);
   memcpy(&info.gpu_idx, buf + off, sizeof(info.gpu_idx));
-  off += sizeof(info.gpu_idx);
+  if (direct) {
+    info.direct_addr = direct->addr;
+    // NIXL sends a zeroed descriptor for DRAM and for unexported GPU memory.
+    if (info.size == 0 || info.gpu_idx < 0) {
+      info.gpu_idx = uccl::get_dev_idx(reinterpret_cast<void*>(direct->addr));
+    }
+    info.size = direct->size;
+  }
 }
 
 // Check UCCL_P2P_DISABLE_IPC=1 to force all transfers through the network
@@ -358,11 +366,8 @@ int uccl_engine_read_vector(uccl_conn_t* conn, std::vector<uccl_mr_t> mr_ids,
   if ((conn->is_local || conn->same_process) && !ipc_bufs.empty()) {
     std::vector<IpcTransferInfo> info_v(num_iovs);
     for (int i = 0; i < num_iovs; i++) {
-      deserialize_ipc_info(ipc_bufs[i], info_v[i]);
-      if (conn->same_process) {
-        info_v[i].direct_addr = fifo_items[i].addr;
-        info_v[i].size = fifo_items[i].size;
-      }
+      deserialize_ipc_info(ipc_bufs[i], info_v[i],
+                           conn->same_process ? &fifo_items[i] : nullptr);
     }
     return conn->engine->endpoint->readv_ipc_async(
                conn->conn_id, dst_v, size_v, info_v, num_iovs, transfer_id)
@@ -462,11 +467,8 @@ int uccl_engine_write_vector(uccl_conn_t* conn, std::vector<uccl_mr_t> mr_ids,
     std::vector<void const*> src_v(dst_v.begin(), dst_v.end());
     std::vector<IpcTransferInfo> info_v(num_iovs);
     for (int i = 0; i < num_iovs; i++) {
-      deserialize_ipc_info(ipc_bufs[i], info_v[i]);
-      if (conn->same_process) {
-        info_v[i].direct_addr = fifo_items[i].addr;
-        info_v[i].size = fifo_items[i].size;
-      }
+      deserialize_ipc_info(ipc_bufs[i], info_v[i],
+                           conn->same_process ? &fifo_items[i] : nullptr);
     }
     return conn->engine->endpoint->writev_ipc_async(
                conn->conn_id, src_v, size_v, info_v, num_iovs, transfer_id)
