@@ -392,6 +392,13 @@ class RDMAContext {
                                         struct wr_ex* wr_ex);
 
   /**
+   * @brief Post a new chunk on path wr_ex->qpidx. If the send queue of that
+   * path is full, move wr_ex to the next path whose queue is not.
+   * @return false if the send queues of all paths are full.
+   */
+  bool post_chunk(struct wr_ex* wr_ex);
+
+  /**
    * @brief Try to drain the retransmission queue for the given subUcclFlow.
    * @param subflow
    */
