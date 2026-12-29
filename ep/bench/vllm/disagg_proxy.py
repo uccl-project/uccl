@@ -16,6 +16,7 @@ Client sends requests to this proxy (port 9000). The proxy:
 """
 
 import argparse
+import asyncio
 import json
 import sys
 
@@ -40,6 +41,13 @@ async def _upstream_error(resp):
     return Response(await resp.read(), status_code=resp.status, headers=headers)
 
 
+async def _wait_for_disconnect(receive):
+    while True:
+        message = await receive()
+        if message["type"] == "http.disconnect":
+            return
+
+
 class _StreamingDecode(Response):
     """Check decode status before sending SSE headers, keeping the connection
     open until the stream completes or the client disconnects.
@@ -49,7 +57,7 @@ class _StreamingDecode(Response):
         super().__init__()
         self.payload = payload
 
-    async def __call__(self, scope, receive, send):
+    async def _forward(self, scope, receive, send):
         async with (
             aiohttp.ClientSession() as session,
             session.post(
@@ -58,11 +66,27 @@ class _StreamingDecode(Response):
         ):
             if resp.status != 200:
                 response = await _upstream_error(resp)
-            else:
-                response = StreamingResponse(
-                    resp.content.iter_any(), media_type="text/event-stream"
-                )
-            await response(scope, receive, send)
+                await response(scope, receive, send)
+                return
+            await StreamingResponse(
+                resp.content.iter_any(), media_type="text/event-stream"
+            ).stream_response(send)
+
+    async def __call__(self, scope, receive, send):
+        forward = asyncio.create_task(self._forward(scope, receive, send))
+        disconnect = asyncio.create_task(_wait_for_disconnect(receive))
+        try:
+            done, _ = await asyncio.wait(
+                {forward, disconnect}, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            for task in (forward, disconnect):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(forward, disconnect, return_exceptions=True)
+        for task in done:
+            if not task.cancelled():
+                task.result()
 
 
 @app.post("/v1/chat/completions")
