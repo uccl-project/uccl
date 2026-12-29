@@ -257,6 +257,27 @@
       "command": "python3 -m pytest -q p2p/tests/test_connection_release.py --junitxml=\"$CI_TEST_JUNIT\""
     },
     {
+      "id": "p2p.cpu.accept_ready_peer",
+      "sources": [
+        "p2p/tests/test_accept_ready_peer.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_accept_ready_peer.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
       "id": "p2p.cpu.gpu_ipc_export",
       "sources": [
         "p2p/tests/test_gpu_ipc_export.py"
