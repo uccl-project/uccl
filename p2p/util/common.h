@@ -40,9 +40,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-// Set when this thread polls a work request that completed in error, or when a
-// broken QP rejects its post. A proxy thread clears it before a task and then
-// records it in the TransferStatus.
+// A proxy thread records failed completions and rejected QP posts for
+// legacy polling. It clears this flag before each task and copies the result
+// to TransferStatus before publishing completion.
 inline thread_local bool uccl_saw_cqe_error = false;
 
 typedef uint64_t PeerID;

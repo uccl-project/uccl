@@ -18,15 +18,11 @@ STUBS = r"""
 #include <iostream>
 #include <memory>
 #include <string>
+inline thread_local bool uccl_saw_cqe_error = false;
 enum ReqType { ReqRead, ReqWrite };
 REQUEST
 enum class NcclReqType { ReqRead, ReqWrite };
-struct NcclRequest {
-  NcclReqType type;
-  uint32_t peer_id;
-  void* context;
-  uint32_t engine_idx;
-};
+NCCL_REQUEST
 struct ConnID { void* context; int sock_fd, dev; uint64_t peer_id; };
 using NcclConnID = ConnID;
 struct Conn { ConnID uccl_conn_id_{}; };
@@ -51,7 +47,10 @@ inline int gpuEventQuery(Event* event) {
 inline void gpuEventDestroy(Event* event) { delete event; ++released; }
 inline char const* gpuGetErrorString(int) { return "unexpected GPU error"; }
 struct NCCLEndpoint {
-  struct Conn { std::atomic<uint64_t> writes_completed{0}; };
+  struct Conn {
+    std::atomic<uint64_t> writes_completed{0};
+    std::atomic<bool> control_closed{false};
+  };
   Conn connection;
   uint64_t next_write = 0;
   ASYNC_HANDLE
@@ -132,6 +131,32 @@ int main() {
   write_state->event->ready = true;
   assert(Ops::uccl_check_ureq_once(endpoint, &write));
   assert(write.context == nullptr && released == 4);
+
+  // Two writes share a control connection. Only the first gets an ACK before
+  // EOF, and neither source is safe to reuse until its own event is ready.
+  UcclRequest last{};
+  for (auto* req : {&write, &last}) {
+    if (Ops::uccl_write_async(endpoint, &conn, nullptr, nullptr, 64, item, req))
+      return 1;
+  }
+  endpoint->connection.writes_completed.store(3);
+  endpoint->connection.control_closed.store(true);
+  if (Ops::uccl_check_ureq_once(endpoint, &last) || released != 4) {
+    std::cerr << "EOF released the source before local completion\n";
+    return 1;
+  }
+  for (auto* req : {&write, &last})
+    static_cast<NCCLEndpoint::AsyncHandle*>(req->context)->event->ready = true;
+  if (!Ops::uccl_check_ureq_once(endpoint, &write) || write.failed ||
+      uccl_saw_cqe_error) {
+    std::cerr << "Lost the final acknowledged write\n";
+    return 1;
+  }
+  if (!Ops::uccl_poll_ureq_once(endpoint, &last) || !last.failed ||
+      !uccl_saw_cqe_error || last.context || released != 6) {
+    std::cerr << "Missing ACK after EOF did not retire as a failure\n";
+    return 1;
+  }
 }
 """
 
@@ -141,6 +166,9 @@ class NcclCompletionTests(unittest.TestCase):
         engine = (ROOT / "p2p/engine.h").read_text()
         start = engine.index("struct UcclRequest {")
         request = engine[start : engine.index("};", start) + 2]
+        header = (ROOT / "p2p/nccl/nccl_endpoint.h").read_text()
+        start = header.index("struct NcclRequest {")
+        nccl_request = header[start : header.index("};", start) + 2]
         native = (ROOT / "p2p/nccl/nccl_endpoint.cc").read_text()
         start = native.index("struct NCCLEndpoint::AsyncHandle {")
         handle = native[start : native.index("};", start) + 2]
@@ -151,7 +179,8 @@ class NcclCompletionTests(unittest.TestCase):
             directory = Path(directory)
             (directory / "transport").mkdir()
             (directory / "transport/endpoint_ops.h").write_text(
-                STUBS.replace("REQUEST", request)
+                STUBS.replace("NCCL_REQUEST", nccl_request)
+                .replace("REQUEST", request)
                 .replace("ASYNC_HANDLE", handle)
                 .replace("POLL", poll)
             )

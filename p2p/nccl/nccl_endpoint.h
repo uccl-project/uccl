@@ -43,6 +43,7 @@ struct NcclRequest {
   uint32_t peer_id;
   void* context;
   uint32_t engine_idx;
+  bool failed = false;
 };
 
 class EpollClient;

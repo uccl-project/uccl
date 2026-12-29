@@ -154,6 +154,7 @@ struct NCCLEndpoint::Conn {
   std::mutex ctrl_send_mu;
   uint64_t writes_submitted = 0;  // Protected by ctrl_send_mu.
   std::atomic<uint64_t> writes_completed{0};
+  std::atomic<bool> control_closed{false};
   // Dedicated control-plane thread for this connection.
   std::thread ctrl_thread;
 };
@@ -359,14 +360,12 @@ void NCCLEndpoint::control_loop_(Conn* conn) {
                             comm_index, &ureq);
         break;
       default:
-        std::cerr << "[nccl] unknown ctrl msg type: "
-                  << static_cast<int>(msg.type) << std::endl;
-        return;
+        break;
     }
     if (!ok) {
       std::cerr << "[nccl] failed to handle ctrl msg type: "
                 << static_cast<int>(msg.type) << std::endl;
-      return;
+      break;
     }
 
     // Block until the NCCL op completes before processing the next request.
@@ -378,9 +377,11 @@ void NCCLEndpoint::control_loop_(Conn* conn) {
       done.type = kWriteDone;
       done.addr = ++writes_received;
       std::lock_guard<std::mutex> lock(conn->ctrl_send_mu);
-      if (!send_all_(conn->sock_fd, &done, sizeof(done))) return;
+      if (!send_all_(conn->sock_fd, &done, sizeof(done))) break;
     }
   }
+  // No more write acknowledgments can arrive after the receive loop exits.
+  conn->control_closed.store(true, std::memory_order_release);
 }
 
 int NCCLEndpoint::comm_index_for_send_(Conn const& conn) const {
@@ -816,9 +817,16 @@ bool NCCLEndpoint::uccl_poll_ureq_once(NcclRequest* ureq) {
   // Poll CUDA event for completion.
   gpuError_t rc = gpuEventQuery(handle->event);
   if (rc == gpuSuccess) {
-    if (handle->conn && handle->conn->writes_completed.load(
-                            std::memory_order_acquire) < handle->write_seq)
-      return false;
+    if (auto* conn = handle->conn) {
+      // Read closure first so the final ACK is visible even if it arrived
+      // just before EOF. The local event still guards the source buffer.
+      bool closed = conn->control_closed.load(std::memory_order_acquire);
+      if (conn->writes_completed.load(std::memory_order_acquire) <
+          handle->write_seq) {
+        if (!closed) return false;
+        ureq->failed = true;
+      }
+    }
     gpuEventDestroy(handle->event);
     delete handle;
     ureq->context = nullptr;

@@ -190,8 +190,7 @@ struct UnifiedTask;
 struct TransferStatus {
   std::atomic<bool> done{false};
   bool success{true};          // Published by the release store to done.
-  bool cqe_error{false};       // Likewise: a work request completed in error,
-                               // or the QP rejected its post.
+  bool cqe_error{false};       // Retain this failure for the tri-state poll.
   bool failure_logged{false};  // Used by the polling thread only.
   std::shared_ptr<UnifiedTask> task_ptr;
   bool poll_net_ureq{false};
@@ -430,9 +429,8 @@ class Endpoint {
   /* API for Ray */
   /***************************************************/
 
-  /* Poll the status of the asynchronous receive. */
-  // A finished transfer is released. With keep_cqe_error, one that hit a
-  // completion queue error is kept and reported as not done.
+  // Legacy polling keeps failures marked by cqe_error pending until
+  // uccl_engine_xfer_poll consumes them. Other completions release the ID.
   bool poll_async(uint64_t transfer_id, bool* is_done,
                   bool keep_cqe_error = false);
 
