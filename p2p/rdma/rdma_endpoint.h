@@ -131,7 +131,9 @@ class RDMAEndpoint {
 
   // ── Passive-side connection handshake (inbound OOB server) ─────────────────
   void process_meta(std::string const& input, std::string& output,
-                    std::string const& client_ip, int client_port);
+                    std::string const& client_ip, int client_port, int fd);
+
+  void discard_incomplete_peers(int fd);
 
   // ── SendConnection group registry ──────────────────────────────────────────
   std::shared_ptr<SendConnection> get_or_create_send_group(uint64_t peer_id);
@@ -148,9 +150,6 @@ class RDMAEndpoint {
 
   // ── RecvConnection group registry ──────────────────────────────────────────
   std::shared_ptr<RecvConnection> get_or_create_recv_group(uint64_t peer_id);
-
-  void add_one_recv_channel(uint64_t peer_id, uint32_t channel_id,
-                            std::shared_ptr<RDMADataChannel> new_channel);
 
   // ── Members ────────────────────────────────────────────────────────────────
   int gpu_index_;
@@ -171,7 +170,10 @@ class RDMAEndpoint {
   std::shared_ptr<EpollClient> oob_client_;
   std::shared_ptr<EpollServer> oob_server_;
   mutable std::shared_mutex accepted_meta_mutex_;
-  std::unordered_map<uint64_t, AcceptedMeta> accepted_meta_;
+  struct PendingPeer : AcceptedMeta {
+    int setup_fd;
+  };
+  std::unordered_map<uint64_t, PendingPeer> accepted_meta_;
   // One counter for connected and accepted peers: both share
   // peer_oob_conn_keys_, so their ids must not overlap.
   std::atomic<int32_t> next_peer_id_;

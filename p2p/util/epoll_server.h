@@ -60,7 +60,13 @@ class EpollServer {
   using MetaHandler = std::function<void(std::string const&, std::string&,
                                          std::string const&, int)>;
 
+  using SocketHandler = std::function<void(std::string const&, std::string&,
+                                           std::string const&, int, int)>;
+  using CloseHandler = std::function<void(int)>;
+
   EpollServer(int port, MetaHandler handler, int max_events = 1024);
+  EpollServer(int port, SocketHandler handler, CloseHandler on_close,
+              int max_events = 1024);
 
   ~EpollServer();
 
@@ -97,7 +103,8 @@ class EpollServer {
 
  private:
   int port_;
-  MetaHandler handler_;
+  SocketHandler handler_;
+  CloseHandler on_close_;
   int max_events_;
   int listen_fd_ = -1;
   int epoll_fd_ = -1;

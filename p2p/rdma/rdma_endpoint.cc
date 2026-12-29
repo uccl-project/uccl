@@ -12,28 +12,31 @@ RDMAEndpoint::RDMAEndpoint(int gpu_index, uint64_t port,
   }
 
   oob_server_ = std::make_shared<EpollServer>(
-      port, [this](std::string const& input, std::string& output,
-                   std::string const& ip,
-                   int port) { this->process_meta(input, output, ip, port); });
+      port,
+      [this](std::string const& input, std::string& output,
+             std::string const& ip, int port,
+             int fd) { process_meta(input, output, ip, port, fd); },
+      [this](int fd) { discard_incomplete_peers(fd); });
   oob_client_ = std::make_shared<EpollClient>();
 
   allocator_ = std::make_shared<MemoryAllocator>();
-  if (unlikely(!oob_server_->start())) {
-    UCCL_LOG(ERROR) << "Failed to start OOB server";
-    throw std::runtime_error("Failed to start OOB server");
-  }
+  // A control handshake may open a reverse connection from the server thread.
   if (unlikely(!oob_client_->start())) {
     UCCL_LOG(ERROR) << "Failed to start OOB client";
     throw std::runtime_error("Failed to start OOB client");
   }
+  if (unlikely(!oob_server_->start())) {
+    UCCL_LOG(ERROR) << "Failed to start OOB server";
+    throw std::runtime_error("Failed to start OOB server");
+  }
 }
 
 RDMAEndpoint::~RDMAEndpoint() {
-  if (oob_client_) {
-    oob_client_->stop();
-  }
   if (oob_server_) {
     oob_server_->stop();
+  }
+  if (oob_client_) {
+    oob_client_->stop();
   }
 }
 
@@ -672,7 +675,8 @@ ConnID RDMAEndpoint::uccl_accept(std::string& remote_ip, int* remote_gpuidx) {
 }
 
 void RDMAEndpoint::process_meta(std::string const& input, std::string& output,
-                                std::string const& client_ip, int client_port) {
+                                std::string const& client_ip, int client_port,
+                                int fd) {
   {
     NotifyMsg notify_msg;
     if (deserialize_notify_msg(input, notify_msg)) {
@@ -737,7 +741,8 @@ void RDMAEndpoint::process_meta(std::string const& input, std::string& output,
     // Store accepted connection metadata
     {
       std::unique_lock<std::shared_mutex> lock(accepted_meta_mutex_);
-      AcceptedMeta accepted;
+      PendingPeer accepted;
+      accepted.setup_fd = fd;
       accepted.ip = client_ip;
       accepted.port = static_cast<uint16_t>(client_port);
       accepted.gpu_id = meta.gpu_id;
@@ -766,18 +771,6 @@ void RDMAEndpoint::process_meta(std::string const& input, std::string& output,
     }
   } else {
     // Data channel
-    uint64_t actual_peer_id = INVALID_PEER_ID;
-    // Find matching peer_id from accepted_meta_.
-    std::shared_lock<std::shared_mutex> lock(accepted_meta_mutex_);
-    for (auto const& [peer_id, accepted] : accepted_meta_) {
-      if (accepted.ip == client_ip &&
-          accepted.port == static_cast<uint16_t>(client_port) &&
-          accepted.gpu_id == meta.gpu_id) {
-        actual_peer_id = peer_id;
-        break;
-      }
-    }
-
     std::shared_ptr<RDMADataChannel> new_channel =
         std::make_shared<RDMADataChannel>(ctx_ptr, meta.channel_meta,
                                           meta.channel_id);
@@ -787,7 +780,16 @@ void RDMAEndpoint::process_meta(std::string const& input, std::string& output,
                                 ChannelType::Data, gpu_index_);
     UCCL_LOG(INFO, UCCL_RDMA) << "response:::::::" << response;
     output = serialize(response);
-    add_one_recv_channel(actual_peer_id, meta.channel_id, new_channel);
+    std::unique_lock lock(accepted_meta_mutex_);
+    for (auto& [peer_id, peer] : accepted_meta_) {
+      if (peer.setup_fd != fd || peer.gpu_id != meta.gpu_id) continue;
+      auto group = get_or_create_recv_group(peer_id);
+      group->add_channel(meta.channel_id, std::move(new_channel));
+      // A ready peer can wait for accept after the OOB socket closes.
+      if (group->channel_count() == kQpNumPerChannel + 1) peer.setup_fd = -1;
+      return;
+    }
+    throw std::runtime_error("Data channel has no pending control handshake");
   }
 }
 
@@ -853,11 +855,21 @@ std::shared_ptr<RecvConnection> RDMAEndpoint::get_or_create_recv_group(
   }
 }
 
-void RDMAEndpoint::add_one_recv_channel(
-    uint64_t peer_id, uint32_t channel_id,
-    std::shared_ptr<RDMADataChannel> new_channel) {
-  std::shared_ptr<RecvConnection> group_ptr = get_or_create_recv_group(peer_id);
-  group_ptr->add_channel(channel_id, new_channel);
+void RDMAEndpoint::discard_incomplete_peers(int fd) {
+  // One OOB socket can carry multiple peer handshakes.
+  std::vector<uint64_t> abandoned;
+  {
+    std::unique_lock lock(accepted_meta_mutex_);
+    for (auto it = accepted_meta_.begin(); it != accepted_meta_.end();) {
+      if (it->second.setup_fd == fd) {
+        abandoned.push_back(it->first);
+        it = accepted_meta_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+  for (auto peer_id : abandoned) remove_peer(peer_id);
 }
 
 // ── One-sided transfer and completion ────────────────────────────────────────

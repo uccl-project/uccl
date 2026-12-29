@@ -173,6 +173,7 @@ int main() {
 """
 
 REG_STUBS = r"""
+#include <shared_mutex>
 struct ibv_mr {
   int id;
 };
@@ -233,6 +234,12 @@ struct RDMAEndpoint {
   std::shared_ptr<RegMemBlock> compress_buffer_;
   void init_compressor();
   std::shared_ptr<RegMemBlock> new_decompress_buffer();
+  struct PendingPeer { int setup_fd; };
+  std::shared_mutex accepted_meta_mutex_;
+  std::unordered_map<uint64_t, PendingPeer> accepted_meta_;
+  std::unordered_map<uint64_t, std::shared_ptr<RegMemBlock>> buffers;
+  void remove_peer(uint64_t peer_id) { buffers.erase(peer_id); }
+  void discard_incomplete_peers(int fd);
 };
 """
 
@@ -280,7 +287,14 @@ int main() {
     auto extra = ep.new_decompress_buffer();
     require(extra && extra->addr != first->addr, "distinct live buffers");
     require(!ep.new_decompress_buffer(), "limit reached");
-    first.reset();
+    // One control socket can close with a mix of ready and partial peers.
+    owner.accepted_meta_ = {{1, {7}}, {2, {-1}}, {3, {8}}, {4, {7}}};
+    owner.buffers.emplace(1, std::move(first));
+    owner.discard_incomplete_peers(7);
+    if (owner.accepted_meta_.size() != 2 || !owner.accepted_meta_.count(2) ||
+        !owner.accepted_meta_.count(3)) {
+      throw std::runtime_error("close must drop only that socket's incomplete peers");
+    }
     first = owner.new_decompress_buffer();
     require(first && first->addr == storage->addr, "first slot reclaimed");
     auto held = extra;
@@ -379,6 +393,11 @@ def main():
         "bool RDMAEndpoint::reg_mem(",
         "void RDMAEndpoint::prepare_compress_ctx(",
     )
+    discard = cut(
+        endpoint,
+        "void RDMAEndpoint::discard_incomplete_peers(",
+        "// ── One-sided transfer and completion",
+    )
     with tempfile.TemporaryDirectory() as directory:
         build_and_run(
             directory,
@@ -389,7 +408,7 @@ def main():
         build_and_run(
             directory,
             "reg-rollback",
-            COMMON + REG_STUBS + decompress + registration + REG_SCENARIOS,
+            COMMON + REG_STUBS + decompress + registration + discard + REG_SCENARIOS,
             args.rdma_dir,
         )
 

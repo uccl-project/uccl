@@ -2,8 +2,20 @@
 #include "util/debug.h"
 
 EpollServer::EpollServer(int port, MetaHandler handler, int max_events)
+    : EpollServer(
+          port,
+          [handler = std::move(handler)](std::string const& input,
+                                         std::string& output,
+                                         std::string const& ip, int port, int) {
+            handler(input, output, ip, port);
+          },
+          nullptr, max_events) {}
+
+EpollServer::EpollServer(int port, SocketHandler handler, CloseHandler on_close,
+                         int max_events)
     : port_(port),
       handler_(std::move(handler)),
+      on_close_(std::move(on_close)),
       max_events_(max_events),
       running_(false) {}
 
@@ -89,14 +101,9 @@ void EpollServer::stop() {
   ::shutdown(listen_fd_, SHUT_RDWR);
   if (worker_thread_.joinable()) worker_thread_.join();
   ::close(listen_fd_);
-  ::close(epoll_fd_);
-
-  // close all client fds
   std::lock_guard<std::mutex> lk(conns_mtx_);
-  for (auto& kv : conns_) {
-    if (kv.second.fd >= 0) ::close(kv.second.fd);
-  }
-  conns_.clear();
+  while (!conns_.empty()) remove_connection_locked(conns_.begin()->first);
+  ::close(epoll_fd_);
 }
 
 void EpollServer::run_forever() {
@@ -251,7 +258,8 @@ bool EpollServer::parse_messages(Connection& conn) {
         int client_port = ntohs(conn.addr.sin_port);
 
         try {
-          handler_(payload, response, std::string(client_ip), client_port);
+          handler_(payload, response, std::string(client_ip), client_port,
+                   conn.fd);
         } catch (std::exception const& e) {
           std::cerr << "Handler exception: " << e.what() << "\n";
           remove_connection_locked(conn.fd);
@@ -338,6 +346,7 @@ void EpollServer::remove_connection(int fd) {
 void EpollServer::remove_connection_locked(int fd) {
   auto it = conns_.find(fd);
   if (it == conns_.end()) return;
+  if (on_close_) on_close_(fd);
   ::close(it->second.fd);
   conns_.erase(it);
   if (epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, fd, nullptr) < 0) {
