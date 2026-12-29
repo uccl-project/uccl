@@ -1,5 +1,41 @@
 #include "epoll_client.h"
 #include "util/debug.h"
+#include <poll.h>
+
+namespace {
+using Clock = std::chrono::steady_clock;
+
+// Each poll waits only for the time left, so a signal does not restart the
+// wait.
+bool connect_with_deadline(int sock, sockaddr_in const& srv,
+                           Clock::time_point deadline) {
+  if (::connect(sock, (sockaddr const*)&srv, sizeof(srv)) == 0) return true;
+  if (errno != EINPROGRESS) return false;
+  pollfd pfd{sock, POLLOUT, 0};
+  for (;;) {
+    int timeout_ms = -1;
+    if (deadline != Clock::time_point::max()) {
+      auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      deadline - Clock::now())
+                      .count();
+      if (left <= 0) {
+        errno = ETIMEDOUT;
+        return false;
+      }
+      timeout_ms = static_cast<int>(
+          std::min<int64_t>(left, std::numeric_limits<int>::max()));
+    }
+    int n = ::poll(&pfd, 1, timeout_ms);
+    if (n > 0) break;
+    if (n < 0 && errno != EINTR) return false;
+  }
+  int err = 0;
+  socklen_t len = sizeof(err);
+  if (getsockopt(sock, SOL_SOCKET, SO_ERROR, &err, &len) < 0) return false;
+  errno = err;
+  return err == 0;
+}
+}  // namespace
 
 EpollClient::EpollClient(int max_events)
     : max_events_(max_events), running_(false) {}
@@ -47,15 +83,55 @@ void EpollClient::stop() {
 }
 
 std::string EpollClient::connect_to_server(std::string const& server_ip,
-                                           int server_port) {
-  std::string conn_key = server_ip + ":" + std::to_string(server_port);
+                                           int server_port,
+                                           Clock::time_point deadline) {
+  return open_connection(server_ip, server_port, deadline, true);
+}
 
+std::string EpollClient::connect_unshared(std::string const& server_ip,
+                                          int server_port,
+                                          Clock::time_point deadline) {
+  return open_connection(server_ip, server_port, deadline, false);
+}
+
+void EpollClient::disconnect(std::string const& conn_key) {
+  // The callbacks are destroyed after the lock drops: they can own QPs.
+  decltype(ClientConnection::response_callbacks) dropped;
   std::lock_guard<std::mutex> lk(conns_mtx_);
   auto it = conns_.find(conn_key);
-  if (it != conns_.end() && it->second.connected) {
-    // Connection already exists and is connected
-    it->second.last_activity = std::chrono::steady_clock::now();
-    return conn_key;
+  if (it == conns_.end()) return;
+  dropped.swap(it->second.response_callbacks);
+  if (it->second.out_buf.empty()) {
+    close_connection(conn_key);
+    return;
+  }
+  // send_meta() accepted these bytes, so handle_write() closes the connection
+  // once they are sent. Until then it has a key no caller knows.
+  it->second.connected = false;
+  uint64_t const event_id = it->second.event_id;
+  auto node = conns_.extract(it);
+  node.key() = "closing#" + std::to_string(event_id);
+  events_[event_id] = conns_.insert(std::move(node)).position;
+}
+
+std::string EpollClient::open_connection(std::string const& server_ip,
+                                         int server_port,
+                                         Clock::time_point deadline,
+                                         bool reuse) {
+  std::string conn_key = server_ip + ":" + std::to_string(server_port);
+
+  // The lock is held only to look up and add the connection, never while
+  // connecting. A call that gets the lock after its deadline fails, so no
+  // connection is returned after the deadline.
+  {
+    std::lock_guard<std::mutex> lk(conns_mtx_);
+    if (Clock::now() >= deadline) return "";
+    auto it = reuse ? conns_.find(conn_key) : conns_.end();
+    if (it != conns_.end() && it->second.connected) {
+      // Connection already exists and is connected
+      it->second.last_activity = std::chrono::steady_clock::now();
+      return conn_key;
+    }
   }
 
   // Create new connection
@@ -70,21 +146,36 @@ std::string EpollClient::connect_to_server(std::string const& server_ip,
   srv.sin_port = htons(server_port);
   inet_pton(AF_INET, server_ip.c_str(), &srv.sin_addr);
 
-  if (::connect(sock, (sockaddr*)&srv, sizeof(srv)) < 0) {
-    perror("connect");
-    ::close(sock);
-    return "";
-  }
-
   if (make_socket_non_blocking(sock) < 0) {
     perror("make_socket_non_blocking");
     ::close(sock);
     return "";
   }
 
+  if (!connect_with_deadline(sock, srv, deadline)) {
+    perror("connect");
+    ::close(sock);
+    return "";
+  }
+
+  std::lock_guard<std::mutex> lk(conns_mtx_);
+  // stop() may have closed the epoll instance while this call was connecting.
+  if (!running_ || Clock::now() >= deadline) {
+    ::close(sock);
+    return "";
+  }
+  auto it = reuse ? conns_.find(conn_key) : conns_.end();
+  if (it != conns_.end() && it->second.connected) {
+    // Another call connected to this server first.
+    ::close(sock);
+    it->second.last_activity = std::chrono::steady_clock::now();
+    return conn_key;
+  }
+
   // Add to epoll
   epoll_event ev{};
   ev.data.u64 = next_event_id_++;
+  if (!reuse) conn_key += "#" + std::to_string(ev.data.u64);
   ev.events = EPOLLIN | EPOLLET | EPOLLOUT;
   if (epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, sock, &ev) < 0) {
     perror("epoll_ctl add");
@@ -286,6 +377,7 @@ void EpollClient::handle_write(std::string const& conn_key) {
       conn.last_activity = std::chrono::steady_clock::now();
     }
   }
+  if (conn.out_buf.empty() && !conn.connected) close_connection(conn_key);
 }
 
 void EpollClient::close_connection(std::string const& conn_key) {

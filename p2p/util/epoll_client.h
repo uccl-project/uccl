@@ -37,8 +37,25 @@ class EpollClient {
   void stop();
 
   // Get or create a connection to server
-  // Returns connection key (server_ip:port)
-  std::string connect_to_server(std::string const& server_ip, int server_port);
+  // Returns connection key (server_ip:port), or "" if the call cannot return
+  // one before deadline (the default waits as long as a blocking connect).
+  // conns_mtx_ is not held while connecting.
+  std::string connect_to_server(
+      std::string const& server_ip, int server_port,
+      std::chrono::steady_clock::time_point deadline =
+          std::chrono::steady_clock::time_point::max());
+
+  // Opens a connection of the caller's own: no other call gets its key, and it
+  // stays open until disconnect(). Fails as connect_to_server does.
+  std::string connect_unshared(
+      std::string const& server_ip, int server_port,
+      std::chrono::steady_clock::time_point deadline =
+          std::chrono::steady_clock::time_point::max());
+
+  // Destroys the callbacks whose response has not arrived; none of them runs
+  // after this returns. conn_key is gone at once, and the connection closes
+  // when the bytes send_meta() accepted are sent.
+  void disconnect(std::string const& conn_key);
 
   // Send serialized payload to server with callback for response
   bool send_meta(std::string const& conn_key, std::string const& payload,
@@ -58,6 +75,10 @@ class EpollClient {
   void handle_write(std::string const& conn_key);
 
   void close_connection(std::string const& conn_key);
+
+  std::string open_connection(std::string const& server_ip, int server_port,
+                              std::chrono::steady_clock::time_point deadline,
+                              bool reuse);
 
  private:
   int max_events_;
