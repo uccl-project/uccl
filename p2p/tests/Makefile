@@ -19,7 +19,7 @@ $(BUILD_DIR)/test_proxy_scheduler: test_proxy_scheduler.cc ../util/proxy_schedul
 
 $(BUILD_DIR)/test_seq_num: test_seq_num.cc ../util/seq_num.cc ../util/seq_num.h
 	mkdir -p $(BUILD_DIR)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) test_seq_num.cc ../util/seq_num.cc -o $@ $(LDFLAGS)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -pthread test_seq_num.cc ../util/seq_num.cc -o $@ $(LDFLAGS)
 
 sanitize:
 	$(MAKE) test BUILD_DIR=$(BUILD_DIR)/sanitize \

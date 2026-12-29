@@ -53,6 +53,7 @@ struct UnifiedTask;
 struct TransferStatus {
   std::atomic<bool> done{false};
   bool success = true;
+  bool cqe_error = false;
   std::shared_ptr<UnifiedTask> task_ptr;
 };
 struct TaskBatch {
@@ -90,13 +91,25 @@ struct SendConnection {
   struct RawBatchWait { int64_t wr_id = -1; size_t iov_count = 0; };
   Transport* transport = nullptr;
   int label = 0, next_id = 1, delay = 3;
-  bool allowed = true, grouped = true, reject = false;
+  bool allowed = true, grouped = true, reject = false, wr_error = false;
+  // The wr_id window has no room: a caller that cannot wait gets nothing.
+  bool window_full = false;
+  int full_posts = 0;
   std::unordered_map<int64_t, int> due;
   std::vector<size_t> posted_counts;
   bool can_use_raw_one_sided_batch(SendType, size_t) { return allowed; }
   bool post_write_or_read_batch(SendType, OneSidedBatchOp const* ops,
-      size_t count, int64_t* ids, RawBatchWait* waits, size_t* num_waits) {
+      size_t count, int64_t* ids, RawBatchWait* waits, size_t* num_waits,
+      bool* full = nullptr) {
+    if (full) *full = false;
     if (reject) return false;
+    if (window_full) {
+      // Waiting here would hold the proxy thread on this connection.
+      assert(full);
+      ++full_posts;
+      *full = true;
+      return false;
+    }
     transport->events.push_back("post" + std::to_string(label));
     posted_counts.push_back(count);
     transport->first_post.emplace(label, transport->tick);
@@ -119,6 +132,11 @@ inline bool uccl_check_wr_fast(SendConnection* group, int64_t id) {
   bool done = group->transport->tick >= group->due.at(id);
   if (done) group->transport->last_complete[group->label] = group->transport->tick;
   return done;
+}
+inline thread_local bool uccl_saw_cqe_error = false;
+inline bool uccl_wr_failed(SendConnection* group, int64_t) {
+  uccl_saw_cqe_error |= group->wr_error;
+  return group->wr_error;
 }
 inline void uccl_drive_send(Transport* transport) { ++transport->tick; }
 inline void uccl_drive_recv(Transport* transport) { ++transport->recv_drives; }
@@ -168,6 +186,8 @@ struct Endpoint {
   Transport* ep_ = &transport;
   int numa_node_ = 0, fallbacks = 0;
   bool simulate_blocking = false;
+  enum class Outcome { Ok, CqeError, OtherFailure };
+  std::deque<Outcome> outcomes;
   std::atomic<bool> stop_{false};
   Ring send_ring, recv_ring;
   Ring* send_unified_task_ring_ = &send_ring;
@@ -187,7 +207,13 @@ struct Endpoint {
     assert(registration_unlocked());
     ++fallbacks;
     transport.events.push_back("exclusive");
-    return true;
+    Outcome outcome = Outcome::Ok;
+    if (!outcomes.empty()) {
+      outcome = outcomes.front();
+      outcomes.pop_front();
+    }
+    if (outcome == Outcome::CqeError) uccl_saw_cqe_error = true;
+    return outcome == Outcome::Ok;
   }
   bool write(uint64_t, uint64_t, void*, size_t, FifoItem const&) { return fallback(); }
   bool read(uint64_t, uint64_t, void*, size_t, FifoItem const&) { return fallback(); }
@@ -476,6 +502,78 @@ void production_loop_head_of_line() {
             << "; cooperative small_first=" << cooperative.first
             << " large_done=" << cooperative.second << '\n';
 }
+// What each proxy path records for poll_async: only a completion queue error
+// sets cqe_error, and it stays with the task that saw it.
+void completion_errors() {
+  using Outcome = Endpoint::Outcome;
+  for (bool cooperative : {false, true}) {
+    for (bool sending : {true, false}) {
+      Fixture f;
+      auto type = sending ? TaskType::WRITE_NET : TaskType::READ_NET;
+      auto cqe = request(type, 1, {4096});
+      auto other = request(type, 1, {4096});
+      auto ok = request(type, 1, {4096});
+      Ring& ring = sending ? f.endpoint.send_ring : f.endpoint.recv_ring;
+      ring.items = {cqe.task.get(), other.task.get(), ok.task.get()};
+      ring.stop_on_empty = &f.endpoint.stop_;
+      f.endpoint.outcomes = {Outcome::CqeError, Outcome::OtherFailure};
+      if (cooperative) setenv("UCCL_P2P_COOPERATIVE_PROXY", "1", 1);
+      else unsetenv("UCCL_P2P_COOPERATIVE_PROXY");
+      if (sending) f.endpoint.send_proxy_thread_func();
+      else f.endpoint.recv_proxy_thread_func();
+      assert(!cqe.status->success && cqe.status->cqe_error);
+      assert(!other.status->success && !other.status->cqe_error);
+      assert(ok.status->success && !ok.status->cqe_error);
+    }
+  }
+  // Raw requests: an errored completion on one connection, a rejected post on
+  // the other.
+  Fixture f;
+  auto cqe = request(TaskType::WRITEV, 1, {4096});
+  auto rejected = request(TaskType::WRITEV, 2, {4096}, 0x4000000, 0x5000000);
+  f.first.wr_error = true;
+  f.second.reject = true;
+  f.endpoint.send_ring.items = {cqe.task.get(), rejected.task.get()};
+  f.endpoint.send_ring.stop_on_empty = &f.endpoint.stop_;
+  setenv("UCCL_P2P_COOPERATIVE_PROXY", "1", 1);
+  f.endpoint.send_proxy_thread_func();
+  assert(f.endpoint.fallbacks == 0);
+  assert(!cqe.status->success && cqe.status->cqe_error);
+  assert(!rejected.status->success && !rejected.status->cqe_error);
+}
+// One peer's wr_id window stays full (a stalled QP holds its oldest wr_id).
+// The proxy offers that request again on later turns, and meanwhile serves
+// the other peer, instead of waiting for room on its only thread.
+void full_window_on_one_peer() {
+  Fixture f;
+  Endpoint::CooperativeProxyBackend backend{f.endpoint, true};
+  auto a = request(TaskType::WRITEV, 1, {4096, 4096});
+  auto sa = backend.prepare(a.task.get());
+  f.first.window_full = true;
+  auto retry = backend.post(sa, 0, 2);
+  assert(retry.status == uccl::ProxyPostStatus::Retry);
+  assert(retry.posted == 0 && retry.waits.empty());
+  assert(f.first.posted_counts.empty() && f.first.next_id == 1);
+
+  uccl::ProxyScheduler<Endpoint::CooperativeProxyBackend::Task> scheduler;
+  auto b = request(TaskType::WRITEV, 2, {4096, 4096}, 0x4000000, 0x5000000);
+  auto c = request(TaskType::WRITEV, 2, {4096}, 0x6000000, 0x7000000);
+  for (Request* r : {&a, &b, &c}) {
+    auto state = backend.prepare(r->task.get());
+    assert(scheduler.enqueue(state, state->num_iovs, !state->raw));
+  }
+  for (int i = 0; i < 30 && scheduler.size() > 1; ++i)
+    scheduler.progress(backend);
+  assert(b.status->done && b.status->success);
+  assert(c.status->done && c.status->success);
+  assert(!a.status->done && f.first.posted_counts.empty());
+  assert(f.first.full_posts > 1);
+
+  f.first.window_full = false;
+  for (int i = 0; i < 30 && !scheduler.empty(); ++i) scheduler.progress(backend);
+  assert(scheduler.empty() && a.status->done && a.status->success);
+  assert((f.first.posted_counts == std::vector<size_t>{2}));
+}
 int main(int argc, char** argv) {
   assert(argc == 2);
   switch (std::atoi(argv[1])) {
@@ -489,7 +587,9 @@ int main(int argc, char** argv) {
     case 7: independent_mr_release(); break;
     case 8: shared_mr_between_proxies(); break;
     case 9: production_loop_head_of_line(); break;
-    case 10: connection_removed_in_flight(); break;
+    case 10: completion_errors(); break;
+    case 11: connection_removed_in_flight(); break;
+    case 12: full_window_on_one_peer(); break;
     default: return 1;
   }
 }
@@ -545,7 +645,9 @@ class CooperativeProxyAdapterTests(unittest.TestCase):
             "independent MR releases and concurrent registration progress",
             "shared MR pins across proxies and failed pin acquisition",
             "production old/new send loops differ on head-of-line blocking",
+            "proxy loops record completion queue errors per task",
             "removed connection stays open until its request finishes",
+            "a full wr_id window on one peer does not hold the other",
         )
         for index, case in enumerate(cases):
             with self.subTest(case=case):

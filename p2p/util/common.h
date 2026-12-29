@@ -40,6 +40,11 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+// Set when this thread polls a work request that completed in error, or when a
+// broken QP rejects its post. A proxy thread clears it before a task and then
+// records it in the TransferStatus.
+inline thread_local bool uccl_saw_cqe_error = false;
+
 typedef uint64_t PeerID;
 struct ConnID {
   void* context;
@@ -375,6 +380,8 @@ struct CQMeta {
   ibv_wc_opcode op_code;
   uint32_t len;
   ImmData imm;
+  // Anything but IBV_WC_SUCCESS means the WR failed; then only wr_id is valid.
+  ibv_wc_status status = IBV_WC_SUCCESS;
   bool has_imm() const;
 
   friend std::ostream& operator<<(std::ostream& os, CQMeta const& meta);

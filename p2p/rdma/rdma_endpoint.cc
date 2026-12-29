@@ -852,6 +852,13 @@ bool RDMAEndpoint::check_send_complete_once(uint64_t peer_id, int64_t wr_id) {
   return get_send_group(peer_id)->check_completion(wr_id);
 }
 
+bool RDMAEndpoint::send_request_failed(uint64_t peer_id, int64_t wr_id) {
+  std::shared_lock<std::shared_mutex> lock(send_channel_mutex_);
+  auto it = send_channel_groups_.find(peer_id);
+  if (unlikely(it == send_channel_groups_.end())) return true;
+  return it->second->request_failed(wr_id);
+}
+
 SendConnection* RDMAEndpoint::get_send_group_raw(uint64_t peer_id) {
   std::shared_lock<std::shared_mutex> lock(send_channel_mutex_);
   auto it = send_channel_groups_.find(peer_id);
