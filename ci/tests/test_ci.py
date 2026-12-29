@@ -543,6 +543,11 @@ class AdmissionTests(unittest.TestCase):
                 report = evaluate(Path(tmp), {})
                 self.assertEqual(bool(report["failures"]), code == 1)
                 self.assertEqual(report["measurements"], [])
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    report_results(Path(tmp))
+                status = "FAIL" if code == 1 else "SKIP"
+                self.assertIn(f"| gpu | `t` | {status} |", output.getvalue())
 
     def test_artifact_collection_ssh_loss_skips_target(self):
         definition = dict(id="t", tier="performance", nodes=1)

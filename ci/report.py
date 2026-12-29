@@ -33,21 +33,19 @@ def report_results(root):
         found = True
         data = json.loads(path.read_text())
         results = [r for r in data["results"] if not r.get("not_participating")]
-        failed = [r for r in results if r["exit_code"]]
+        failed = [r for r in results if r["exit_code"] and not r.get("skip_reason")]
+        failed_ids = {r["id"] for r in failed}
         skipped = [r for r in results if r.get("skip_reason")]
         for name in dict.fromkeys(r["id"] for r in results):
             ranks = [r for r in results if r["id"] == name]
+            if name in failed_ids:
+                status = "FAIL"
+            elif any(r.get("skip_reason") for r in ranks):
+                status = "SKIP"
+            else:
+                status = "PASS"
             timings.append(
-                (
-                    path.parent.name,
-                    name,
-                    (
-                        "SKIP"
-                        if any(r.get("skip_reason") for r in ranks)
-                        else ("FAIL" if any(r["exit_code"] for r in ranks) else "PASS")
-                    ),
-                    max(r["seconds"] for r in ranks),
-                )
+                (path.parent.name, name, status, max(r["seconds"] for r in ranks))
             )
         print(
             f"| {path.parent.name} | {len(results)-len(failed)-len(skipped)} | {len(failed)} | {len(skipped)} | {'FAILED' if data.get('infrastructure_error') else 'OK'} |"
