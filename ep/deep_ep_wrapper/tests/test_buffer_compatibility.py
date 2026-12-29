@@ -504,6 +504,37 @@ def test_ll_combine_preallocated_output(isolated_deep_ep_import, dedup, shape, d
         assert runtime.combine_args is None
 
 
+@pytest.mark.parametrize("dedup", [False, True])
+@pytest.mark.parametrize("supply_out", [False, True], ids=["allocated", "supplied"])
+def test_ll_combine_rejects_x_hidden_mismatch(
+    isolated_deep_ep_import, dedup, supply_out
+):
+    _, buffer, runtime, handle = _ll_setup(isolated_deep_ep_import, "cuda:0")
+    x = _LLTensor((2, 6, _LL_HIDDEN * 2))
+    indices = _LLTensor((2, 2), dtype="int64")
+    out = _LLTensor((2, _LL_HIDDEN)) if supply_out else None
+    allocated = []
+    torch = sys.modules["torch"]
+    orig_empty = torch.empty
+
+    def track_empty(*args, **kwargs):
+        allocated.append(args)
+        return orig_empty(*args, **kwargs)
+
+    isolated_deep_ep_import.setattr(torch, "empty", track_empty, raising=False)
+
+    with pytest.raises(ValueError, match=f"hidden width {_LL_HIDDEN}"):
+        if dedup:
+            dedup_handle = (*handle, _LLTensor((1,), dtype="int32"), (1, 2, 3))
+            buffer.low_latency_combine_dedup(x, indices, dedup_handle, out=out)
+        else:
+            weights = _LLTensor(indices.shape, dtype="float32")
+            buffer.low_latency_combine(x, indices, weights, handle, out=out)
+
+    assert allocated == []
+    assert runtime.combine_args is None
+
+
 def test_ll_combine_staging_follows_handle_device(isolated_deep_ep_import):
     # The current device is cuda:0, the dispatch handle lives on cuda:1.
     deep_ep, buffer, runtime, handle = _ll_setup(

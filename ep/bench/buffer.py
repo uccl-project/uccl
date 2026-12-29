@@ -103,6 +103,10 @@ def _require_ll_routing(topk_idx: torch.Tensor, topk_weights: torch.Tensor) -> N
 
 
 def _ll_combine_output(x, topk_idx, hidden, out):
+    if x.dim() != 3 or x.size(2) != hidden:
+        raise ValueError(
+            f"x must be 3D with hidden width {hidden}, got {tuple(x.shape)}"
+        )
     # The runtime writes one row per routed token, even if the dispatch
     # handle was allocated for a larger batch.
     shape = (topk_idx.size(0), hidden)
