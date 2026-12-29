@@ -783,16 +783,18 @@ void Proxy::run_dual() {
   while (ctx_.progress_run.load(std::memory_order_acquire)) {
     adaptive_sleeper_.maybe_sleep(ctx_);
 
+    bool cq_empty = true;
     if (use_cxi_transport()) {
       poll_cxi_completions();
     } else {
-      poll_cq_dual(ctx_, acked_wrs_, cfg_.thread_idx, ring, ctx_by_tag_,
-                   atomic_buffer_ptr_, cfg_.num_ranks, cfg_.num_experts,
-                   pending_atomic_updates, cfg_.rank, cfg_.num_nodes,
-                   adaptive_sleeper_, cfg_.use_normal_mode);
+      cq_empty =
+          poll_cq_dual(ctx_, acked_wrs_, cfg_.thread_idx, ring, ctx_by_tag_,
+                       atomic_buffer_ptr_, cfg_.num_ranks, cfg_.num_experts,
+                       pending_atomic_updates, cfg_.rank, cfg_.num_nodes,
+                       adaptive_sleeper_, cfg_.use_normal_mode) == 0;
     }
     notify_gpu_completion(my_tail);
-    post_gpu_command(my_tail, seen);
+    post_gpu_command(my_tail, seen, cq_empty);
 #ifdef USE_RECEIVER_BARRIER
     if (!cfg_.use_normal_mode) {
       apply_pending_updates(ctx_, pending_atomic_updates, atomic_buffer_ptr_,
@@ -881,7 +883,7 @@ void Proxy::notify_gpu_completion(uint64_t& my_tail) {
   adaptive_sleeper_.update_timer();
 }
 
-void Proxy::post_gpu_command(uint64_t& my_tail, size_t& seen) {
+void Proxy::post_gpu_command(uint64_t& my_tail, size_t& seen, bool cq_empty) {
 #ifdef USE_MSCCLPP_FIFO_BACKEND
   // All FIFOs of this thread post on the same QPs per peer, so the per-FIFO
   // in-flight limit alone can overrun a send queue (max_send_wr =
@@ -1104,7 +1106,11 @@ void Proxy::post_gpu_command(uint64_t& my_tail, size_t& seen) {
 #endif
   }
 
-  if (check_quiet && siblings_drained) try_complete_quiet();
+  // An emulated head release takes effect on the receiving proxy's CQ
+  // poll. Even a short batch can leave earlier credits queued. Keep making
+  // progress on all rings until a poll after the QUIET finds the CQ empty.
+  if (check_quiet && siblings_drained && (!cfg_.use_normal_mode || cq_empty))
+    try_complete_quiet();
 
   // This does not deallocate the memory, saving malloc overhead.
   wrs_to_post.clear();
