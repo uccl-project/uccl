@@ -915,14 +915,14 @@ void Proxy::post_gpu_command(uint64_t& my_tail, size_t& seen) {
   size_t thread_pending = 0;
   for (auto const& pend : fifo_pending_) thread_pending += pend.size();
 #endif
-  // A CXI QUIET read in pass k is acked at the end of pass k+1 (or later) if
-  // that pass read every sibling ring until empty; a ring that stops early
-  // keeps it pending. Assumes no other producer pushes to these rings while
-  // the QUIET is pending.
-  bool const check_cxi_quiet = cxi_quiet_pending_;
-  size_t const cxi_quiet_rb_idx =
-      check_cxi_quiet ? static_cast<size_t>(cxi_quiet_wr_ >> 32) : SIZE_MAX;
-  bool cxi_siblings_drained = true;
+  // A QUIET read in pass k is acked on pass k+1 (or later) once a full pass
+  // reads every sibling ring until empty and no earlier operations remain in
+  // flight; a ring that stops early keeps it pending. Assumes no other
+  // producer pushes to these rings while the QUIET is pending.
+  bool const check_quiet = quiet_pending_;
+  size_t const quiet_rb_idx =
+      check_quiet ? static_cast<size_t>(quiet_wr_ >> 32) : SIZE_MAX;
+  bool siblings_drained = true;
   // Multi-ring buffer processing: collect commands from all ring buffers
   // Process each ring buffer (similar to test_multi_ring_throughput.cu)
   for (size_t rb_idx = 0; rb_idx < cfg_.d2h_queues.size(); rb_idx++) {
@@ -1002,7 +1002,7 @@ void Proxy::post_gpu_command(uint64_t& my_tail, size_t& seen) {
           assert(!ctx_.quiet_inflight);
           assert(ctx_.quiet_wr == -1);
           ctx_.quiet_inflight = true;
-          if (use_cxi_transport()) ctx_.quiet_wr = unique_wr_id;
+          ctx_.quiet_wr = static_cast<int64_t>(unique_wr_id);
         }
         break;
       } else {
@@ -1011,8 +1011,8 @@ void Proxy::post_gpu_command(uint64_t& my_tail, size_t& seen) {
       }
     }
 
-    if (!ring_drained && rb_idx != cxi_quiet_rb_idx) {
-      cxi_siblings_drained = false;
+    if (!ring_drained && rb_idx != quiet_rb_idx) {
+      siblings_drained = false;
     }
 
 #else
@@ -1040,13 +1040,17 @@ void Proxy::post_gpu_command(uint64_t& my_tail, size_t& seen) {
       // NOTE(MaoZiming): Non-blocking. prevent local and remote both while
       // loop.
       if (cmd == CmdType::EMPTY) {
-        if (rb_idx != cxi_quiet_rb_idx) cxi_siblings_drained = false;
+        if (rb_idx != quiet_rb_idx) siblings_drained = false;
         break;
       }
 
       TransferCmd& cmd_entry = h->load_cmd_entry(i);
       if (cmd_entry.cmd_type == CmdType::EMPTY) {
-        if (rb_idx != cxi_quiet_rb_idx) cxi_siblings_drained = false;
+        if (rb_idx != quiet_rb_idx) siblings_drained = false;
+        break;
+      }
+      if (get_base_cmd(cmd_entry.cmd_type) == CmdType::QUIET &&
+          quiet_pending_) {
         break;
       }
 
@@ -1100,7 +1104,7 @@ void Proxy::post_gpu_command(uint64_t& my_tail, size_t& seen) {
 #endif
   }
 
-  if (check_cxi_quiet && cxi_siblings_drained) complete_cxi_quiet();
+  if (check_quiet && siblings_drained) try_complete_quiet();
 
   // This does not deallocate the memory, saving malloc overhead.
   wrs_to_post.clear();
@@ -1257,13 +1261,40 @@ void Proxy::poll_cxi_completions() {
   if (ne > 0) adaptive_sleeper_.update_timer();
 }
 
-void Proxy::complete_cxi_quiet() {
-  while (cxi_outstanding_ops_ > 0) {
-    poll_cxi_completions();
-    if (cxi_outstanding_ops_ > 0) cpu_relax();
+bool Proxy::has_outstanding_ops_for_quiet() const {
+  if (use_cxi_transport()) {
+    return cxi_outstanding_ops_ > 0;
   }
-  acked_wrs_.insert(cxi_quiet_wr_);
-  cxi_quiet_pending_ = false;
+#ifdef USE_MSCCLPP_FIFO_BACKEND
+  for (auto const& pend : fifo_pending_) {
+    for (auto const& [wr, bytes] : pend) {
+      (void)bytes;
+      if (wr != quiet_wr_ && acked_wrs_.find(wr) == acked_wrs_.end()) {
+        return true;
+      }
+    }
+  }
+  return false;
+#else
+  size_t const quiet_rb_idx = static_cast<size_t>(quiet_wr_ >> 32);
+  uint64_t const quiet_cmd_idx = quiet_wr_ & 0xFFFFFFFFULL;
+  for (size_t rb_idx = 0; rb_idx < ring_seen_.size(); ++rb_idx) {
+    uint64_t const expected_tail =
+        (rb_idx == quiet_rb_idx) ? quiet_cmd_idx : ring_seen_[rb_idx];
+    if (ring_tails_[rb_idx] < expected_tail) {
+      return true;
+    }
+  }
+  return false;
+#endif
+}
+
+void Proxy::try_complete_quiet() {
+  if (!quiet_pending_ || has_outstanding_ops_for_quiet()) {
+    return;
+  }
+  acked_wrs_.insert(quiet_wr_);
+  quiet_pending_ = false;
 }
 
 void Proxy::post_cxi_commands(std::vector<uint64_t> const& wrs_to_post,
@@ -1323,11 +1354,11 @@ void Proxy::post_cxi_commands(std::vector<uint64_t> const& wrs_to_post,
         // Do not drain here: commands of sibling rings that this batch holds
         // after the QUIET, or that are not read yet, would not be covered.
         // post_gpu_command() completes the QUIET after a full pass.
-        if (cxi_quiet_pending_) {
+        if (quiet_pending_) {
           throw std::runtime_error("CXI QUIET posted while one is pending");
         }
-        cxi_quiet_pending_ = true;
-        cxi_quiet_wr_ = wrs_to_post[i];
+        quiet_pending_ = true;
+        quiet_wr_ = wrs_to_post[i];
         break;
       case CmdType::BARRIER:
         send_barrier(wrs_to_post[i]);
@@ -1467,58 +1498,15 @@ void Proxy::post_gpu_commands_mixed(
 
   if (!quiet_cmds.empty()) {
 #ifdef USE_MSCCLPP_FIFO_BACKEND
-    assert(quiet_wrs.size() == 1 && ctx_.quiet_wr == -1);
+    assert(quiet_wrs.size() == 1 &&
+           ctx_.quiet_wr == static_cast<int64_t>(quiet_wrs[0]));
 #endif
-    ctx_.quiet_wr = quiet_wrs[0];
-    quiet(quiet_wrs, quiet_cmds);
+    assert(!quiet_pending_);
+    quiet_pending_ = true;
+    quiet_wr_ = quiet_wrs[0];
     quiet_wrs.clear();
     quiet_cmds.clear();
   }
-}
-
-void Proxy::quiet_cq() {
-  auto outstanding_batches = [&]() -> size_t { return 0; };
-  constexpr int kConsecutiveEmptyToExit = 3;
-  int empty_iters = 0;
-  ibv_wc wc[kMaxOutstandingSends];
-  using clock = std::chrono::steady_clock;
-  auto last_log = clock::now();
-  std::set<PendingUpdate> pending_atomic_updates;
-  for (;;) {
-    int ne = poll_cq_once(get_cq(ctx_), wc, kMaxOutstandingSends);
-    if (ne > 0) {
-      empty_iters = 0;
-      local_process_completions(ctx_, acked_wrs_, cfg_.thread_idx, wc, ne,
-                                ctx_by_tag_);
-      remote_process_completions(
-          ctx_, cfg_.thread_idx, ring, ne, wc, ctx_by_tag_, atomic_buffer_ptr_,
-          cfg_.num_ranks, cfg_.num_experts, pending_atomic_updates, cfg_.rank,
-          cfg_.num_nodes, cfg_.use_normal_mode);
-#ifdef USE_RECEIVER_BARRIER
-      if (!cfg_.use_normal_mode) {
-        apply_pending_updates(ctx_, pending_atomic_updates, atomic_buffer_ptr_,
-                              cfg_.num_experts, cfg_.num_ranks);
-      }
-#endif
-    } else {
-      ++empty_iters;
-    }
-    if (outstanding_batches() == 0 && empty_iters >= kConsecutiveEmptyToExit) {
-      break;
-    }
-    auto now = clock::now();
-    if (now - last_log > std::chrono::milliseconds(1000)) {
-      fprintf(stderr, "[quiet] polling... outstanding=%zu\n",
-              outstanding_batches());
-      last_log = now;
-    }
-  }
-}
-
-void Proxy::quiet(std::vector<uint64_t> wrs, std::vector<TransferCmd> cmds) {
-  assert(cmds.size() == 1 && "quiet size must be 1");
-  quiet_cq();
-  acked_wrs_.insert(wrs[0]);
 }
 
 void Proxy::destroy() {
@@ -1531,6 +1519,8 @@ void Proxy::destroy() {
     cxi_transport_ = nullptr;
 
     acked_wrs_.clear();
+    quiet_pending_ = false;
+    quiet_wr_ = 0;
     wr_id_to_start_time_.clear();
     ctxs_for_all_ranks_.clear();
     ctx_by_tag_.clear();
@@ -1741,6 +1731,8 @@ void Proxy::destroy() {
 #endif
 
   acked_wrs_.clear();
+  quiet_pending_ = false;
+  quiet_wr_ = 0;
   wr_id_to_start_time_.clear();
   ctxs_for_all_ranks_.clear();
   ctx_by_tag_.clear();
