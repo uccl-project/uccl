@@ -102,6 +102,24 @@ def _require_ll_routing(topk_idx: torch.Tensor, topk_weights: torch.Tensor) -> N
         )
 
 
+def _ll_combine_output(x, topk_idx, hidden, out):
+    if x.dim() != 3 or x.size(2) != hidden:
+        raise ValueError(
+            f"x must be 3D with hidden width {hidden}, got {tuple(x.shape)}"
+        )
+    # The runtime writes one row per routed token, even if the dispatch
+    # handle was allocated for a larger batch.
+    shape = (topk_idx.size(0), hidden)
+    if out is None:
+        return torch.empty(shape, device=x.device, dtype=x.dtype)
+    if out.shape != shape or out.device != x.device:
+        raise ValueError(
+            f"out must have shape {shape} on {x.device}, "
+            f"got {tuple(out.shape)} on {out.device}"
+        )
+    return out
+
+
 class Buffer:
     """
     The core expert-parallel (EP) communication buffers for Mixture of Experts (MoE) model, which supports:
@@ -747,7 +765,7 @@ class Buffer:
             return_recv_hook: return a receiving hook if set. If set, the kernel will just do the RDMA request issues,
                 but **without actually receiving the data**. You must call the received hook to make sure the data's arrival.
                 If you do not set this flag, the kernel will ensure the data's arrival.
-            out: the in-place output tensor, if set, the kernel will write the result to this tensor and return it directly.
+            out: optional in-place output of shape [num_combined_tokens, hidden] on the same device as x.
             combine_wait_recv_cost_stats: a cumulative time spent waiting to receive each token tensor for statistics,
                 which should have shape `[num_ranks, num_ranks]` and be typed as `torch.int64`.
                 This is useful for detecting and pre-cisely localizing slow anomalies.
@@ -807,13 +825,9 @@ class Buffer:
                 )
             x_for_combine = staged
         _require_packed("x", x_for_combine, torch.bfloat16)
+        combined_x = _ll_combine_output(x_for_combine, topk_idx, hidden, out)
         for proxy in self.proxies:
             proxy.notify_proxy_thread_adaptive_sleeper()
-        combined_x = (
-            out
-            if out is not None
-            else torch.empty((topk_idx.size(0), hidden), device=x.device, dtype=x.dtype)
-        )
         compute_stream_ptr = self._ll_compute_stream_ptr(x.device)
         event, hook = self.runtime.low_latency_combine(
             x_for_combine.data_ptr(),
@@ -1007,14 +1021,13 @@ class Buffer:
         Reduce-before-send combine for a `low_latency_dispatch_dedup` handle: the expert side sums
         w_k * x_k over its local experts per received token (weights from the dispatch) and sends one
         BF16 row; this rank adds one partial per destination rank.
+        If supplied, out must have shape [num_combined_tokens, hidden] on the same device as x.
         With `compress`, rows sent over RDMA use an exact per-row window code (3-bit exponent codes
         plus escapes); the result is bit-identical to the uncompressed combine.
         """
         _require_packed("x", x, torch.bfloat16)
         _require_packed("topk_idx", topk_idx, torch.int64)
         _require_packed("out", out, torch.bfloat16)
-        for proxy in self.proxies:
-            proxy.notify_proxy_thread_adaptive_sleeper()
         (
             _src_info,
             _layout_range,
@@ -1024,11 +1037,9 @@ class Buffer:
             dedup_aux,
             (dedup_hdr_ptr, dedup_pos_ptr, dedup_count_ptr),
         ) = handle
-        combined_x = (
-            out
-            if out is not None
-            else torch.empty((topk_idx.size(0), hidden), device=x.device, dtype=x.dtype)
-        )
+        combined_x = _ll_combine_output(x, topk_idx, hidden, out)
+        for proxy in self.proxies:
+            proxy.notify_proxy_thread_adaptive_sleeper()
         compute_stream_ptr = self._ll_compute_stream_ptr(x.device)
         event, hook = self.runtime.low_latency_combine_dedup(
             x.data_ptr(),

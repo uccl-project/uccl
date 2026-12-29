@@ -1,6 +1,7 @@
 #include "ib_data_channel_impl.h"
 #include "util/debug.h"
 #include "util/util.h"
+#include "wr_id.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -16,7 +17,6 @@
 #define TIMEOUT 14
 static constexpr uint32_t kDefaultMaxReadAtomic = 16;
 static constexpr int kMaxCqe = kMaxSendWr + kMaxRecvWr;
-static constexpr uint64_t kRecvWrIdMask = 1ull << 63;
 
 static inline uint8_t get_read_atomic_depth(char const* env_name,
                                             uint8_t device_cap) {
@@ -211,6 +211,15 @@ bool IBDataChannelImpl::poll_once(struct ibv_cq_ex* cq_ex,
                        << wc->qp_num << ", wc_flags=0x" << wc->wc_flags
                        << std::dec;
       }
+      // A flushed recv WR is not a failed send: its low bits (0..31) would be
+      // taken for a message seq and retire that message early.
+      if (wr_id & kRecvWrIdMask) continue;
+      // Report the failed WR so its request completes as failed instead of
+      // waiting forever for an ack. Only wr_id is defined for an error CQE.
+      CQMeta cq_data{};
+      cq_data.wr_id = wr_id;
+      cq_data.status = status;
+      cq_datas.emplace_back(cq_data);
     } else {
       CQMeta cq_data{};
       cq_data.wr_id = wr_id;

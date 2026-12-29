@@ -495,11 +495,26 @@ int uccl_engine_recv(uccl_conn_t* conn, uccl_mr_t mr, void* data,
 }
 
 bool uccl_engine_xfer_status(uccl_conn_t* conn, uint64_t transfer_id) {
+  // Callers stop waiting on true, so a failure reports done here too. A
+  // completion queue error is the exception: such a transfer never used to
+  // finish, so callers would take done for success.
   bool is_done;
-  if (!conn->engine->endpoint->poll_async(transfer_id, &is_done)) {
+  if (!conn->engine->endpoint->poll_async(transfer_id, &is_done,
+                                          /*keep_cqe_error=*/true) &&
+      is_done) {
     UCCL_LOG(ERROR) << "Transfer failed: " << transfer_id;
   }
   return is_done;
+}
+
+uccl_xfer_state_t uccl_engine_xfer_poll(uccl_conn_t* conn,
+                                        uint64_t transfer_id) {
+  bool is_done;
+  if (!conn->engine->endpoint->poll_async(transfer_id, &is_done)) {
+    UCCL_LOG(ERROR) << "Transfer failed: " << transfer_id;
+    return UCCL_XFER_FAILED;
+  }
+  return is_done ? UCCL_XFER_DONE : UCCL_XFER_PENDING;
 }
 
 int uccl_engine_start_listener(uccl_conn_t* conn) {

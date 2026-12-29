@@ -110,6 +110,69 @@
       "command": "python3 -m pytest -q p2p/tests/test_benchmark_uccl.py --junitxml=\"$CI_TEST_JUNIT\""
     },
     {
+      "id": "p2p.cpu.c_api_xfer_status",
+      "sources": [
+        "p2p/tests/test_c_api_xfer_status.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_c_api_xfer_status.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
+      "id": "p2p.cpu.completion_path",
+      "sources": [
+        "p2p/tests/test_completion_path.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_completion_path.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
+      "id": "p2p.cpu.post_after_failure",
+      "sources": [
+        "p2p/tests/test_post_after_failure.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_post_after_failure.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
       "id": "p2p.cpu.cnrt_staging",
       "sources": [
         "p2p/tests/test_cnrt_staging.py"
@@ -192,6 +255,27 @@
       "gpus": 0,
       "timeout": 180,
       "command": "python3 -m pytest -q p2p/tests/test_connection_release.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
+      "id": "p2p.cpu.accept_ready_peer",
+      "sources": [
+        "p2p/tests/test_accept_ready_peer.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_accept_ready_peer.py --junitxml=\"$CI_TEST_JUNIT\""
     },
     {
       "id": "p2p.cpu.channel_cache",
@@ -697,6 +781,27 @@
       "gpus": 0,
       "timeout": 180,
       "command": "python3 -m pytest -q ep/tests/test_ll_write_imm.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
+      "id": "ep.cpu.proxy_quiet",
+      "sources": [
+        "ep/tests/test_proxy_quiet.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "ep/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q ep/tests/test_proxy_quiet.py --junitxml=\"$CI_TEST_JUNIT\""
     },
     {
       "id": "ep.cpu.rdma_addressing",

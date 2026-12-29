@@ -2,6 +2,7 @@
 #include "util/debug.h"
 #include "util/gpu_rt.h"
 #include "util/util.h"
+#include <algorithm>
 
 // ── Lifecycle ────────────────────────────────────────────────────────────────
 RDMAEndpoint::RDMAEndpoint(int gpu_index, uint64_t port,
@@ -556,20 +557,23 @@ ConnID RDMAEndpoint::uccl_accept(std::string& remote_ip, int* remote_gpuidx) {
     {
       {
         std::unique_lock<std::shared_mutex> lock(accepted_meta_mutex_);
-        if (!accepted_meta_.empty()) {
-          // Get the first accepted connection
-          auto it = accepted_meta_.begin();
-          if (get_or_create_recv_group(it->first)->channel_count() ==
-              kQpNumPerChannel + 1) {
-            peer_id = it->first;
-            accepted = it->second;
-            accepted_meta_.erase(it);
-            UCCL_LOG(INFO, UCCL_RDMA)
-                << "Accepted connection: peer_id=" << peer_id
-                << ", ip=" << accepted.ip << ", port=" << accepted.port
-                << ", gpu_id=" << accepted.gpu_id;
-            break;
-          }
+        // Look past peers that are still connecting. One that died meanwhile
+        // never becomes ready.
+        auto it = std::find_if(
+            accepted_meta_.begin(), accepted_meta_.end(),
+            [this](auto const& entry) {
+              return get_or_create_recv_group(entry.first)->channel_count() ==
+                     kQpNumPerChannel + 1;
+            });
+        if (it != accepted_meta_.end()) {
+          peer_id = it->first;
+          accepted = it->second;
+          accepted_meta_.erase(it);
+          UCCL_LOG(INFO, UCCL_RDMA)
+              << "Accepted connection: peer_id=" << peer_id
+              << ", ip=" << accepted.ip << ", port=" << accepted.port
+              << ", gpu_id=" << accepted.gpu_id;
+          break;
         }
       }
     }
@@ -850,6 +854,13 @@ bool RDMAEndpoint::check_send_complete_once(uint64_t peer_id, int64_t wr_id) {
   // UCCL_LOG(INFO, UCCL_RDMA) << "check_send_complete - peer_id: " << peer_id
   //           << ", wr_id: " << wr_id;
   return get_send_group(peer_id)->check_completion(wr_id);
+}
+
+bool RDMAEndpoint::send_request_failed(uint64_t peer_id, int64_t wr_id) {
+  std::shared_lock<std::shared_mutex> lock(send_channel_mutex_);
+  auto it = send_channel_groups_.find(peer_id);
+  if (unlikely(it == send_channel_groups_.end())) return true;
+  return it->second->request_failed(wr_id);
 }
 
 SendConnection* RDMAEndpoint::get_send_group_raw(uint64_t peer_id) {
