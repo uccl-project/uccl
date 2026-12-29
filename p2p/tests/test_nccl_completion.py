@@ -55,6 +55,7 @@ struct NCCLEndpoint {
   Conn connection;
   uint64_t next_write = 0;
   ASYNC_HANDLE
+  void remove_peer(uint64_t);
   int gpu_index();
   ConnID uccl_connect(int, int, int, int, std::string const&, uint16_t);
   ConnID uccl_accept(int, int, int, std::string&, int*, int*);

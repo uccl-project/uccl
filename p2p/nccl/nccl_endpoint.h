@@ -108,6 +108,8 @@ class NCCLEndpoint {
   // NCCL has no device selection or unified socket; keep these as no-ops.
   int get_best_dev_idx(int gpu_idx) { return 0; }
 
+  void remove_peer(uint64_t peer_id);
+
   // Get the socket file descriptor for a connection.
   int get_sock_fd(uint64_t peer_id);
 

@@ -87,7 +87,9 @@ struct EndpointOps<NCCLEndpoint> {
   static void uccl_flush_send(std::shared_ptr<NCCLEndpoint> const& s) {}
 
   static void uccl_remove_peer(std::shared_ptr<NCCLEndpoint> const& s,
-                               uint64_t peer_id) {}
+                               uint64_t peer_id) {
+    s->remove_peer(peer_id);
+  }
 
   static SendConnection* uccl_resolve_send_group(
       std::shared_ptr<NCCLEndpoint> const& s, uint64_t peer_id) {

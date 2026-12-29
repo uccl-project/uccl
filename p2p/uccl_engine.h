@@ -65,7 +65,7 @@ uccl_conn_t* uccl_engine_connect(uccl_engine_t* engine, char const* ip_addr,
                                  char const* remote_gpu, int remote_port,
                                  bool same_process = false);
 /**
- * Start the listener thread for the connection.
+ * Mark the connection as listening. Its transport handles notifications.
  * @param conn          Connection handle.
  * @return              0 on success, non-zero on failure.
  */
