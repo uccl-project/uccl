@@ -13,6 +13,9 @@ DOUBLES = r"""
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <cstring>
+#include <fcntl.h>
+#include <unistd.h>
 #include <condition_variable>
 #include <cstdint>
 #include <future>
@@ -55,10 +58,21 @@ struct Endpoint {
   bool connect_loopback(Conn& parent);
   bool remove_during_connect = false;
   int dials = 0;
+  void start_passive_accept() {}
+  bool accept(std::string& ip, int& gpu, uint64_t& id) {
+    ip = "127.0.0.1";
+    gpu = 0;
+    id = 1;
+    return true;
+  }
+  int get_sock_fd(uint64_t) { return STDIN_FILENO; }
+  std::string get_oob_conn_key(uint64_t) { return {}; }
   bool connect(std::string, int, int, uint64_t&);
 };
 struct uccl_engine { Endpoint* endpoint; };
-struct uccl_conn { uint64_t conn_id; uccl_engine* engine; };
+using uccl_engine_t = uccl_engine;
+bool is_nccl_transport() { return false; }
+CONNECTION
 typedef uccl_conn uccl_conn_t;
 
 int rings_detached = 0;
@@ -66,7 +80,6 @@ std::vector<uint64_t> closed_peers;
 namespace uccl {
 void detach_shared_ring(void*, int, size_t) { ++rings_detached; }
 }
-void uccl_engine_stop_listener(uccl_conn_t*) {}
 void uccl_remove_peer(Endpoint* endpoint, uint64_t peer_id) {
   // Other connections must be able to start transfers while QPs are closed.
   assert(std::async(std::launch::async, [&] {
@@ -104,7 +117,20 @@ int main() {
   // A transfer in flight keeps the removed connection's peer open.
   conns[1] = endpoint.make_conn(network(7));
   auto transfer = conns.at(1);
-  uccl_engine_conn_destroy(new uccl_conn{1, &engine});
+  // RDMA accept uses zero as a placeholder, not an owned socket.
+  char ip[64];
+  int gpu;
+  auto* accepted = uccl_engine_accept(&engine, ip, sizeof(ip), &gpu);
+  if (!accepted || uccl_engine_start_listener(accepted) ||
+      uccl_engine_start_listener(accepted) == 0) {
+    std::cerr << "Expected one listener registration\n";
+    return 1;
+  }
+  uccl_engine_conn_destroy(accepted);
+  if (fcntl(STDIN_FILENO, F_GETFD) < 0) {
+    std::cerr << "Connection teardown closed stdin\n";
+    return 1;
+  }
   assert(conns.empty() && closed_peers.empty());
   transfer.reset();
   assert(closed_peers == Peers{7});
@@ -155,8 +181,13 @@ def _function(path, signature):
 
 class ConnectionReleaseTests(unittest.TestCase):
     def test_peer_is_closed_after_its_last_transfer(self):
+        api = (ROOT / "p2p/uccl_engine.cc").read_text()
+        start = api.index("struct uccl_conn {")
         source = (
-            DOUBLES
+            DOUBLES.replace("CONNECTION", api[start : api.index("\n};", start) + 3])
+            + _function("p2p/uccl_engine.cc", "uccl_conn_t* uccl_engine_accept(")
+            + _function("p2p/uccl_engine.cc", "int uccl_engine_start_listener(")
+            + _function("p2p/uccl_engine.cc", "int uccl_engine_stop_listener(")
             + _function("p2p/engine.cc", "std::shared_ptr<Conn> Endpoint::make_conn(")
             + _function("p2p/engine.cc", "bool Endpoint::connect_loopback(")
             + _function("p2p/engine.cc", "bool Endpoint::remove_remote_endpoint(")
@@ -175,7 +206,13 @@ class ConnectionReleaseTests(unittest.TestCase):
                 timeout=60,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            result = subprocess.run([exe], text=True, capture_output=True, timeout=10)
+            result = subprocess.run(
+                [exe],
+                stdin=subprocess.DEVNULL,
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
             self.assertEqual(result.returncode, 0, result.stderr)
 
 

@@ -242,7 +242,7 @@ bool NCCLEndpoint::send_all_(int fd, void const* buf, size_t len) const {
   char const* p = static_cast<char const*>(buf);
   size_t sent = 0;
   while (sent < len) {
-    ssize_t rc = ::send(fd, p + sent, len - sent, 0);
+    ssize_t rc = ::send(fd, p + sent, len - sent, MSG_NOSIGNAL);
     if (rc <= 0) return false;
     sent += static_cast<size_t>(rc);
   }
@@ -474,6 +474,22 @@ bool NCCLEndpoint::transfer_internal_(Conn& conn, void* data, size_t size,
   ureq->context = handle;
   ureq->engine_idx = comm_index;
   return true;
+}
+
+void NCCLEndpoint::remove_peer(uint64_t peer_id) {
+  std::unique_ptr<Conn> conn;
+  {
+    std::lock_guard<std::mutex> lock(conn_mu_);
+    auto it = conn_map_.find(peer_id);
+    if (it == conn_map_.end()) return;
+    conn = std::move(it->second);
+    conn_map_.erase(it);
+  }
+  // The last transfer may release the peer on a different GPU.
+  int previous = -1;
+  gpuGetDevice(&previous);
+  cleanup_conn_(*conn);
+  if (previous >= 0 && previous != conn->local_gpu_idx) gpuSetDevice(previous);
 }
 
 void NCCLEndpoint::cleanup_conn_(Conn& conn) {

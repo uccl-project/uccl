@@ -9,13 +9,11 @@
 #include <arpa/inet.h>
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <condition_variable>
 #include <cstdbool>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
-#include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -45,11 +43,8 @@ struct uccl_engine {
 struct uccl_conn {
   uint64_t conn_id;
   uccl_engine* engine;
-  int sock_fd;               // Keep for backward compatibility
   std::string oob_conn_key;  // For epoll-based notifications
-  std::thread* listener_thread;
-  bool listener_running;
-  std::mutex listener_mutex;
+  std::atomic<bool> listener_running{false};
   bool is_local = false;      // True for intra-node (IPC) connections
   bool same_process = false;  // True for same-process local transfers
 };
@@ -200,7 +195,6 @@ uccl_conn_t* uccl_engine_connect(uccl_engine_t* engine, char const* ip_addr,
   bool ok;
   if (use_ipc) {
     ok = engine->endpoint->connect_local(remote_bdf, conn_id, same_process);
-    conn->sock_fd = -1;
     // Cross-process local: connect_local doesn't establish OOB, so create a
     // standalone OOB client for notification delivery.
     if (ok && !same_process) {
@@ -221,11 +215,8 @@ uccl_conn_t* uccl_engine_connect(uccl_engine_t* engine, char const* ip_addr,
     // Remote inter-node: use RDMA/NCCL network connection.
     ok = engine->endpoint->connect(std::string(ip_addr), 0, remote_port,
                                    conn_id);
-    if (ok) {
-      conn->sock_fd = engine->endpoint->get_sock_fd(conn_id);
-      if (!is_nccl_transport()) {
-        conn->oob_conn_key = engine->endpoint->get_oob_conn_key(conn_id);
-      }
+    if (ok && !is_nccl_transport()) {
+      conn->oob_conn_key = engine->endpoint->get_oob_conn_key(conn_id);
     }
   }
 
@@ -237,8 +228,6 @@ uccl_conn_t* uccl_engine_connect(uccl_engine_t* engine, char const* ip_addr,
   conn->engine = engine;
   conn->is_local = is_local;
   conn->same_process = same_process;
-  conn->listener_thread = nullptr;
-  conn->listener_running = false;
   return conn;
 }
 
@@ -260,13 +249,10 @@ uccl_conn_t* uccl_engine_accept(uccl_engine_t* engine, char* ip_addr_buf,
   std::strncpy(ip_addr_buf, ip_addr.c_str(), ip_addr_buf_len);
   *remote_gpu_idx = gpu_idx;
   conn->conn_id = conn_id;
-  conn->sock_fd = engine->endpoint->get_sock_fd(conn_id);
   if (!is_nccl_transport()) {
     conn->oob_conn_key = engine->endpoint->get_oob_conn_key(conn_id);
   }
   conn->engine = engine;
-  conn->listener_thread = nullptr;
-  conn->listener_running = false;
   return conn;
 }
 
@@ -518,50 +504,13 @@ uccl_xfer_state_t uccl_engine_xfer_poll(uccl_conn_t* conn,
 }
 
 int uccl_engine_start_listener(uccl_conn_t* conn) {
-  if (!conn) return -1;
-
-  if (conn->listener_running) {
-    return -1;
-  }
-
-  conn->listener_running = true;
-  // Notifications are handled by backend control channels; no separate
-  // listener thread is needed.
-  conn->listener_thread = nullptr;
-
-  return 0;
+  // The transport owns the control channel and its receive thread.
+  return conn && !conn->listener_running.exchange(true) ? 0 : -1;
 }
 
 int uccl_engine_stop_listener(uccl_conn_t* conn) {
   if (!conn) return -1;
-
-  std::lock_guard<std::mutex> lock(conn->listener_mutex);
-
-  if (!conn->listener_running) {
-    return 0;
-  }
-
   conn->listener_running = false;
-
-  if (conn->sock_fd >= 0) {
-    close(conn->sock_fd);
-    conn->sock_fd = -1;
-  }
-
-  if (conn->listener_thread && conn->listener_thread->joinable()) {
-    auto future = std::async(std::launch::async,
-                             [conn]() { conn->listener_thread->join(); });
-
-    if (future.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
-      std::cout << "Warning: Listener thread not responding, detaching..."
-                << std::endl;
-      conn->listener_thread->detach();
-    }
-  }
-
-  delete conn->listener_thread;
-  conn->listener_thread = nullptr;
-
   return 0;
 }
 
