@@ -45,7 +45,7 @@ class RDMAConnection {
 
   // Select next channel via round-robin without acquiring `mutex_` in the
   // common case. Returns (channel_id, channel_ptr); on first call this
-  // primes the cache under a shared lock.
+  // primes the cache under an exclusive lock.
   std::pair<uint32_t, RDMADataChannel*> select_next_channel_round_robin_fast();
 
  protected:
