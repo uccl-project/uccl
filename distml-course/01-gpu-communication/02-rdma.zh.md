@@ -36,7 +36,7 @@ RDMA编程中有三组核心概念：
 * `lkey`用于访问本地已注册的内存区域。主机进程调用`libibverbs`接口时，需要提供这个key。
 * `rkey`用于访问已在远端网卡上注册的内存区域。远端进程通常通过TCP socket等带外通信方式，把它传给本地进程。
 
-**CQE：** 当一个verb执行完毕后，本地RDMA网卡会向对应SQ或RQ所绑定的CQ写入一个CQE。CQE记录操作是否成功，以及失败时的原因。
+**CQE：** 当需要报告操作完成时，本地RDMA网卡会向对应SQ或RQ所绑定的CQ写入一个CQE。CQE记录操作是否成功，以及失败时的原因。
 由于RDMA编程采用事件驱动的方式，完成通知还会带回一个含义由应用自行定义的64位整数，也就是主机进程提交verb时提供的`wr_id`。这个值会被原样返回，因此主机进程可以通过请求和完成通知中相同的`wr_id`，把完成事件与提交该verb时的上下文关联起来，并从这个上下文继续执行。例如，一个常见做法是：用`malloc`分配一个记录当前执行进度的上下文或状态对象，在提交verb时，把这个对象的指针转换为64位整数，作为`wr_id`传入。
 
 <a href="/distml/01-gpu-communication/images/02-queues.png" aria-label="Open the SEND and RECV diagram at full resolution">
@@ -88,9 +88,40 @@ if (ibv_post_send(qp, &write, &bad) != 0) {
 ```
 
 发送端最值得注意的是这两个请求。第一个请求向对方的payload写入8字节数据。第二个请求把对方按8字节对齐的计数器加一，并让网卡把更新前的值写回本地已注册的buffer。我们把两个工作请求串接起来，这样只需要调用一次`ibv_post_send`，就能提交两个请求，减少提交verb的开销。
-但要注意，这两个WQE执行完成后，都会在本地生成一个CQE，而不会在远端生成CQE。`IBV_SEND_SIGNALED`表示我们明确要求`fetch-add`这一atomics在本地生成一个CQE。
+但要注意，如果设置了`sq_sig_all=1`，这两个WQE执行成功后都会在本地生成一个CQE。两者都不会在远端生成CQE。`IBV_SEND_SIGNALED`表示我们明确要求`fetch-add`这一atomics在本地生成一个CQE。
 
 在两台GH200机器上运行时，发送端收到了`wr_id=42`的`fetch-add`成功完成通知，返回的计数器旧值为0。随后，发送端通过TCP告诉接收端操作已经完成。接收端再用`cudaMemcpy`把这两个值从显存中复制出来，打印出`GPU payload=123 counter=1`。请记住最后这个步骤，后面我们会讨论另一种情况：网卡写入时，GPU上的kernel**已经在运行**。
+
+### 在一台Linux主机上试一试
+
+[下载02-rxe.c](/distml/01-gpu-communication/code/02-rxe.c)，在一台Linux主机上试试同样的`write`和`fetch-add`。主机有没有GPU都可以。Soft-RoCE（RXE）在CPU上运行RDMA协议。两个进程分别注册自己的主机内存，并在同一个RXE设备上各建一个RC QP。
+
+这里的回环是怎么实现的？两个QP使用同一个以太网接口，但QP编号不同。上例用InfiniBand的LID寻址，这里用的是根据接口IPv4地址生成的全局标识符（GID）。由于两个进程运行在同一台主机上，本例用Unix域套接字代替上例的TCP连接，交换连接信息并传递就绪和完成信号。RXE本身并不要求使用Unix域套接字。应用程序通过`libibverbs`提交写入和原子加法请求，由RXE执行。
+
+在Ubuntu 24.04上，用`ip -br -4 addr`找到已启用且有IPv4地址的以太网接口，用它的名称替换下面的`ens5`。如果已有可用的`rxe0`，跳过`rdma link add`。如果`modprobe`找不到`rdma_rxe`，请查看发行版是否为当前内核提供了包含该模块的额外内核模块包。
+
+```bash
+sudo apt update
+sudo apt install -y build-essential libibverbs-dev ibverbs-providers \
+    ibverbs-utils rdma-core iproute2
+sudo modprobe rdma_rxe
+sudo rdma link add rxe0 type rxe netdev ens5
+rdma link show rxe0/1
+cc -O2 -Wall -Wextra 02-rxe.c -libverbs -o 02-rxe
+./02-rxe
+```
+
+我们在一台x86-64架构的EC2 `t3.small`上得到以下输出。系统为Ubuntu 24.04.5，内核版本为`7.0.0-1021-aws`，`rdma-core`版本为`50.0-2ubuntu0.2`，RXE绑定在`ens5`上。
+
+```text
+sender: wr_id=42 old_counter=0
+receiver: payload=123 counter=1
+PASS
+```
+
+为什么发送端看到0，接收端却看到1？`fetch-add`把加法前的值返回给发送端，把加法后的值留在接收端。例子设置了`sq_sig_all=0`，所以成功时发送端只收到一条完成通知。这里用的是主机内存，无法验证GPU上的kernel何时能看到写入的数据。
+
+如果是为这次练习创建的`rxe0`，用完后运行`sudo rdma link delete rxe0`删除它。
 
 ## 操作顺序与完成通知
 
