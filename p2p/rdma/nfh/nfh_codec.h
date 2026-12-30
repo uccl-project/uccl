@@ -40,9 +40,13 @@ typedef struct nfh_decoder nfh_decoder;
 
 // Encoder / decoder state for the current device. Kernel grids are sized for
 // the SMs of the context current at creation (a green context's partition).
-// The encoder reserves a fixed workspace for the largest combined slot and
-// scratch requirement across chunk sizes, independent of the message size.
+// nfh_encoder_create reserves a workspace for the default 128 MiB segment
+// limit; nfh_encoder_create_sized sizes the per-segment value limit to
+// max_bytes (clamped to [16384, 67108864] BF16 values, i.e. 32 KiB..128 MiB). Inputs larger than the
+// segment limit still encode identically across more segments, and max_bytes
+// >= 128 MiB matches nfh_encoder_create.
 int nfh_encoder_create(nfh_encoder** enc);
+int nfh_encoder_create_sized(nfh_encoder** enc, size_t max_bytes);
 void nfh_encoder_destroy(nfh_encoder* enc);
 int nfh_decoder_create(nfh_decoder** dec);
 void nfh_decoder_destroy(nfh_decoder* dec);

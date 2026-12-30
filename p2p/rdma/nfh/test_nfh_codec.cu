@@ -249,6 +249,132 @@ static void timing(Ctx& c, std::vector<uint16_t> const& all, size_t n,
   CK(cudaFree(flush));
 }
 
+static void sized_encoder_cases(Ctx& c) {
+  // Invalid argument check.
+  if (nfh_encoder_create_sized(nullptr, 16u << 20) != NFH_ERR_ARG) {
+    std::fprintf(stderr, "expected NFH_ERR_ARG for null encoder out\n");
+    c.failures++;
+  }
+
+  // Verify VRAM footprint drops substantially for a 16 MiB arena and stays
+  // unchanged at >= 128 MiB.
+  auto measure_encoder_vram = [](bool use_default, size_t max_bytes) -> size_t {
+    CK(cudaDeviceSynchronize());
+    size_t free_before = 0, total_mem = 0, free_after = 0;
+    CK(cudaMemGetInfo(&free_before, &total_mem));
+    nfh_encoder* enc = nullptr;
+    if (use_default)
+      NK(nfh_encoder_create(&enc));
+    else
+      NK(nfh_encoder_create_sized(&enc, max_bytes));
+    CK(cudaDeviceSynchronize());
+    CK(cudaMemGetInfo(&free_after, &total_mem));
+    nfh_encoder_destroy(enc);
+    CK(cudaDeviceSynchronize());
+    return free_before > free_after ? (free_before - free_after) : 0;
+  };
+  // Warm up CUDA allocator pools once before measuring.
+  (void)measure_encoder_vram(true, 0);
+  size_t vram_default = measure_encoder_vram(true, 0);
+  size_t vram_16m = measure_encoder_vram(false, 16ull << 20);
+  size_t vram_128m = measure_encoder_vram(false, 128ull << 20);
+  size_t vram_2g = measure_encoder_vram(false, 2ull << 30);
+  auto abs_diff = [](size_t a, size_t b) { return a > b ? a - b : b - a; };
+  constexpr size_t kSlabTol = 4ull << 20;
+  bool vram_ok = vram_16m > 0 && vram_16m * 3 < vram_default &&
+                 abs_diff(vram_128m, vram_default) <= kSlabTol &&
+                 abs_diff(vram_2g, vram_default) <= kSlabTol;
+  std::printf(
+      "{\"type\":\"case\",\"name\":\"sized_vram\",\"default_bytes\":%zu,"
+      "\"arena_16m_bytes\":%zu,\"arena_128m_bytes\":%zu,"
+      "\"arena_2g_bytes\":%zu,\"pass\":%d}\n",
+      vram_default, vram_16m, vram_128m, vram_2g, (int)vram_ok);
+  if (!vram_ok) c.failures++;
+
+  // Bit-for-bit compressed wire-format parity and exact decode across all 4
+  // chunk sizes and multiple arena sizes (including tiny clamped BMAX,
+  // non-power-of-two arena, 16 MiB arena, and messages exceeding arena size).
+  struct ArenaCase {
+    char const* name;
+    size_t arena_bytes;
+    size_t n_vals;
+  };
+  ArenaCase const cases[] = {
+      {"sized_clamp_zero", 0, 16384 * 5 + 1000},
+      {"sized_clamp_odd", 32767, 16384 * 5 + 1000},
+      {"sized_clamp_bmax", 32768, 16384 * 5 + 1000},
+      {"sized_clamp_max", static_cast<size_t>(-1), 16384 * 5 + 1000},
+      {"sized_non_pow2", 100000, 16384 * 7 + 333},
+      {"sized_16m_exact", 16ull << 20, 8ull << 20},
+      {"sized_16m_multi_seg", 16ull << 20, (16ull << 20) + 16384 * 3 + 77},
+      {"sized_128m_multi_seg", 128ull << 20, (64ull << 20) + 16384 * 3 + 40},
+  };
+  for (auto const& tc : cases) {
+    nfh_encoder* enc_sized = nullptr;
+    NK(nfh_encoder_create_sized(&enc_sized, tc.arena_bytes));
+    auto h = gauss(tc.n_vals, 0.02f, (uint32_t)(tc.arena_bytes + tc.n_vals));
+    uint16_t *din = nullptr, *dout = nullptr;
+    uint8_t *dc_ref = nullptr, *dc_sized = nullptr;
+    CK(cudaMalloc(&din, tc.n_vals * 2));
+    CK(cudaMalloc(&dout, tc.n_vals * 2));
+    CK(cudaMalloc(&dc_ref, tc.n_vals * 2 + 64));
+    CK(cudaMalloc(&dc_sized, tc.n_vals * 2 + 64));
+    CK(cudaMemcpy(din, h.data(), tc.n_vals * 2, cudaMemcpyHostToDevice));
+    setup_done();
+
+    bool all_ok = true;
+    for (int ck : {2048, 4096, 8192, 16384}) {
+      nfh_set_chunk_override(ck);
+      CK(cudaMemset(dc_ref, 0xCC, tc.n_vals * 2 + 64));
+      CK(cudaMemset(dc_sized, 0xCC, tc.n_vals * 2 + 64));
+      setup_done();
+      size_t ref_bytes = 0, sized_bytes = 0;
+      NK(nfh_split(c.enc, din, tc.n_vals, dc_ref, c.s));
+      NK(nfh_encode(c.enc, din, tc.n_vals, dc_ref, c.s, &ref_bytes));
+      NK(nfh_split(enc_sized, din, tc.n_vals, dc_sized, c.s));
+      NK(nfh_encode(enc_sized, din, tc.n_vals, dc_sized, c.s, &sized_bytes));
+
+      std::vector<uint8_t> h_ref(ref_bytes), h_sized(sized_bytes);
+      CK(cudaMemcpy(h_ref.data(), dc_ref, ref_bytes, cudaMemcpyDeviceToHost));
+      CK(cudaMemcpy(h_sized.data(), dc_sized, sized_bytes,
+                    cudaMemcpyDeviceToHost));
+      bool wire_match =
+          ref_bytes == sized_bytes &&
+          std::memcmp(h_ref.data(), h_sized.data(), ref_bytes) == 0;
+
+      CK(cudaMemset(dout, 0xA5, tc.n_vals * 2));
+      setup_done();
+      *c.status = 0;
+      NK(nfh_decode(c.dec, dc_sized, sized_bytes, dout, tc.n_vals, c.s,
+                    c.status));
+      CK(cudaStreamSynchronize(c.s));
+      std::vector<uint16_t> back(tc.n_vals);
+      CK(cudaMemcpy(back.data(), dout, tc.n_vals * 2, cudaMemcpyDeviceToHost));
+      bool exact = *c.status == 0 &&
+                   std::memcmp(back.data(), h.data(), tc.n_vals * 2) == 0;
+      if (!wire_match || !exact) {
+        std::fprintf(stderr,
+                     "sized mismatch %s ck=%d ref=%zu sized=%zu wire=%d "
+                     "exact=%d status=%d\n",
+                     tc.name, ck, ref_bytes, sized_bytes, (int)wire_match,
+                     (int)exact, *c.status);
+        all_ok = false;
+      }
+    }
+    nfh_set_chunk_override(0);
+    std::printf(
+        "{\"type\":\"case\",\"name\":\"%s\",\"arena_bytes\":%zu,"
+        "\"n\":%zu,\"pass\":%d}\n",
+        tc.name, tc.arena_bytes, tc.n_vals, (int)all_ok);
+    if (!all_ok) c.failures++;
+    CK(cudaFree(din));
+    CK(cudaFree(dout));
+    CK(cudaFree(dc_ref));
+    CK(cudaFree(dc_sized));
+    nfh_encoder_destroy(enc_sized);
+  }
+}
+
 int main(int argc, char** argv) {
   std::string path;
   int iters = 20;
@@ -334,6 +460,7 @@ int main(int argc, char** argv) {
     roundtrip(c, "specials", v, 0, 0, 0);
   }
   corrupt_case(c);
+  sized_encoder_cases(c);
 
   if (!path.empty()) {
     std::ifstream f(path, std::ios::binary);
