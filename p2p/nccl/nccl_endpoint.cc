@@ -336,10 +336,7 @@ void NCCLEndpoint::control_loop_(Conn* conn) {
                   << " bytes)" << std::endl;
         break;
       }
-      {
-        std::lock_guard<std::mutex> lock(::notify_mutex);
-        ::notify_list.push_back(std::move(notification));
-      }
+      notifications.push(std::move(notification));
       continue;
     }
 

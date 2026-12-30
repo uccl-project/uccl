@@ -90,7 +90,8 @@ class RetrHdrBuffPool : public BuffPool {
 class CtrlChunkBuffPool : public BuffPool {
  public:
   static constexpr size_t kPktSize = 36;
-  static constexpr size_t kChunkSize = kPktSize * kMaxBatchCQ;
+  // UD receives also need room for the GRH in front of a full batch of ACKs.
+  static constexpr size_t kChunkSize = UD_ADDITION + kPktSize * kMaxBatchCQ;
   static constexpr uint32_t kNumChunk = 65536;
   static_assert((kNumChunk & (kNumChunk - 1)) == 0,
                 "kNumChunk must be power of 2");

@@ -10,11 +10,14 @@
 #include "util/debug.h"
 #include "util/gpu_rt.h"
 #include "util/net.h"
+#include "util/notification_inbox.h"
 #include <cc/link_bandwidth.h>
 #include <unordered_map>
 
 class RDMAEndpoint {
  public:
+  NotificationInbox notifications;
+
   // ── Lifecycle ──────────────────────────────────────────────────────────────
   explicit RDMAEndpoint(
       int gpu_index = INVALID_GPU, uint64_t port = 0,
@@ -97,8 +100,9 @@ class RDMAEndpoint {
   // The pointer is valid until remove_peer().
   SendConnection* get_send_group_raw(uint64_t peer_id);
 
-  // Drops a peer's channel groups, which closes their QPs and CQs. The caller
-  // must have no transfer on them in flight.
+  // Drops a peer's channel groups, which closes their QPs and CQs, and closes
+  // the OOB connection of a peer this endpoint connected to. The caller must
+  // have no transfer on them in flight.
   void remove_peer(uint64_t peer_id);
 
   // ── Polling and batching ───────────────────────────────────────────────────
@@ -118,12 +122,14 @@ class RDMAEndpoint {
       uint32_t channel_id) const;
 
   // ── Active-side connection handshake (outbound) ────────────────────────────
-  std::string const build_oob_connect(uint64_t peer_id);
+  std::string const build_oob_connect(uint64_t peer_id, int timeout_ms);
 
-  int build_control_channel(std::string const& oob_con, uint64_t peer_id,
-                            bool sync = true, int timeout_ms = 10000);
+  bool build_control_channel(std::string const& oob_con, uint64_t peer_id,
+                             std::shared_ptr<SendConnection> const& group,
+                             bool sync = true, int timeout_ms = 10000);
 
   bool build_data_channels(std::string const& oob_con, uint64_t peer_id,
+                           std::shared_ptr<SendConnection> const& group,
                            bool sync = true, int timeout_ms = 10000);
 
   uint64_t handle_send_meta_response(std::shared_ptr<RDMADataChannel> channel,
@@ -136,13 +142,10 @@ class RDMAEndpoint {
   void discard_incomplete_peers(int fd);
 
   // ── SendConnection group registry ──────────────────────────────────────────
-  std::shared_ptr<SendConnection> get_or_create_send_group(uint64_t peer_id);
+  std::shared_ptr<SendConnection> new_send_group() const;
 
   // Throws if the peer has no group.
   std::shared_ptr<SendConnection> get_send_group(uint64_t peer_id) const;
-
-  void add_one_send_channel(uint64_t peer_id, uint32_t channel_id,
-                            std::shared_ptr<RDMADataChannel> new_channel);
 
   // Decompression buffer for one accepted connection. Null when compression is
   // off or kDecompressMaxBytes is used up; that peer then sends uncompressed.

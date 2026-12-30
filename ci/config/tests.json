@@ -194,6 +194,27 @@
       "command": "python3 -m pytest -q p2p/tests/test_cnrt_staging.py --junitxml=\"$CI_TEST_JUNIT\""
     },
     {
+      "id": "p2p.cpu.connect_attempt",
+      "sources": [
+        "p2p/tests/test_connect_attempt.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_connect_attempt.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
       "id": "p2p.cpu.dmabuf_export",
       "sources": [
         "p2p/tests/test_dmabuf_export.py"
@@ -255,6 +276,48 @@
       "gpus": 0,
       "timeout": 180,
       "command": "python3 -m pytest -q p2p/tests/test_connection_release.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
+      "id": "p2p.cpu.accept_ready_peer",
+      "sources": [
+        "p2p/tests/test_accept_ready_peer.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_accept_ready_peer.py --junitxml=\"$CI_TEST_JUNIT\""
+    },
+    {
+      "id": "p2p.cpu.channel_cache",
+      "sources": [
+        "p2p/tests/test_channel_cache.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_channel_cache.py --junitxml=\"$CI_TEST_JUNIT\""
     },
     {
       "id": "p2p.cpu.gpu_ipc_export",
@@ -864,7 +927,7 @@
       "nodes": 1,
       "gpus": 0,
       "timeout": 180,
-      "command": "g++ -std=c++17 -O2 -pthread -Ip2p -Ip2p/util -Iinclude p2p/tests/test_epoll_client.cc p2p/util/epoll_client.cc -Wl,--wrap=epoll_wait -o \"$CI_ARTIFACTS/epoll_client\" && \"$CI_ARTIFACTS/epoll_client\""
+      "command": "g++ -std=c++17 -O2 -pthread -D_GLIBCXX_ASSERTIONS -Ip2p -Ip2p/util -Iinclude p2p/tests/test_epoll_client.cc p2p/util/epoll_client.cc -Wl,--wrap=epoll_wait -Wl,--wrap=connect -o \"$CI_ARTIFACTS/epoll_client\" && \"$CI_ARTIFACTS/epoll_client\""
     },
     {
       "id": "p2p.cpu.epoll_server",
@@ -1086,6 +1149,32 @@
       "gpus": 1,
       "timeout": 180,
       "command": "python3 -m pytest -q p2p/tests/test_accept_stop.py --junitxml=\"$CI_TEST_JUNIT\"",
+      "setup": [
+        "p2p"
+      ]
+    },
+    {
+      "id": "p2p.connect_failure",
+      "sources": [
+        "p2p/tests/test_connect_failure.py"
+      ],
+      "tier": "integration",
+      "enabled": true,
+      "targets": [
+        "l4",
+        "gh200",
+        "gb10"
+      ],
+      "paths": [
+        "p2p/**"
+      ],
+      "requires": [
+        "cuda"
+      ],
+      "nodes": 1,
+      "gpus": 1,
+      "timeout": 180,
+      "command": "python3 -m pytest -q p2p/tests/test_connect_failure.py --junitxml=\"$CI_TEST_JUNIT\"",
       "setup": [
         "p2p"
       ]
@@ -1722,6 +1811,29 @@
       "command": "make -C ep/tests barrier_concurrent CUDAFLAGS=\"-arch=sm_$SM\" && ep/tests/barrier_concurrent local 2 400 2 serial 30"
     },
     {
+      "id": "ep.internode_credit_reuse",
+      "sources": [
+        "ep/tests/internode_credit_reuse.cu"
+      ],
+      "tier": "integration",
+      "enabled": true,
+      "targets": [
+        "l4",
+        "gh200",
+        "gb10"
+      ],
+      "paths": [
+        "ep/**"
+      ],
+      "requires": [
+        "cuda"
+      ],
+      "nodes": 1,
+      "gpus": 1,
+      "timeout": 180,
+      "command": "make -C ep/tests internode_credit_reuse CUDAFLAGS=\"-arch=sm_$SM\" && ep/tests/internode_credit_reuse"
+    },
+    {
       "id": "ep.bench.pcie_bench",
       "sources": [
         "ep/tests/pcie_bench.cu"
@@ -1984,6 +2096,29 @@
       ]
     },
     {
+      "id": "collective.cpu.rdma_chunk",
+      "sources": [
+        "collective/tests/rdma_chunk_test.cc",
+        "collective/tests/test_rdma_chunk.py"
+      ],
+      "tier": "cpu",
+      "enabled": true,
+      "targets": [
+        "cpu"
+      ],
+      "paths": [
+        "collective/rdma/**",
+        "collective/tests/**"
+      ],
+      "requires": [
+        "cpu"
+      ],
+      "nodes": 1,
+      "gpus": 0,
+      "timeout": 180,
+      "command": "python3 collective/tests/test_rdma_chunk.py"
+    },
+    {
       "id": "collective.rdma.eqds_credit",
       "sources": [
         "collective/rdma/eqds_credit_test.cc"
@@ -2005,6 +2140,32 @@
       "gpus": 1,
       "timeout": 300,
       "command": "bash ci/suites.sh rdma-test eqds_credit",
+      "setup": [
+        "collective"
+      ]
+    },
+    {
+      "id": "collective.rdma.ctrl_chunk",
+      "sources": [
+        "collective/rdma/ctrl_chunk_test.cc"
+      ],
+      "tier": "integration",
+      "enabled": true,
+      "targets": [
+        "l4",
+        "gh200"
+      ],
+      "paths": [
+        "collective/rdma/**"
+      ],
+      "requires": [
+        "cuda",
+        "rdma"
+      ],
+      "nodes": 1,
+      "gpus": 1,
+      "timeout": 300,
+      "command": "bash ci/suites.sh rdma-test ctrl_chunk",
       "setup": [
         "collective"
       ]

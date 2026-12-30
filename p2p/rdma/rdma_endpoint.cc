@@ -2,6 +2,7 @@
 #include "util/debug.h"
 #include "util/gpu_rt.h"
 #include "util/util.h"
+#include <algorithm>
 
 // ── Lifecycle ────────────────────────────────────────────────────────────────
 RDMAEndpoint::RDMAEndpoint(int gpu_index, uint64_t port,
@@ -415,8 +416,15 @@ ConnID RDMAEndpoint::uccl_connect(int remote_gpuidx, std::string remote_ip,
   UCCL_LOG(INFO, UCCL_RDMA)
       << "remote_gpuidx: " << remote_gpuidx << ", remote_ip: " << remote_ip
       << ", remote_port: " << remote_port;
-  build_connect(current_send_peer_id);  // sync mode (default)
   ConnID conn_id;
+  if (build_connect(current_send_peer_id) < 0) {  // sync mode (default)
+    // Same sentinel as an aborted uccl_accept(): callers reject UINT64_MAX.
+    conn_id.context = nullptr;
+    conn_id.peer_id = UINT64_MAX;
+    conn_id.sock_fd = -1;
+    conn_id.dev = 0;
+    return conn_id;
+  }
   conn_id.context =
       reinterpret_cast<void*>(static_cast<intptr_t>(current_send_peer_id));
   conn_id.peer_id = current_send_peer_id;
@@ -424,36 +432,58 @@ ConnID RDMAEndpoint::uccl_connect(int remote_gpuidx, std::string remote_ip,
 }
 
 int RDMAEndpoint::build_connect(uint64_t peer_id, bool sync, int timeout_ms) {
-  std::string const oob_con = build_oob_connect(peer_id);
-  uint64_t receved_peer_id =
-      this->build_control_channel(oob_con, peer_id, sync, timeout_ms);
-  if (receved_peer_id < 0) {
+  // Each attempt has an OOB connection of its own: the client matches a
+  // response to a request by their order on the connection, and the server
+  // matches data channels to a control channel by its source port.
+  std::string const oob_con = build_oob_connect(peer_id, timeout_ms);
+  if (oob_con.empty()) return -1;
+  // The group is registered only on success, so a failed attempt leaves
+  // nothing for send_routine to poll.
+  auto group = new_send_group();
+  if (!build_control_channel(oob_con, peer_id, group, sync, timeout_ms) ||
+      !build_data_channels(oob_con, peer_id, group, sync, timeout_ms)) {
+    // The callbacks still waiting on the connection own the group and its
+    // channels; closing it releases them and drops any later response.
+    oob_client_->disconnect(oob_con);
     return -1;
   }
-  if (!this->build_data_channels(oob_con, peer_id, sync, timeout_ms)) {
-    return -1;
-  }
-  return static_cast<int>(receved_peer_id);
-}
-
-std::string const RDMAEndpoint::build_oob_connect(uint64_t peer_id) {
-  auto const& item = peer_oob_meta_.find(peer_id);
-  std::shared_ptr<OOBMetaData> ip_port_ptr = item->second;
-  std::string oob_con;
-  while (oob_con.empty()) {
-    oob_con = oob_client_->connect_to_server(ip_port_ptr->server_ip,
-                                             ip_port_ptr->server_port);
-    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+  {
+    std::unique_lock<std::shared_mutex> lock(send_channel_mutex_);
+    send_channel_groups_.emplace(peer_id, std::move(group));
   }
   // Store conn_key for later use (e.g., notifications)
   std::unique_lock<std::shared_mutex> lock(peer_oob_conn_keys_mutex_);
   peer_oob_conn_keys_[peer_id] = oob_con;
-  return oob_con;
+  return static_cast<int>(peer_id);
 }
 
-int RDMAEndpoint::build_control_channel(std::string const& oob_con,
-                                        uint64_t peer_id, bool sync,
-                                        int timeout_ms) {
+std::string const RDMAEndpoint::build_oob_connect(uint64_t peer_id,
+                                                  int timeout_ms) {
+  auto const& item = peer_oob_meta_.find(peer_id);
+  std::shared_ptr<OOBMetaData> ip_port_ptr = item->second;
+  auto const deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  // A failed connect is retried once a second. Every attempt and every wait
+  // shares this deadline, and connect_unshared fails rather than return a
+  // connection after it.
+  for (;;) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      UCCL_LOG(ERROR) << "Timeout connecting to the OOB server "
+                      << ip_port_ptr->server_ip << ":"
+                      << ip_port_ptr->server_port << " for peer " << peer_id;
+      return "";
+    }
+    std::string oob_con = oob_client_->connect_unshared(
+        ip_port_ptr->server_ip, ip_port_ptr->server_port, deadline);
+    if (!oob_con.empty()) return oob_con;
+    std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(
+        std::chrono::seconds(1), deadline - std::chrono::steady_clock::now()));
+  }
+}
+
+bool RDMAEndpoint::build_control_channel(
+    std::string const& oob_con, uint64_t peer_id,
+    std::shared_ptr<SendConnection> const& group, bool sync, int timeout_ms) {
   auto ctrl_mem = own_peer_mrs(allocator_->allocate(
       kWriteMetaRingBytes, MemoryType::HOST, contexts_[0]));
   auto control_channel = std::make_shared<SendControlChannel>(
@@ -482,13 +512,13 @@ int RDMAEndpoint::build_control_channel(std::string const& oob_con,
 
   std::string ctrl_serialized_meta = serialize(ctrl_meta);
 
-  auto promise = std::make_shared<std::promise<uint64_t>>();
-  std::future<uint64_t> future = promise->get_future();
+  auto promise = std::make_shared<std::promise<void>>();
+  std::future<void> future = promise->get_future();
 
   bool sent = oob_client_->send_meta(
       oob_con, ctrl_serialized_meta,
       [this, control_channel, ctrl_mem, ack_ring, promise,
-       peer_id](std::string const& response) mutable {
+       group](std::string const& response) mutable {
         MetaInfoToExchange response_meta =
             deserialize<MetaInfoToExchange>(response);
         control_channel->establish_channel(response_meta.channel_meta);
@@ -498,50 +528,42 @@ int RDMAEndpoint::build_control_channel(std::string const& oob_con,
           control_channel->bind_write_meta_ring(
               ctrl_mem, response_meta.write_meta_ring_meta);
         }
-        auto group = get_or_create_send_group(peer_id);
-        {
-          // Proxy polling takes the registry's read lock, including during
-          // setup. Install the control QP and its buffers together.
-          std::unique_lock lock(send_channel_mutex_);
-          group->set_control_channel(std::move(control_channel));
-          if (ack_ring) {
-            group->set_local_compression_buffers(std::move(ack_ring),
-                                                 compress_buffer_);
-            group->set_remote_decompress_buf(response_meta.decompress_buf_meta);
-          }
+        group->set_control_channel(std::move(control_channel));
+        if (ack_ring) {
+          group->set_local_compression_buffers(std::move(ack_ring),
+                                               compress_buffer_);
+          group->set_remote_decompress_buf(response_meta.decompress_buf_meta);
         }
-        promise->set_value(response_meta.peer_id);  // no try/catch; fail-fast
+        promise->set_value();  // no try/catch; fail-fast
       });
 
   if (!sent) {
     UCCL_LOG(ERROR) << "Failed to send control channel metadata for peer "
                     << peer_id;
-    return -1;
+    return false;
   }
 
   if (!sync) {
-    return peer_id;
+    return true;
   }
 
   if (future.wait_for(std::chrono::milliseconds(timeout_ms)) ==
       std::future_status::timeout) {
     UCCL_LOG(ERROR) << "Timeout waiting for control channel handshake for peer "
                     << peer_id;
-    return -1;
+    return false;
   }
-
-  uint64_t recv_peer_id = future.get();
 
   UCCL_LOG(INFO, UCCL_RDMA)
       << "Control channel handshake completed successfully for peer "
-      << recv_peer_id;
+      << peer_id;
 
-  return static_cast<int>(recv_peer_id);
+  return true;
 }
 
-bool RDMAEndpoint::build_data_channels(std::string const& oob_con,
-                                       uint64_t peer_id, bool sync,
-                                       int timeout_ms) {
+bool RDMAEndpoint::build_data_channels(
+    std::string const& oob_con, uint64_t peer_id,
+    std::shared_ptr<SendConnection> const& group, bool sync, int timeout_ms) {
   std::vector<std::future<void>> futures;
   futures.reserve(kQpNumPerChannel);
 
@@ -564,10 +586,10 @@ bool RDMAEndpoint::build_data_channels(std::string const& oob_con,
     bool sent = oob_client_->send_meta(
         oob_con, serialized_meta,
         [this, channel, channel_id, promise,
-         peer_id](std::string const& response) {
+         group](std::string const& response) {
           uint64_t peer_rank =
               this->handle_send_meta_response(channel, response);
-          add_one_send_channel(peer_id, channel_id, channel);
+          group->add_channel(channel_id, channel);
           promise->set_value();  // no try/catch; fail-fast
         });
 
@@ -597,7 +619,15 @@ bool RDMAEndpoint::build_data_channels(std::string const& oob_con,
       return false;
     }
 
-    futures[i].get();
+    try {
+      futures[i].get();
+    } catch (std::future_error const&) {
+      // The response callback owns the promise and was dropped without running
+      // to completion, as happens when the OOB connection closes.
+      UCCL_LOG(ERROR) << "Handshake dropped before channel " << (i + 1)
+                      << " completed";
+      return false;
+    }
   }
 
   UCCL_LOG(INFO, UCCL_RDMA)
@@ -628,20 +658,23 @@ ConnID RDMAEndpoint::uccl_accept(std::string& remote_ip, int* remote_gpuidx) {
     {
       {
         std::unique_lock<std::shared_mutex> lock(accepted_meta_mutex_);
-        if (!accepted_meta_.empty()) {
-          // Get the first accepted connection
-          auto it = accepted_meta_.begin();
-          if (get_or_create_recv_group(it->first)->channel_count() ==
-              kQpNumPerChannel + 1) {
-            peer_id = it->first;
-            accepted = it->second;
-            accepted_meta_.erase(it);
-            UCCL_LOG(INFO, UCCL_RDMA)
-                << "Accepted connection: peer_id=" << peer_id
-                << ", ip=" << accepted.ip << ", port=" << accepted.port
-                << ", gpu_id=" << accepted.gpu_id;
-            break;
-          }
+        // Look past peers that are still connecting. One that died meanwhile
+        // never becomes ready.
+        auto it = std::find_if(
+            accepted_meta_.begin(), accepted_meta_.end(),
+            [this](auto const& entry) {
+              return get_or_create_recv_group(entry.first)->channel_count() ==
+                     kQpNumPerChannel + 1;
+            });
+        if (it != accepted_meta_.end()) {
+          peer_id = it->first;
+          accepted = it->second;
+          accepted_meta_.erase(it);
+          UCCL_LOG(INFO, UCCL_RDMA)
+              << "Accepted connection: peer_id=" << peer_id
+              << ", ip=" << accepted.ip << ", port=" << accepted.port
+              << ", gpu_id=" << accepted.gpu_id;
+          break;
         }
       }
     }
@@ -683,8 +716,7 @@ void RDMAEndpoint::process_meta(std::string const& input, std::string& output,
       UCCL_LOG(INFO, UCCL_RDMA)
           << "process_meta: Received notification from " << notify_msg.name
           << " (" << notify_msg.msg.size() << " bytes)";
-      std::lock_guard<std::mutex> lock(notify_mutex);
-      notify_list.push_back(std::move(notify_msg));
+      notifications.push(std::move(notify_msg));
       output = "";
       return;
     }
@@ -798,23 +830,12 @@ void RDMAEndpoint::stop_accept() {
 }
 
 // ── SendConnection group registry ────────────────────────────────────────────
-std::shared_ptr<SendConnection> RDMAEndpoint::get_or_create_send_group(
-    uint64_t peer_id) {
-  {
-    std::shared_lock read_lock(send_channel_mutex_);
-    auto it = send_channel_groups_.find(peer_id);
-    if (it != send_channel_groups_.end()) return it->second;
-  }
+std::shared_ptr<SendConnection> RDMAEndpoint::new_send_group() const {
   auto* ctx =
       (!contexts_.empty() && contexts_[0]) ? contexts_[0]->get_ctx() : nullptr;
   double link_bw =
       uccl::cc::get_link_bandwidth_bps(ctx, "UCCL_P2P_RDMA_LINK_GBPS");
-  {
-    std::unique_lock write_lock(send_channel_mutex_);
-    auto [it, inserted] = send_channel_groups_.try_emplace(
-        peer_id, std::make_shared<SendConnection>(link_bw));
-    return it->second;
-  }
+  return std::make_shared<SendConnection>(link_bw);
 }
 
 std::shared_ptr<SendConnection> RDMAEndpoint::get_send_group(
@@ -826,13 +847,6 @@ std::shared_ptr<SendConnection> RDMAEndpoint::get_send_group(
                              std::to_string(peer_id));
   }
   return it->second;
-}
-
-void RDMAEndpoint::add_one_send_channel(
-    uint64_t peer_id, uint32_t channel_id,
-    std::shared_ptr<RDMADataChannel> new_channel) {
-  auto group_ptr = get_or_create_send_group(peer_id);
-  group_ptr->add_channel(channel_id, new_channel);
 }
 
 // ── RecvConnection group registry ────────────────────────────────────────────
@@ -943,8 +957,16 @@ void RDMAEndpoint::remove_peer(uint64_t peer_id) {
       recv_group = std::move(node.mapped());
     }
   }
-  std::unique_lock<std::shared_mutex> lock(peer_oob_conn_keys_mutex_);
-  peer_oob_conn_keys_.erase(peer_id);
+  std::string oob_con;
+  {
+    std::unique_lock<std::shared_mutex> lock(peer_oob_conn_keys_mutex_);
+    if (auto node = peer_oob_conn_keys_.extract(peer_id)) {
+      oob_con = std::move(node.mapped());
+    }
+  }
+  // A peer this endpoint connected to has an OOB connection of its own. An
+  // accepted peer uses the one shared by every peer from its host.
+  if (send_group) oob_client_->disconnect(oob_con);
 }
 
 // ── Polling and batching ─────────────────────────────────────────────────────

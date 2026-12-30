@@ -3,6 +3,7 @@
 #include "common.h"
 #include "nccl_types.h"
 #include "util/gpu_rt.h"
+#include "util/notification_inbox.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -57,6 +58,8 @@ struct NcclMRArray {
 
 class NCCLEndpoint {
  public:
+  NotificationInbox notifications;
+
   // NCCL endpoint: NCCL control-plane + NCCL send/recv data-plane.
   explicit NCCLEndpoint(int gpu_index, uint16_t port = 0);
   ~NCCLEndpoint();

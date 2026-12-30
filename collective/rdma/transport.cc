@@ -2204,8 +2204,7 @@ bool RDMAContext::receiverCC_tx_message(struct ucclRequest* ureq) {
     // }
     wr_ex->qpidx = qpidx;
 
-    struct ibv_send_wr* bad_wr;
-    UCCL_CHECK(ibv_post_send(qpw->qp, wr, &bad_wr) == 0);
+    UCCL_CHECK(post_chunk(wr_ex)) << "The send queues of all paths are full";
 
     // Track this chunk.
     subflow->txtracking.track_chunk(ureq, wr_ex, now, imm_data.GetCSN(),
@@ -2222,7 +2221,7 @@ bool RDMAContext::receiverCC_tx_message(struct ucclRequest* ureq) {
                 << ", csn:" << imm_data.GetCSN()
                 << ", remaining bytes:" << size - *sent_offset
                 << ", pull target:" << (uint32_t)pull_target << " with QP#"
-                << qpidx;
+                << wr_ex->qpidx;
 
     subflow->unacked_bytes_ += chunk_size;
     *engine_unacked_bytes_ += chunk_size;
@@ -2302,8 +2301,12 @@ bool RDMAContext::senderCC_tx_message(struct ucclRequest* ureq) {
       // }
       wr_ex->qpidx = qpidx;
 
-      struct ibv_send_wr* bad_wr;
-      UCCL_CHECK(ibv_post_send(qpw->qp, wr, &bad_wr) == 0);
+      if (!post_chunk(wr_ex)) {
+        // The engine tries the message again in its next loop.
+        subflow->pcb.snd_nxt -= 1;
+        wr_ex_pool_->free_buff(wr_addr);
+        return false;
+      }
 
       // Track this chunk.
       subflow->txtracking.track_chunk(ureq, wr_ex, now, imm_data.GetCSN(),
@@ -2319,7 +2322,7 @@ bool RDMAContext::senderCC_tx_message(struct ucclRequest* ureq) {
                   << ureq->send.rid << ", msg id#" << ureq->mid
                   << ", csn:" << imm_data.GetCSN()
                   << ", remaining bytes:" << size - *sent_offset << " with QP#"
-                  << qpidx;
+                  << wr_ex->qpidx;
 
       subflow->unacked_bytes_ += chunk_size;
       *engine_unacked_bytes_ += chunk_size;
@@ -2404,9 +2407,12 @@ bool RDMAContext::senderCC_tx_message(struct ucclRequest* ureq) {
         //   wr_ex->wr.send_flags |= IBV_SEND_INLINE;
         // }
         wr_ex->qpidx = qpidx;
-        struct ibv_send_wr* bad_wr;
-        auto ret = ibv_post_send(qpw->qp, wr, &bad_wr);
-        UCCL_DCHECK(ret == 0) << ret;
+        if (!post_chunk(wr_ex)) {
+          // The engine tries the message again in its next loop.
+          subflow->pcb.snd_nxt -= 1;
+          wr_ex_pool_->free_buff(wr_addr);
+          return false;
+        }
 
         // Track this chunk.
         subflow->txtracking.track_chunk(ureq, wr_ex, now, imm_data.GetCSN(),
@@ -2417,7 +2423,7 @@ bool RDMAContext::senderCC_tx_message(struct ucclRequest* ureq) {
         }
 
         UCCL_LOG_IO << "Directly sent " << chunk_size << " bytes to QP#"
-                    << qpidx;
+                    << wr_ex->qpidx;
       }
     }
 
@@ -2436,6 +2442,18 @@ bool RDMAContext::senderCC_tx_message(struct ucclRequest* ureq) {
   }
 
   return true;
+}
+
+bool RDMAContext::post_chunk(struct wr_ex* wr_ex) {
+  struct ibv_send_wr* bad_wr;
+  for (uint32_t i = 0; i < port_entropy_; i++) {
+    int ret = ibv_post_send(dp_qps_[wr_ex->qpidx].qp, &wr_ex->wr, &bad_wr);
+    if (ret == 0) return true;
+    UCCL_CHECK(ret == ENOMEM)
+        << "ibv_post_send returned " << ret << " (" << strerror(ret) << ")";
+    wr_ex->qpidx = (wr_ex->qpidx + 1) % port_entropy_;
+  }
+  return false;
 }
 
 bool RDMAContext::senderCC_tx_write(struct ucclRequest* ureq) {
@@ -2966,7 +2984,6 @@ int RDMAContext::poll_credit_cq(void) {
 
 void RDMAContext::burst_timing_wheel(void) {
   auto wheel = &wheel_;
-  struct ibv_send_wr* bad_wr;
 
   wheel->reap(rdtsc());
 
@@ -2991,8 +3008,8 @@ void RDMAContext::burst_timing_wheel(void) {
     }
     wr_ex->qpidx = qpidx;
 
-    auto ret = ibv_post_send(qpw->qp, &wr_ex->wr, &bad_wr);
-    UCCL_DCHECK(ret == 0) << ret;
+    // Leave the chunk in the ready queue if all send queues are full.
+    if (!post_chunk(wr_ex)) return;
 
     IMMData imm_data(ntohl(wr_ex->wr.imm_data));
     // Track this chunk.

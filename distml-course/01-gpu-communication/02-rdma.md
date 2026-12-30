@@ -37,7 +37,7 @@ When you post verbs on QPs, the memory regions you want the RDMA NIC to operate 
 * `lkey` is what the host process needs to supply to a `libibverbs` function when it needs to access a local registered memory region. 
 * `rkey` is for accessing a remote memory region that has been registered with the remote NIC. It is usually passed from the remote process to the local process through out-of-band communication like TCP sockets. 
 
-**CQE:** Once a verb completes, the local RDMA NIC generates a CQE in the CQ bound to the corresponding SQ/RQ. This CQE describes the completion status (success or failure) and the reason if it fails.
+**CQE:** When a completion is reported, the local RDMA NIC generates a CQE in the CQ bound to the corresponding SQ/RQ. This CQE describes the completion status (success or failure) and the reason if it fails.
 Since RDMA programming is event-driven, the completion also provides a 64-bit opaque integer, and this integer is exactly the same one the host process supplied as `wr_id` when it issued the verb.
 This way, with the same 64-bit integer in the request and completion, the host process can associate this completion event with the verb-issuing context and resume from it.
 For example, a common practice is to `malloc` a context/state object describing the current progress and use that object's pointer as the 64-bit integer when issuing the verb.
@@ -92,9 +92,40 @@ if (ibv_post_send(qp, &write, &bad) != 0) {
 }
 ```
 
-Here is the interesting part on the sender. The first request writes eight bytes into the peer's payload. The second increments the peer's eight-byte-aligned counter and asks the NIC to return the old value into a registered local buffer. Here we use the chained WQE to reduce the number of `ibv_post_send` calls from two to one to save verb posting overhead. But note that both WQEs will generate a CQE locally once finished, and they will not generate a CQE on the remote side. `IBV_SEND_SIGNALED` means we explicitly ask the atomic `fetch-add` to generate a CQE locally. 
+Here is the interesting part on the sender. The first request writes eight bytes into the peer's payload. The second increments the peer's eight-byte-aligned counter and asks the NIC to return the old value into a registered local buffer. Here we use the chained WQE to reduce the number of `ibv_post_send` calls from two to one to save verb posting overhead. But note that with `sq_sig_all=1`, both WQEs generate a local CQE on success. Neither generates a CQE on the remote side. `IBV_SEND_SIGNALED` means we explicitly ask the atomic `fetch-add` to generate a CQE locally.
 
 On our two GH200s, the sender got a successful `fetch-add` completion with `wr_id=42` and an old counter value of 0. It then told the receiver over TCP that the operation was done. The receiver copied both words out of GPU memory with `cudaMemcpy` and printed `GPU payload=123 counter=1`. Keep that last step in mind when we talk about a GPU kernel that is *already running* while the NIC writes.
+
+### Try it on one Linux machine
+
+[Download 02-rxe.c](/distml/01-gpu-communication/code/02-rxe.c) to try the same `write` and `fetch-add` on one machine, with or without a GPU. Soft-RoCE (RXE) runs the RDMA transport on the CPU. Each process registers its own host buffer and creates an RC QP on the same RXE device.
+
+How does loopback work here? Both QPs use the same Ethernet interface and have different QP numbers. Instead of the InfiniBand LID above, the example uses a global identifier (GID) based on the interface’s IPv4 address. Since both processes run on one machine, our example uses a Unix domain socket in place of the TCP connection above to exchange connection details and signal when the receiver is ready and when the sender is done. RXE doesn’t require this socket. The application posts the write and fetch-add through `libibverbs`, and RXE executes them.
+
+On Ubuntu 24.04, use `ip -br -4 addr` to find an active Ethernet interface with an IPv4 address. Replace `ens5` below with its name. Skip `rdma link add` if you already have a working `rxe0`. If `modprobe` cannot find `rdma_rxe`, check whether your distribution provides it in an extra modules package for your running kernel.
+
+```bash
+sudo apt update
+sudo apt install -y build-essential libibverbs-dev ibverbs-providers \
+    ibverbs-utils rdma-core iproute2
+sudo modprobe rdma_rxe
+sudo rdma link add rxe0 type rxe netdev ens5
+rdma link show rxe0/1
+cc -O2 -Wall -Wextra 02-rxe.c -libverbs -o 02-rxe
+./02-rxe
+```
+
+We got this output on a single x86-64 EC2 `t3.small` running Ubuntu 24.04.5, kernel `7.0.0-1021-aws` and `rdma-core` version `50.0-2ubuntu0.2`, with RXE on `ens5`.
+
+```text
+sender: wr_id=42 old_counter=0
+receiver: payload=123 counter=1
+PASS
+```
+
+Why does the sender see 0 while the receiver sees 1? The `fetch-add` returns the value **before** the increment to the sender and leaves the new value at the receiver. We set `sq_sig_all=0`, so the sender gets one completion on success. Since both buffers are in host memory, this exercise cannot tell us when a running GPU kernel would see the write.
+
+If you created `rxe0` for this exercise, remove it afterward with `sudo rdma link delete rxe0`.
 
 ## Ordering and completion
 

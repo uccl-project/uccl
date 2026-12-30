@@ -48,6 +48,11 @@ batched_gpu_to_cpu_bench: batched_gpu_to_cpu_bench.cu $(COMMON_OBJ)
 barrier_concurrent: barrier_concurrent.cu $(wildcard ../include/*.cuh) $(wildcard ../include/*.hpp)
 	$(NVCC) $(CUDAFLAGS) $(CXXFLAGS) $< -o $@
 
+internode_credit_reuse: internode_credit_reuse.cu ../src/internode.cu ../src/fifo.cpp $(wildcard ../include/*.cuh) $(wildcard ../include/*.hpp)
+	$(NVCC) $(CUDAFLAGS) $(CXXFLAGS) --expt-relaxed-constexpr \
+		-DDISABLE_SM90_FEATURES -DNUM_MAX_NVL_PEERS=1 -DMAX_NUM_GPUS=1 \
+		$< ../src/internode.cu ../src/fifo.cpp -o $@ $(LDFLAGS) -lnuma
+
 $(INTRANODE_TEST_BIN): intranode_combine_test.cu ../src/intranode.cu $(wildcard ../include/*.cuh) $(wildcard ../include/*.hpp) ../../include/util/gpu_rt.h
 	$(NVCC) $(CUDAFLAGS) $(CXXFLAGS) --expt-relaxed-constexpr intranode_combine_test.cu ../src/intranode.cu -o $@ $(LDFLAGS)
 
@@ -80,6 +85,6 @@ test_ll_put_limits: $(LL_PUT_TEST_BIN)
 	./$(LL_PUT_TEST_BIN)
 
 clean:
-	rm -f $(CUDA_BIN) $(HOST_TEST_BIN) $(LL_PUT_TEST_BIN) $(INTRANODE_TEST_BIN) $(FP4_TEST_BIN) $(COMMON_OBJ)
+	rm -f internode_credit_reuse $(CUDA_BIN) $(HOST_TEST_BIN) $(LL_PUT_TEST_BIN) $(INTRANODE_TEST_BIN) $(FP4_TEST_BIN) $(COMMON_OBJ)
 
 .PHONY: all clean test test_ll_put_limits

@@ -239,7 +239,7 @@ struct MockNic {
   std::vector<uint64_t> posted_writes;
   std::vector<uint64_t> posted_atomics;
   std::deque<ibv_wc> ready_cqes;
-  int cq_polls = 0;
+  int poll_limit = kMaxOutstandingSends;
   bool inject_pending_remote_atomic = false;
   uint64_t next_remote_atomic_id = 1;
 
@@ -247,7 +247,7 @@ struct MockNic {
     posted_writes.clear();
     posted_atomics.clear();
     ready_cqes.clear();
-    cq_polls = 0;
+    poll_limit = kMaxOutstandingSends;
     inject_pending_remote_atomic = false;
     next_remote_atomic_id = 1;
   }
@@ -285,7 +285,7 @@ void post_atomic_operations(ProxyCtx&, std::vector<uint64_t> const& wrs,
 }
 
 int poll_cq_once(ibv_cq*, ibv_wc* wc, int max_cqes) {
-  ++g_nic.cq_polls;
+  max_cqes = std::min(max_cqes, g_nic.poll_limit);
   int n = 0;
   while (n < max_cqes && !g_nic.ready_cqes.empty()) {
     wc[n++] = g_nic.ready_cqes.front();
@@ -318,6 +318,8 @@ void remote_process_completions(ProxyCtx&, int, CopyRingBuffer&, int ne,
 
 void apply_pending_updates(ProxyCtx&, std::set<PendingUpdate>&, void*, int,
                            int) {}
+
+@POLL_CQ_DUAL@
 
 class Proxy {
  public:
@@ -363,7 +365,7 @@ class Proxy {
   void poll_cxi_completions() {}
 
   void notify_gpu_completion(uint64_t& my_tail);
-  void post_gpu_command(uint64_t& my_tail, size_t& seen);
+  void post_gpu_command(uint64_t& my_tail, size_t& seen, bool cq_empty);
   void post_cxi_commands(std::vector<uint64_t> const& wrs_to_post,
                          std::vector<TransferCmd> const& cmds_to_post);
   void post_gpu_commands_mixed(std::vector<uint64_t> const& wrs_to_post,
@@ -390,21 +392,7 @@ class Proxy {
   // Simulate one iteration of run_dual()
   void step_dual(uint64_t& my_tail, size_t& seen,
                  std::set<PendingUpdate>& pending_atomic_updates) {
-    if (!use_cxi_transport_) {
-      ibv_wc wc[kMaxOutstandingSends];
-      int ne = poll_cq_once(get_cq(ctx_), wc, kMaxOutstandingSends);
-      if (ne > 0) {
-        local_process_completions(ctx_, acked_wrs_, cfg_.thread_idx, wc, ne,
-                                  ctx_by_tag_);
-        remote_process_completions(ctx_, cfg_.thread_idx, ring, ne, wc,
-                                   ctx_by_tag_, atomic_buffer_ptr_,
-                                   cfg_.num_ranks, cfg_.num_experts,
-                                   pending_atomic_updates, cfg_.rank,
-                                   cfg_.num_nodes, cfg_.use_normal_mode);
-      }
-    }
-    notify_gpu_completion(my_tail);
-    post_gpu_command(my_tail, seen);
+    @DUAL_STEP@
   }
 };
 
@@ -686,6 +674,18 @@ static void test_back_to_back_quiets_and_empty_quiet() {
       proxy.ctx_.quiet_wr != -1) {
     fail("back_to_back_quiets", "Second QUIET did not complete cleanly");
   }
+
+  // No outstanding sends, but the peer's credits span several polls.
+  g_nic.poll_limit = 1;
+  constexpr size_t credits = 4;
+  for (size_t i = 0; i < credits; ++i) g_nic.enqueue_remote_atomic();
+  fifos[0].push_cmd(make_quiet());
+  for (int iter = 0; iter < 8 && fifos[0].pop_count() < 4; ++iter) {
+    proxy.step_dual(my_tail, seen, pending_remote);
+  }
+  if (fifos[0].pop_count() != 4 || pending_remote.size() != credits) {
+    fail("back_to_back_quiets", "QUIET did not drain the receive CQ");
+  }
 }
 
 static void test_atomic_and_nonzero_ring_quiet() {
@@ -877,6 +877,20 @@ class ProxyQuietTest(unittest.TestCase):
                 "@TRANSFER_CMD@",
                 block(
                     "include/ring_buffer.cuh", "enum class CmdType", "struct CopyTask"
+                ),
+            )
+            .replace(
+                "@POLL_CQ_DUAL@",
+                block(
+                    "src/rdma.cpp", "int poll_cq_dual(", "void apply_pending_updates("
+                ),
+            )
+            .replace(
+                "@DUAL_STEP@",
+                block(
+                    "src/proxy.cpp",
+                    "bool cq_empty = true;",
+                    "#ifdef USE_RECEIVER_BARRIER",
                 ),
             )
             .replace("@QUIET_FIELDS@", quiet_fields)
