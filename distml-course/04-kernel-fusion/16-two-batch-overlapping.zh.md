@@ -1,7 +1,7 @@
 ---
 slug: zh/kernel-fusion/two-batch-overlapping
 title: "双批次重叠"
-author: "Yang Zhou 与 UCCL 社区"
+author: "Dezhen Lu 与 UCCL 社区"
 completed: "2026-12"
 description: ""
 language: zh
@@ -11,7 +11,7 @@ order: 1
 
 ## 简介
 
-在[专家并行](/distml/zh/ml-parallelism/expert-hybrid-parallelism/)中，MoE 层把 token 发到其专家所在的 GPU，再把结果送回来。专家必须等 token 到达才能开始计算，下一层也得等结果返回才能启动。对单个 batch 来说，通信和计算串成了一条链，只要网络在忙，GPU 的计算单元就只能等着。采用双批次重叠（two-batch overlapping，TBO）时，我们把 batch 拆成 A、B 两个 microbatch，让 B 在 A 通信时做计算。由于两个 microbatch 在模型内部不共享数据，没有依赖关系会阻止它们重叠。
+在[专家并行](/distml/zh/ml-parallelism/expert-hybrid-parallelism/)中，MoE 层把 token 发到其专家所在的 GPU，再把结果送回来。专家必须等 token 到达才能开始计算，下一层也得等结果返回才能启动。对单个 batch 来说，通信和计算串成了一条链，只要网络在忙，GPU 的计算单元就只能等着。采用双批次重叠（two-batch overlapping，TBO）时，我们把 batch 拆成 A、B 两个 microbatch，让 B 在 A 通信时做计算。如果 A 和 B 包含的是不同的请求，它们在模型内部就不共享数据，没有依赖关系会阻止它们重叠。
 
 TBO 保持 kernel 本身不变，只调整它们的下发顺序和所在 stream，是这一部分里粒度最粗的重叠方式；后面的[tile 级重叠](/distml/zh/kernel-fusion/tile-level-overlapping/)会把同样的思路搬进单个 kernel 内部。我们会顺着 SGLang 的 TBO 实现跟踪一个 MoE 层的执行过程，其中的 dispatch 和 combine 由[DeepEP](/distml/zh/collective-communication/deepep/)完成。
 
@@ -25,7 +25,7 @@ TBO 保持 kernel 本身不变，只调整它们的下发顺序和所在 stream�
 | 第 2 段之后 | 4,000 | 4,000 | 0 |
 | 第 3 段之后 | 6,500 | 1,500 | 5,000 |
 
-在第 2 段之后切开能让两边各有 4,000 个 token，不过只在请求边界上切并不总是够用。如果两段 prompt 分别是 7,000 和 1,000 个 token，唯一的请求边界会切出 7:1 的比例。SGLang 用了一个可配置的阈值（默认 0.48）来处理这种情况：如果较小一侧的 token 占比低于这个阈值，就改在总 token 数的一半处切开，哪怕切点落在某段 prompt 中间[^twochunk]。在这个例子里，A 拿到长 prompt 的前 4,000 个 token，B 拿到它剩下的 3,000 个 token 和那段短 prompt，这样两个 microbatch 各包含同一个请求的一部分。
+在第 2 段之后切开能让两边各有 4,000 个 token，不过只在请求边界上切并不总是够用。如果两段 prompt 分别是 7,000 和 1,000 个 token，唯一的请求边界会切出 7:1 的比例。SGLang 用了一个可配置的阈值（默认 0.48）来处理这种情况：如果较小一侧的 token 占比低于这个阈值，就改在总 token 数的一半处切开，哪怕切点落在某段 prompt 中间[^twochunk]。在这个例子里，A 拿到长 prompt 的前 4,000 个 token，B 拿到它剩下的 3,000 个 token 和那段短 prompt。这时两个 microbatch 各包含同一个请求的一部分，不再完全独立：B 里的那段长 prompt 要对 A 的前 4,000 个 token 做 attention，SGLang 会把这些 token 计入 B 的前缀长度[^prefix]。因此在每一层里，B 的 attention 都需要 A 的 attention 写入的 KV，必须排在 A 的 attention 之后。不过它不依赖 A 的 MoE 阶段，仍然可以和 A 的 dispatch 重叠。
 
 因为 dispatch 和 combine 都是集合操作，EP 组里的每块 GPU 必须按相同的顺序调用它们。如果一块 GPU 跑两个 microbatch，另一块只跑一个，调用就对不上了。每一步开始前，各 GPU 会先交换两个值：本地能不能跑 TBO，以及当前是 prefill 还是 decode。只有所有 GPU 都能跑，并且有任务的 GPU 模式一致时，TBO 才会启用[^agree]，而各 GPU 的切分点仍可以不同，因为 dispatch 本来就允许每块 GPU 处理不同数量的 token。
 
@@ -188,6 +188,7 @@ SGLang 团队在 H100 GPU 上比较了启用和不启用 TBO 的 DeepSeek 推理
 
 [^split]: SGLang, `e696b2a`, [split index for decode and prefill](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L81-L97) and [balanced token sums](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L155-L171).
 [^twochunk]: SGLang, `e696b2a`, [threshold for splitting inside a request](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L100-L130), [default threshold](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/arg_groups/fields/exec_.py#L1274-L1277), and [token split index](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L289-L299).
+[^prefix]: SGLang, `e696b2a`, [A's tokens added to B's prefix length](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L636-L651).
 [^agree]: SGLang, `e696b2a`, [agreement across ranks](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L396-L469).
 [^strategy]: SGLang, `e696b2a`, [DeepSeek prefill schedule](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/operations_strategy.py#L93-L121).
 [^executor]: SGLang, `e696b2a`, [overlapped stage executor](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/operations.py#L36-L72).

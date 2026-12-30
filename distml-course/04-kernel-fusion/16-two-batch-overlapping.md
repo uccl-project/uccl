@@ -1,7 +1,7 @@
 ---
 slug: kernel-fusion/two-batch-overlapping
 title: "Two-Batch Overlapping"
-author: "Yang Zhou and the UCCL community"
+author: "Dezhen Lu and the UCCL community"
 completed: "2026-12"
 description: ""
 part: 4
@@ -10,7 +10,7 @@ order: 1
 
 ## Introduction
 
-In [expert parallelism](/distml/ml-parallelism/expert-hybrid-parallelism/), an MoE layer sends tokens to the GPUs that own their experts and sends the results back. The experts cannot start before the tokens arrive, and the next layer cannot start before the results return. Within a single batch, communication and computation form a serial chain, so the GPU's compute units wait whenever the network is busy. With two-batch overlapping (TBO), we split the batch into two microbatches, A and B, so B can compute while A communicates. Since the two microbatches share no data inside the model, no dependency prevents them from overlapping.
+In [expert parallelism](/distml/ml-parallelism/expert-hybrid-parallelism/), an MoE layer sends tokens to the GPUs that own their experts and sends the results back. The experts cannot start before the tokens arrive, and the next layer cannot start before the results return. Within a single batch, communication and computation form a serial chain, so the GPU's compute units wait whenever the network is busy. With two-batch overlapping (TBO), we split the batch into two microbatches, A and B, so B can compute while A communicates. When A and B contain separate requests, they share no data inside the model, so no dependency prevents them from overlapping.
 
 TBO leaves the kernels unchanged and only changes their launch order and which streams they run on. That makes it the coarsest form of overlap in this part of the book; [tile-level overlapping](/distml/kernel-fusion/tile-level-overlapping/) later moves the same idea inside one kernel. We'll follow one MoE layer through SGLang's TBO implementation, which uses [DeepEP](/distml/collective-communication/deepep/) for dispatch and combine.
 
@@ -24,7 +24,7 @@ The two microbatches should take about the same time; if A is much larger than B
 | Prompt 2 | 4,000 | 4,000 | 0 |
 | Prompt 3 | 6,500 | 1,500 | 5,000 |
 
-Cutting after the second prompt gives 4,000 tokens on each side, though a request boundary is not always enough. With prompts of 7,000 and 1,000 tokens, the only boundary gives a 7:1 split. SGLang handles this case with a configurable threshold, 0.48 by default: if the smaller side would fall below that fraction of the tokens, it cuts at half of the total token count instead, even when the cut lands inside a prompt [^twochunk]. Here A gets the first 4,000 tokens of the long prompt and B gets its other 3,000 tokens plus the short prompt, leaving both microbatches with part of the same request.
+Cutting after the second prompt gives 4,000 tokens on each side, though a request boundary is not always enough. With prompts of 7,000 and 1,000 tokens, the only boundary gives a 7:1 split. SGLang handles this case with a configurable threshold, 0.48 by default: if the smaller side would fall below that fraction of the tokens, it cuts at half of the total token count instead, even when the cut lands inside a prompt [^twochunk]. Here A gets the first 4,000 tokens of the long prompt and B gets its other 3,000 tokens plus the short prompt. Both microbatches now hold part of the same request, so they are no longer fully independent: B's part of the long prompt attends to A's first 4,000 tokens, which SGLang adds to B's prefix length [^prefix]. In every layer, B's attention needs the KV entries that A's attention writes, so it must run after A's attention. It needs nothing from A's MoE stage, however, and can still overlap with A's dispatch.
 
 Because dispatch and combine are collective operations, every GPU in the EP group has to call them in the same order. If one GPU ran two microbatches while another ran one, the calls wouldn't match. Before each step, the GPUs exchange two values: whether they can run TBO locally and whether they are in prefill or decode. TBO is enabled only if every GPU can run it and all GPUs with work are in the same mode [^agree], while the split points may still differ from GPU to GPU because dispatch already handles a different number of tokens on each one.
 
@@ -187,6 +187,7 @@ Even so, TBO still operates on whole kernels: A's experts wait until *all* of A'
 
 [^split]: SGLang, `e696b2a`, [split index for decode and prefill](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L81-L97) and [balanced token sums](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L155-L171).
 [^twochunk]: SGLang, `e696b2a`, [threshold for splitting inside a request](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L100-L130), [default threshold](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/arg_groups/fields/exec_.py#L1274-L1277), and [token split index](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L289-L299).
+[^prefix]: SGLang, `e696b2a`, [A's tokens added to B's prefix length](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L636-L651).
 [^agree]: SGLang, `e696b2a`, [agreement across ranks](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L396-L469).
 [^strategy]: SGLang, `e696b2a`, [DeepSeek prefill schedule](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/operations_strategy.py#L93-L121).
 [^executor]: SGLang, `e696b2a`, [overlapped stage executor](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/operations.py#L36-L72).
