@@ -390,7 +390,8 @@ NB_MODULE(p2p, m) {
 
                 uint64_t mr_id = UINT64_MAX;
                 if (self.reg(ptrs[i], sizes[i], mr_id)) {
-                  auto mhandle = self.get_mhandle(mr_id);
+                  auto pinned_mr = self.pin_mr(mr_id);
+                  auto* mhandle = pinned_mr ? pinned_mr->mhandle_ : nullptr;
                   assert(mhandle != nullptr);
                   xfer_desc.mr_id = mr_id;
                   // Transports without ibverbs MRs (NCCL, CXI) leave mr_array
