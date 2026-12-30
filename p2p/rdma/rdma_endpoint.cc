@@ -451,9 +451,14 @@ bool RDMAEndpoint::build_control_channel(
   auto promise = std::make_shared<std::promise<void>>();
   std::future<void> future = promise->get_future();
 
+  // Move control_channel and promise into the callback so the callback is the
+  // sole owner of the promise: if the OOB connection closes or the callback
+  // throws, the broken promise wakes future.wait_for() right away instead of
+  // stalling until timeout_ms.
   bool sent = oob_client_->send_meta(
       oob_con, ctrl_serialized_meta,
-      [this, control_channel, promise,
+      [this, control_channel = std::move(control_channel),
+       promise = std::move(promise),
        group](std::string const& response) mutable {
         MetaInfoToExchange response_meta =
             deserialize<MetaInfoToExchange>(response);
@@ -485,6 +490,18 @@ bool RDMAEndpoint::build_control_channel(
       std::future_status::timeout) {
     UCCL_LOG(ERROR) << "Timeout waiting for control channel handshake for peer "
                     << peer_id;
+    return false;
+  }
+
+  try {
+    future.get();
+  } catch (std::future_error const&) {
+    // The response callback owns the promise and was dropped without running
+    // to completion, as happens when the OOB connection closes or the callback
+    // throws.
+    UCCL_LOG(ERROR)
+        << "Handshake dropped before control channel completed for peer "
+        << peer_id;
     return false;
   }
 
