@@ -94,11 +94,12 @@ if (ibv_post_send(qp, &write, &bad) != 0) {
 
 ### 在一台Linux主机上试一试
 
-[下载02-rxe.c](/distml/01-gpu-communication/code/02-rxe.c)，在一台Linux主机上试试同样的`write`和`fetch-add`。主机有没有GPU都可以。Soft-RoCE（RXE）在CPU上运行RDMA协议。两个进程分别注册自己的主机内存，并在同一个RXE设备上各建一个RC QP。
+即使没有GPU和RDMA网卡，你也可以试试上面的`write`和`fetch-add`。Soft-RoCE（RXE） [^rxe] 在CPU上实现了RoCEv2协议。在[`02-rxe.c`](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/02-rxe.c)中，我们用`fork()`创建一个子进程。父进程负责发送，子进程负责接收。两个进程各自注册一块主机内存，并在`rxe0`上各创建一个RC QP。
 
-这里的回环是怎么实现的？两个QP使用同一个以太网接口，但QP编号不同。上例用InfiniBand的LID寻址，这里用的是根据接口IPv4地址生成的全局标识符（GID）。由于两个进程运行在同一台主机上，本例用Unix域套接字代替上例的TCP连接，交换连接信息并传递就绪和完成信号。RXE本身并不要求使用Unix域套接字。应用程序通过`libibverbs`提交写入和原子加法请求，由RXE执行。
+* <u>建立连接：</u> 我们把上面的TCP连接换成了Unix域套接字。每个进程都把自己的QP编号、buffer地址、`rkey`和全局标识符（GID）发给对方。这里用GID代替了InfiniBand的LID。接收端准备好后，通过套接字向发送端发送`R`。
+* <u>回环：</u> 两个QP的编号不同，但共用同一个GID。这个GID由以太网接口的IPv4地址生成。发送端仍然调用`ibv_post_send`提交这两个verb。RXE发现目的地址就是本机地址，便把数据包直接交给接收端的QP。RDMA数据既不会发到网络上，也不经过Unix域套接字。
 
-在Ubuntu 24.04上，用`ip -br -4 addr`找到已启用且有IPv4地址的以太网接口，用它的名称替换下面的`ens5`。如果已有可用的`rxe0`，跳过`rdma link add`。如果`modprobe`找不到`rdma_rxe`，请查看发行版是否为当前内核提供了包含该模块的额外内核模块包。
+**运行示例：** 在Ubuntu 24.04上，先用`ip -br -4 addr`找到一个已启用且有IPv4地址的以太网接口，再用它的名称替换下面的`ens5`。如果已有可用的`rxe0`，可以跳过`rdma link add`这条命令。如果`modprobe`找不到`rdma_rxe`，可以看看发行版是否把它放在了当前内核对应的额外模块包里。
 
 ```bash
 sudo apt update
@@ -107,6 +108,11 @@ sudo apt install -y build-essential libibverbs-dev ibverbs-providers \
 sudo modprobe rdma_rxe
 sudo rdma link add rxe0 type rxe netdev ens5
 rdma link show rxe0/1
+```
+
+`rxe0`就绪后，编译并运行`02-rxe.c`。
+
+```bash
 cc -O2 -Wall -Wextra 02-rxe.c -libverbs -o 02-rxe
 ./02-rxe
 ```
@@ -119,9 +125,10 @@ receiver: payload=123 counter=1
 PASS
 ```
 
-为什么发送端看到0，接收端却看到1？`fetch-add`把加法前的值返回给发送端，把加法后的值留在接收端。例子设置了`sq_sig_all=0`，所以成功时发送端只收到一条完成通知。这里用的是主机内存，无法验证GPU上的kernel何时能看到写入的数据。
+* <u>为什么发送端看到的是0，接收端看到的却是1？</u> `fetch-add`把接收端的计数器从0加到1，返回给发送端的是计数器的**旧值**。
+* <u>为什么两个WQE只生成了一个CQE？</u> 在前面的双机示例中，我们在两台GH200上都设置了`sq_sig_all=1`。这里我们用的是`sq_sig_all=0`，只给`fetch-add`设置了`IBV_SEND_SIGNALED` [^signaled]。发送端轮询到`wr_id=42`的CQE，确认操作成功后，就通过套接字向接收端发送`D`。这两个verb都不会在接收端生成CQE。
 
-如果是为这次练习创建的`rxe0`，用完后运行`sudo rdma link delete rxe0`删除它。
+如果`rxe0`是专门为这次练习创建的，用完后可以运行`sudo rdma link delete rxe0`删除它。
 
 ## 操作顺序与完成通知
 
@@ -202,6 +209,8 @@ NCCL是怎样处理这个问题的呢？它会通过多种方式触发一次PCIe
 [^nic-image]: NVIDIA, [ConnectX InfiniBand Adapters, ConnectX-7 product image](https://www.nvidia.com/en-us/networking/infiniband-adapters/).
 [^registration]: NVIDIA, [GPUDirect RDMA and GPUDirect Storage](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/25.3.1/gpu-operator-rdma.html). See also the `libibverbs` [memory registration API](https://man7.org/linux/man-pages/man3/ibv_reg_mr.3.html).
 [^relaxed]: NVIDIA, [NCCL environment variables, PCIe relaxed ordering](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html#nccl-ib-pci-relaxed-ordering). The `libibverbs` [memory registration manual](https://man7.org/linux/man-pages/man3/ibv_reg_mr.3.html) describes the ordering and completion guarantees.
+[^rxe]: Linux RDMA, [Soft-RoCE (`rxe`)](https://man7.org/linux/man-pages/man7/rxe.7.html). Linux v7.0, [local address detection and `rxe_loopback`](https://github.com/torvalds/linux/blob/v7.0/drivers/infiniband/sw/rxe/rxe_net.c#L410-L516).
+[^signaled]: Linux RDMA, [`ibv_create_qp` and `sq_sig_all`](https://man7.org/linux/man-pages/man3/ibv_create_qp.3.html) and [`ibv_post_send` and `IBV_SEND_SIGNALED`](https://man7.org/linux/man-pages/man3/ibv_post_send.3.html).
 [^mrc]: OpenAI, [Supercomputer networking to accelerate large-scale AI training](https://openai.com/index/mrc-supercomputer-networking/). Open Compute Project, [Multipath Reliable Connection Specification, v1.0, §6.3.2](https://www.opencompute.org/documents/ocp-mrc-1-0-pdf).
 [^visibility]: NVIDIA, [GPUDirect RDMA, Synchronization and Memory Ordering](https://docs.nvidia.com/cuda/gpudirect-rdma/index.html#synchronization-and-memory-ordering).
 [^ncclflush]: NVIDIA, NCCL v2.27.3, [IB transport loopback read](https://github.com/NVIDIA/nccl/blob/v2.27.3-1/src/transport/net_ib.cc#L2173-L2197) and [receive proxy flush paths](https://github.com/NVIDIA/nccl/blob/v2.27.3-1/src/transport/net.cc#L1325-L1364).
