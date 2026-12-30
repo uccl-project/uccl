@@ -200,8 +200,11 @@ async def _disconnect_on_uvicorn(monkeypatch, mode):
             monkeypatch.setattr(proxy, "PREFILL_URL", str(prefill_server.make_url("")))
             monkeypatch.setattr(proxy, "DECODE_URL", f"http://127.0.0.1:{decode_port}")
             serve_task = asyncio.create_task(server.serve(sockets=[sock]))
+            writer = None
             try:
                 while not server.started:
+                    if serve_task.done():
+                        serve_task.result()
                     await asyncio.sleep(0.01)
 
                 reader, writer = await asyncio.open_connection("127.0.0.1", proxy_port)
@@ -219,18 +222,22 @@ async def _disconnect_on_uvicorn(monkeypatch, mode):
                 if mode == "partial_503_body":
                     await asyncio.wait_for(entered_error_read.wait(), timeout=2.0)
                 elif mode == "after_first_sse_event":
-                    buf = b""
-                    while b"data: hello\n\n" not in buf:
-                        buf += await asyncio.wait_for(reader.read(4096), timeout=2.0)
+                    await asyncio.wait_for(
+                        reader.readuntil(b"data: hello\n\n"), timeout=2.0
+                    )
 
                 writer.close()
                 await writer.wait_closed()
+                writer = None
 
                 await asyncio.wait_for(
                     asyncio.gather(proxy_done.wait(), decode_closed.wait()),
                     timeout=1.0,
                 )
             finally:
+                if writer is not None:
+                    writer.close()
+                    await writer.wait_closed()
                 server.should_exit = True
                 for task in decode_tasks:
                     if not task.done():
