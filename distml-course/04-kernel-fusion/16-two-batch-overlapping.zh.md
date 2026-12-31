@@ -178,7 +178,7 @@ Decode：NIC 传输 A 的专家输出时，GPU 计算 B 的 attention 和路由�
 * <u>Prefill：</u> SGLang [^strategy] 用 GPU 的 SM 总数减去为 DeepEP 配置的 SM 数，得到 DeepGEMM 可以使用的 SM 数。例如，132 个 SM 中给 DeepEP 分 20 个，就剩 112 个给 DeepGEMM。dispatch 可能更快了，但专家 GEMM 也可能因此变慢。我们会在 [SM 调度](/distml/zh/kernel-fusion/sm-scheduling/)一章再讨论这个取舍。
 * <u>Decode：</u> SGLang [^decode] 不额外限制 DeepGEMM 的 SM 数。正如[第 9 章](/distml/zh/collective-communication/deepep/)所讲，收发 kernel 仍然会占用 SM，但两者之间的网络传输可以由 NIC 自己完成。
 
-**GEMM 变小：** decode 的 batch 较小时，关闭 TBO 反而可能提高吞吐量。假设一个专家收到 32 个 token，每个 token 在该专家的 GEMM 输入矩阵中占一行。如果 A 和 B 各占 16 行，我们就得启动两次专家 kernel，而每次的计算量可能都不够跑满 GPU。我们可以在不同的 batch 大小下对比开启和关闭 TBO 时的 decode 吞吐量，看看从多大的 batch 开始启用 TBO 才划算。
+**GEMM 变小：** decode 的 batch 较小时，关闭 TBO 反而可能提高吞吐量。假设一个专家收到 32 个 token，每个 token 在该专家的 GEMM 输入矩阵中占一行。如果 A 和 B 各占 16 行，我们就得启动两次专家 kernel，而每次的计算量可能都不够跑满 GPU。我们应该在不同的 batch 大小下对比开启和关闭 TBO 时的 decode 吞吐量，看看从多大的 batch 开始启用 TBO 才划算。
 
 ## 性能测量
 
