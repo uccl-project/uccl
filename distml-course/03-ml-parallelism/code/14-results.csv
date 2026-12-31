@@ -1,0 +1,10 @@
+tokens,method,median_ms,peak_extra_mib
+3072,allgather,0.2452,42.09
+3072,ring,0.6995,42.28
+3072,ulysses,0.4623,36.00
+12288,allgather,1.9089,168.38
+12288,ring,2.1758,169.12
+12288,ulysses,2.0303,144.00
+49152,allgather,23.8788,673.50
+49152,ring,23.7533,676.50
+49152,ulysses,24.3650,576.00

@@ -98,11 +98,12 @@ On our two GH200s, the sender got a successful `fetch-add` completion with `wr_i
 
 ### Try it on one Linux machine
 
-[Download 02-rxe.c](/distml/01-gpu-communication/code/02-rxe.c) to try the same `write` and `fetch-add` on one machine, with or without a GPU. Soft-RoCE (RXE) runs the RDMA transport on the CPU. Each process registers its own host buffer and creates an RC QP on the same RXE device.
+You can try the same `write` and `fetch-add` without a GPU or an RDMA NIC. Soft-RoCE (RXE) [^rxe] implements RoCEv2 on the CPU. In [`02-rxe.c`](https://github.com/uccl-project/uccl/blob/main/distml-course/01-gpu-communication/code/02-rxe.c), we use `fork()` to run the sender and receiver on the same machine. Each process registers its own host buffer and creates an RC QP on `rxe0`.
 
-How does loopback work here? Both QPs use the same Ethernet interface and have different QP numbers. Instead of the InfiniBand LID above, the example uses a global identifier (GID) based on the interface’s IPv4 address. Since both processes run on one machine, our example uses a Unix domain socket in place of the TCP connection above to exchange connection details and signal when the receiver is ready and when the sender is done. RXE doesn’t require this socket. The application posts the write and fetch-add through `libibverbs`, and RXE executes them.
+* <u>Connection setup:</u> We replace the TCP connection above with a Unix domain socket. Each process sends its QP number, buffer address, `rkey`, and global identifier (GID) to its peer. The GID replaces the InfiniBand LID. Once the receiver is ready, it sends `R` over the socket.
+* <u>Loopback:</u> The two QPs have different QP numbers but share the same GID derived from the Ethernet interface's IPv4 address. The sender still calls `ibv_post_send` to post both verbs. RXE recognizes the local destination and loops the packets back to the receiving QP. The RDMA data never goes over the wire or through the Unix domain socket.
 
-On Ubuntu 24.04, use `ip -br -4 addr` to find an active Ethernet interface with an IPv4 address. Replace `ens5` below with its name. Skip `rdma link add` if you already have a working `rxe0`. If `modprobe` cannot find `rdma_rxe`, check whether your distribution provides it in an extra modules package for your running kernel.
+**Running the example:** On Ubuntu 24.04, use `ip -br -4 addr` to find an active Ethernet interface with an IPv4 address. Replace `ens5` below with its name. If you already have a working `rxe0`, skip the `rdma link add` command. If `modprobe` cannot find `rdma_rxe`, check whether your distribution provides an extra modules package for your running kernel.
 
 ```bash
 sudo apt update
@@ -111,11 +112,16 @@ sudo apt install -y build-essential libibverbs-dev ibverbs-providers \
 sudo modprobe rdma_rxe
 sudo rdma link add rxe0 type rxe netdev ens5
 rdma link show rxe0/1
+```
+
+Once `rxe0` is up, compile and run `02-rxe.c`.
+
+```bash
 cc -O2 -Wall -Wextra 02-rxe.c -libverbs -o 02-rxe
 ./02-rxe
 ```
 
-We got this output on a single x86-64 EC2 `t3.small` running Ubuntu 24.04.5, kernel `7.0.0-1021-aws` and `rdma-core` version `50.0-2ubuntu0.2`, with RXE on `ens5`.
+We got the following output on an x86-64 EC2 `t3.small` running Ubuntu 24.04.5 with kernel `7.0.0-1021-aws`, `rdma-core` version `50.0-2ubuntu0.2`, and RXE on `ens5`.
 
 ```text
 sender: wr_id=42 old_counter=0
@@ -123,9 +129,10 @@ receiver: payload=123 counter=1
 PASS
 ```
 
-Why does the sender see 0 while the receiver sees 1? The `fetch-add` returns the value **before** the increment to the sender and leaves the new value at the receiver. We set `sq_sig_all=0`, so the sender gets one completion on success. Since both buffers are in host memory, this exercise cannot tell us when a running GPU kernel would see the write.
+* <u>Why does the sender see 0 and the receiver see 1?</u> The `fetch-add` increments the receiver's counter from 0 to 1 and returns the **old** value to the sender.
+* <u>Why only one CQE for two WQEs?</u> On the GH200s, we set `sq_sig_all=1`. Here we set `sq_sig_all=0` and specify `IBV_SEND_SIGNALED` [^signaled] only for the `fetch-add`. Once the sender polls the successful CQE with `wr_id=42`, it sends `D` over the socket. The receiver gets no CQE for either verb.
 
-If you created `rxe0` for this exercise, remove it afterward with `sudo rdma link delete rxe0`.
+If you created `rxe0` for this exercise, remove it with `sudo rdma link delete rxe0`.
 
 ## Ordering and completion
 
@@ -208,6 +215,8 @@ Nevertheless, there are tons of good materials that you might not even have the 
 [^nic-image]: NVIDIA, [ConnectX InfiniBand Adapters, ConnectX-7 product image](https://www.nvidia.com/en-us/networking/infiniband-adapters/).
 [^registration]: NVIDIA, [GPUDirect RDMA and GPUDirect Storage](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/25.3.1/gpu-operator-rdma.html). See also the `libibverbs` [memory registration API](https://man7.org/linux/man-pages/man3/ibv_reg_mr.3.html).
 [^relaxed]: NVIDIA, [NCCL environment variables, PCIe relaxed ordering](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html#nccl-ib-pci-relaxed-ordering). The `libibverbs` [memory registration manual](https://man7.org/linux/man-pages/man3/ibv_reg_mr.3.html) describes the ordering and completion guarantees.
+[^rxe]: Linux RDMA, [Soft-RoCE (`rxe`)](https://man7.org/linux/man-pages/man7/rxe.7.html). Linux v7.0, [local address detection and `rxe_loopback`](https://github.com/torvalds/linux/blob/v7.0/drivers/infiniband/sw/rxe/rxe_net.c#L410-L516).
+[^signaled]: Linux RDMA, [`ibv_create_qp` and `sq_sig_all`](https://man7.org/linux/man-pages/man3/ibv_create_qp.3.html) and [`ibv_post_send` and `IBV_SEND_SIGNALED`](https://man7.org/linux/man-pages/man3/ibv_post_send.3.html).
 [^mrc]: OpenAI, [Supercomputer networking to accelerate large-scale AI training](https://openai.com/index/mrc-supercomputer-networking/). Open Compute Project, [Multipath Reliable Connection Specification, v1.0, §6.3.2](https://www.opencompute.org/documents/ocp-mrc-1-0-pdf).
 [^visibility]: NVIDIA, [GPUDirect RDMA, Synchronization and Memory Ordering](https://docs.nvidia.com/cuda/gpudirect-rdma/index.html#synchronization-and-memory-ordering).
 [^ncclflush]: NVIDIA, NCCL v2.27.3, [IB transport loopback read](https://github.com/NVIDIA/nccl/blob/v2.27.3-1/src/transport/net_ib.cc#L2173-L2197) and [receive proxy flush paths](https://github.com/NVIDIA/nccl/blob/v2.27.3-1/src/transport/net.cc#L1325-L1364).
