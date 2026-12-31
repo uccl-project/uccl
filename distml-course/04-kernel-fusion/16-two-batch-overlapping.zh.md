@@ -150,7 +150,7 @@ Combine 也遵循同样的模式，A 的 combine 可以和 B 的专家 GEMM 重�
 | `A₃` | 接收 token，计算路由专家，再发起 combine，发回专家输出。 |
 | `A₄` | 接收 combine 返回的专家输出。 |
 
-一个 stage 可以跨越两层 [^executor]。当前层的最后一个切换点在 `A₄` 结束时，因此 `A₅` 既要处理当前层的输出，也要为下一层的 attention 准备输入。
+注意，一个 stage 可以跨越两层 [^executor]。当前层的最后一个切换点在 `A₄` 结束时，因此 `A₅` 既要处理当前层的输出，也要为下一层的 attention 准备输入。现在，我们来比较下面两种情况。
 
 * <u>`delta_stage = 0`：</u> 如果 decode 沿用 prefill 的偏移量，下发顺序就会是 `A₀ → B₀ → A₁ → B₁ → A₂ → …`。B 的 attention 算完时，A 还没开始 dispatch，因此这部分计算无法隐藏 A 的通信时间。
 * <u>`delta_stage = 2`：</u> 下发顺序为 `A₀ → A₁ → A₂ → B₀ → A₃ → B₁ → A₄ → …`。此时 B 的 attention（`B₁`）正好落在 A 的 combine 发送（`A₃`）和接收（`A₄`）之间。要让 `B₁` 紧跟在 `A₃` 之后，A 就得领先 `3 − 1 = 2` 个 stage。
@@ -186,7 +186,7 @@ Decode：NIC 传输 A 的专家输出时，GPU 计算 B 的 attention 和路由�
 
 **盈亏平衡点：** batch 较小时，B 可能很快就算完了，只能隐藏 A 的一小部分通信时间。与此同时，GEMM 变小、kernel 启动次数增加以及 SM 竞争都会带来额外开销。当隐藏的通信时间刚好抵消这些开销时，TBO 就达到了盈亏平衡点。
 
-**测量加速比：** 在相同的 batch 大小下，我们应该比较开启和关闭 TBO 时整个 step 的耗时。直接把各个 kernel 的耗时相加，会把计算和通信重叠的时间算两遍。
+**测量加速比：** 我们应该在 CPU 端计时，比较开启和关闭 TBO 时处理同一个 batch 的实际耗时。我们要等 GPU 处理完整个 batch 后再停止计时。如果我们只是把各个 kernel 的耗时相加，就会把重叠的时间算两遍。
 
 **SGLang 的结果：** SGLang 团队 [^blog] 在 H100 GPU 上测量了 DeepSeek-V3 开启和关闭 TBO 时的吞吐量。decode 的结果尤其能体现 batch 大小的影响。
 

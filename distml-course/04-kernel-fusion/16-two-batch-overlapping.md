@@ -151,7 +151,7 @@ Combine follows the same pattern, so A's combine can overlap B's expert GEMMs.
 | `A₃` | Receive tokens, run the routed experts, and send their outputs for combine. |
 | `A₄` | Receive the expert outputs for combine. |
 
-A stage can span two layers [^executor]. The current layer's last yield comes right after `A₄`, so `A₅` both finishes the current layer's output and prepares the inputs for the next layer's attention.
+Note that a stage can span two layers [^executor]. The current layer's last yield comes right after `A₄`, so `A₅` both finishes the current layer's output and prepares the inputs for the next layer's attention. Now, let's compare the following two cases:
 
 * <u>`delta_stage = 0`:</u> If we used the prefill offset for decode, we'd launch `A₀ → B₀ → A₁ → B₁ → A₂ → …`. B's attention would finish before A's dispatch even started, so it couldn't hide any of A's communication.
 * <u>`delta_stage = 2`:</u> We launch `A₀ → A₁ → A₂ → B₀ → A₃ → B₁ → A₄ → …`. Now B's attention (`B₁`) runs between the send (`A₃`) and receive (`A₄`) kernels of A's combine. Placing `B₁` right after `A₃` gives us an offset of `3 − 1 = 2`.
@@ -187,7 +187,7 @@ This schedule is specific to the DeepSeek-V3 path. For example, the DeepSeek-V4 
 
 **Break-even point:** With a small batch, microbatch B may finish computing too soon to hide much of A's communication. Meanwhile, smaller GEMMs, extra kernel launches, and contention for SMs can slow us down. TBO breaks even when the communication time we hide just covers these extra costs.
 
-**Measuring the speedup:** At the same batch size, compare the time for a full step with and without TBO. Adding up kernel durations double-counts the time when computation and communication overlap.
+**Measuring the speedup:** We should use a wall-clock timer on the CPU to compare how long it takes to process the same batch with and without TBO. We stop the timer once the GPU finishes the entire batch. Simply adding up kernel times would double-count the overlap.
 
 **SGLang's results:** The SGLang team [^blog] measured the throughput of DeepSeek-V3 on H100 GPUs with and without TBO. The decode results show why the batch size matters.
 
