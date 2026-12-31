@@ -27,7 +27,7 @@ We'll follow SGLang's implementation of TBO for DeepSeek-V3 inference with [Deep
 * <u>Decode:</u> In ordinary autoregressive decoding, each request contributes one new token per step. SGLang [^split] splits 256 requests into two groups of 128.
 * <u>Prefill:</u> Each request can contribute a different number of new tokens. Suppose we have four prompts of 1,000, 1,000, 2,000, and 4,000 tokens. Splitting after the second prompt gives us 2,000 tokens in A and 6,000 in B. SGLang [^split] picks the request boundary closest to half the tokens, so it splits after the third prompt.
 
-**Splitting a single prompt:** Suppose we now have two prompts of 7,000 and 1,000 tokens. Splitting at the request boundary gives us a 7:1 ratio. The smaller microbatch gets just 12.5% of the tokens, below SGLang's default TBO threshold [^twochunk] of 48%, so SGLang cuts this batch in half.
+**Splitting a single prompt:** Suppose we now have two prompts of 7,000 and 1,000 tokens. Splitting at the request boundary gives us a 7:1 ratio. The smaller microbatch gets just 12.5% of the tokens, below SGLang's default token-distribution threshold [^twochunk] of 48%, so SGLang splits the long prompt after the first 4,000 tokens.
 
 * <u>Microbatch A:</u> We process the first 4,000 tokens of the long prompt.
 * <u>Microbatch B:</u> We process the remaining 3,000 tokens and the 1,000-token prompt. SGLang [^prefix] adds A's 4,000 tokens to the prefix length of the long prompt.
@@ -86,22 +86,22 @@ Prefill: The arrows mark when A's dispatch can start and when A's experts can st
 
 ### Dependencies and Synchronization
 
-**Why launch B's attention first?** GPU b knows how many tokens it will send for A, but how many will it receive? That depends on the routing decisions on the other GPUs. For an inter-node dispatch without a cached routing layout, DeepEP V1 [^counts] exchanges token counts. The CPU waits for the receive counts before allocating the output tensors. Even with `async_finish=True`, this wait can stall the Python thread.
+**Why launch B's attention first?** GPU b knows how many tokens it will send for A, but how many will it receive? That depends on the routing decisions on the other GPUs. For an inter-node dispatch without a cached routing layout, DeepEP V1 [^counts] exchanges token counts. The CPU can start polling for the receive counts while the GPU is still routing A's tokens, but it needs the counts before it can allocate the output tensors. Even with `async_finish=True`, this wait can stall the Python thread.
 
 <figure>
 <a href="/distml/04-kernel-fusion/images/16-launch.png" aria-label="Open the launch order timeline at full resolution">
-  <img class="course-diagram" src="/distml/04-kernel-fusion/images/16-launch.png" width="3840" height="1690" loading="lazy" decoding="async" alt="Calling dispatch first leaves the compute stream idle while the CPU waits for token counts. Queuing B first hides this wait, though A's experts may still wait for the tokens." />
+  <img class="course-diagram" src="/distml/04-kernel-fusion/images/16-launch.png" width="3840" height="1690" loading="lazy" decoding="async" alt="Once A's dispatch inputs are ready, the compute stream either sits idle or runs B's attention while the CPU waits for A's receive counts. A's experts may still have to wait for the tokens." />
 </a>
 
 <figcaption>
 
-Launch order: B's attention can hide the CPU wait for A's receive counts.
+Launch order: The CPU bar shows only the wait remaining once A's dispatch inputs are ready.
 
 </figcaption>
 </figure>
 
-* <u>Dispatch A first:</u> Once A's routing finishes, the compute stream sits idle while the CPU waits for the counts. We haven't even submitted B's attention yet.
-* <u>Queue B's attention first:</u> SGLang [^blog] queues B's attention before the CPU waits for A's counts. In the bottom timeline, B's attention covers the entire CPU wait. The shorter gap labeled *Wait* is the time the compute stream still spends waiting for A's tokens to arrive.
+* <u>Dispatch A first:</u> Once A's routing finishes, the compute stream sits idle until the CPU gets the counts. We haven't even submitted B's attention yet.
+* <u>Queue B's attention first:</u> SGLang [^blog] queues B's attention before the CPU waits for A's counts. In the bottom timeline, B's attention hides the remaining CPU wait. The shorter gap labeled *Wait* is the time the compute stream still spends waiting for A's tokens to arrive.
 
 **Two calls per operation:** During prefill, SGLang [^dispatch] uses `_a` and `_b` for the first and second phases of the *same* operation. The suffixes are independent of the microbatch names. SGLang makes all four calls for each microbatch.
 
@@ -151,6 +151,8 @@ Combine follows the same pattern, so A's combine can overlap B's expert GEMMs.
 | `A₃` | Receive tokens, run the routed experts, and send their outputs for combine. |
 | `A₄` | Receive the expert outputs for combine. |
 
+A stage can span two layers [^executor]. The current layer's last yield comes right after `A₄`, so `A₅` both finishes the current layer's output and prepares the inputs for the next layer's attention.
+
 * <u>`delta_stage = 0`:</u> If we used the prefill offset for decode, we'd launch `A₀ → B₀ → A₁ → B₁ → A₂ → …`. B's attention would finish before A's dispatch even started, so it couldn't hide any of A's communication.
 * <u>`delta_stage = 2`:</u> We launch `A₀ → A₁ → A₂ → B₀ → A₃ → B₁ → A₄ → …`. Now B's attention (`B₁`) runs between the send (`A₃`) and receive (`A₄`) kernels of A's combine. Placing `B₁` right after `A₃` gives us an offset of `3 − 1 = 2`.
 
@@ -185,6 +187,8 @@ This schedule is specific to the DeepSeek-V3 path. For example, the DeepSeek-V4 
 
 **Break-even point:** With a small batch, microbatch B may finish computing too soon to hide much of A's communication. Meanwhile, smaller GEMMs, extra kernel launches, and contention for SMs can slow us down. TBO breaks even when the communication time we hide just covers these extra costs.
 
+**Measuring the speedup:** At the same batch size, compare the time for a full step with and without TBO. Adding up kernel durations double-counts the time when computation and communication overlap.
+
 **SGLang's results:** The SGLang team [^blog] measured the throughput of DeepSeek-V3 on H100 GPUs with and without TBO. The decode results show why the batch size matters.
 
 | Phase | Tokens per GPU before splitting | Throughput change with TBO |
@@ -207,7 +211,7 @@ With TBO, A's routed expert GEMMs still have to wait for A's dispatch to finish.
 [^twochunk]: SGLang, `e696b2a`. [Default threshold](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/arg_groups/fields/exec_.py#L1274-L1277), [when to split a request](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L100-L137), and [token split index](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L289-L300).
 [^prefix]: SGLang, `e696b2a`. [Updating the second microbatch's prefix length](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L608-L653).
 [^agree]: SGLang, `e696b2a`. [Checking local eligibility and agreement on the forward mode](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L396-L497).
-[^executor]: SGLang, `e696b2a`. [Yield points and stages](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/operations.py#L228-L248) and [interleaving the two executors](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/operations.py#L38-L71).
+[^executor]: SGLang, `e696b2a`. [Concatenating operations across layers](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/operations_strategy.py#L20-L46), [yield points and stages](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/operations.py#L228-L248), and [interleaving the two executors](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/operations.py#L38-L71).
 [^strategy]: SGLang, `e696b2a`. [DeepSeek prefill schedule and SM budget](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/operations_strategy.py#L93-L121) and [applying the DeepGEMM limit](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L996-L1006).
 [^counts]: DeepEP, `v1.2.1`. [Inter-node dispatch, receive counters, and allocation](https://github.com/deepseek-ai/DeepEP/blob/v1.2.1/csrc/deep_ep.cpp#L796-L850).
 [^blog]: The SGLang Team. [*Deploying DeepSeek with PD Disaggregation and Large-Scale Expert Parallelism on 96 H100 GPUs*](https://www.lmsys.org/blog/2025-05-05-large-scale-ep/), May 2025.

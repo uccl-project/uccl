@@ -26,7 +26,7 @@ order: 1
 * <u>Decode：</u> 在普通的自回归解码中，每个请求每一步只贡献一个新 token。对于 256 个请求，SGLang [^split] 直接从中间切开，A 和 B 各处理 128 个请求。
 * <u>Prefill：</u> 每个请求贡献的新 token 数可能不同。假设四个 prompt 分别有 1,000、1,000、2,000 和 4,000 个 token。如果从第二个 prompt 后切开，A 有 2,000 个 token，B 有 6,000 个。SGLang [^split] 会选最接近总 token 数一半的请求边界，也就是第三个 prompt 的末尾。
 
-**在一个 prompt 内切分：** 假设现在只有两个 prompt，分别有 7,000 和 1,000 个 token。沿请求边界切分只能得到 7:1 的比例。较小的 microbatch 只分到 12.5% 的 token，低于 SGLang 的 TBO 默认阈值 [^twochunk] 48%，因此 SGLang 会在这个 batch 的正中间切一刀。
+**在一个 prompt 内切分：** 假设现在只有两个 prompt，分别有 7,000 和 1,000 个 token。沿请求边界切分只能得到 7:1 的比例。较小的 microbatch 只分到 12.5% 的 token，低于 SGLang 默认的 token 分布阈值 [^twochunk]（48%），因此 SGLang 会在长 prompt 的第 4,000 个 token 后切分。
 
 * <u>Microbatch A：</u> 处理长 prompt 的前 4,000 个 token。
 * <u>Microbatch B：</u> 处理长 prompt 剩下的 3,000 个 token 和短 prompt 的 1,000 个 token。对于长 prompt，SGLang [^prefix] 会把 A 的 4,000 个 token 计入 B 的前缀长度。
@@ -85,22 +85,22 @@ Prefill：两个箭头分别标出 A 的 dispatch 和专家计算何时可以开
 
 ### 依赖与同步
 
-**为什么先下发 B 的 attention？** GPU b 知道自己要为 A 发送多少个 token，但它会收到多少个呢？这取决于其他 GPU 的路由结果。跨节点 dispatch 时，如果没有缓存的路由布局，DeepEP V1 [^counts] 就要先交换 token 数量。CPU 得等到接收数量确定后，才能分配相应大小的输出张量。即使设置了 `async_finish=True`，这一步仍然可能阻塞 Python 线程。
+**为什么先下发 B 的 attention？** GPU b 知道自己要为 A 发送多少个 token，但它会收到多少个呢？这取决于其他 GPU 的路由结果。跨节点 dispatch 时，如果没有缓存的路由布局，DeepEP V1 [^counts] 就要先交换 token 数量。GPU 还在为 A 的 token 做路由时，CPU 就可以开始轮询，但要等接收数量确定后才能分配相应大小的输出张量。即使设置了 `async_finish=True`，这一步仍然可能阻塞 Python 线程。
 
 <figure>
 <a href="/distml/04-kernel-fusion/images/16-launch.png" aria-label="打开高清时间线">
-  <img class="course-diagram" src="/distml/04-kernel-fusion/images/16-launch.png" width="3840" height="1690" loading="lazy" decoding="async" alt="先调用 A 的 dispatch，CPU 等待接收数量时计算流空闲。先下发 B 的 attention 可以隐藏这段等待，但 A 的专家仍要等 token 到达。" />
+  <img class="course-diagram" src="/distml/04-kernel-fusion/images/16-launch.png" width="3840" height="1690" loading="lazy" decoding="async" alt="A 的 dispatch 输入就绪后，CPU 仍在等待接收数量。此时计算流可以空等，也可以执行提前下发的 B 的 attention。A 的专家仍需等 token 到达。" />
 </a>
 
 <figcaption>
 
-下发顺序：B 的 attention 可以隐藏 CPU 等待 A 的接收数量的时间。
+下发顺序：图中只画出了 A 的 dispatch 输入就绪后，CPU 还需等待的时间。
 
 </figcaption>
 </figure>
 
-* <u>先调用 A 的 dispatch：</u> A 的路由算完后，CPU 等待接收数量的这段时间里，计算流一直空闲着，因为我们还没下发 B 的 attention。
-* <u>先下发 B 的 attention：</u> SGLang [^blog] 在 CPU 开始等待前就把 B 的 attention 放进了计算流。下半幅图中，B 的 attention 覆盖了 CPU 的整段等待时间。标有 *Wait* 的部分是计算流仍需等待 A 的 token 到达的时间。
+* <u>先调用 A 的 dispatch：</u> A 的路由算完后，计算流会一直空闲到 CPU 拿到接收数量，因为我们还没下发 B 的 attention。
+* <u>先下发 B 的 attention：</u> SGLang [^blog] 在 CPU 开始等待前就把 B 的 attention 放进了计算流。下半幅图中，B 的 attention 隐藏了 CPU 剩余的等待时间。标有 *Wait* 的部分是计算流仍需等待 A 的 token 到达的时间。
 
 **每个操作分两次调用：** 在 prefill 时，SGLang [^dispatch] 用 `_a` 和 `_b` 表示*同一个*操作的第一步和第二步。这两个后缀和 microbatch 的名字无关。A 和 B 都会执行下面这四次调用。
 
@@ -150,6 +150,8 @@ Combine 也遵循同样的模式，A 的 combine 可以和 B 的专家 GEMM 重�
 | `A₃` | 接收 token，计算路由专家，再发起 combine，发回专家输出。 |
 | `A₄` | 接收 combine 返回的专家输出。 |
 
+一个 stage 可以跨越两层 [^executor]。当前层的最后一个切换点在 `A₄` 结束时，因此 `A₅` 既要处理当前层的输出，也要为下一层的 attention 准备输入。
+
 * <u>`delta_stage = 0`：</u> 如果 decode 沿用 prefill 的偏移量，下发顺序就会是 `A₀ → B₀ → A₁ → B₁ → A₂ → …`。B 的 attention 算完时，A 还没开始 dispatch，因此这部分计算无法隐藏 A 的通信时间。
 * <u>`delta_stage = 2`：</u> 下发顺序为 `A₀ → A₁ → A₂ → B₀ → A₃ → B₁ → A₄ → …`。此时 B 的 attention（`B₁`）正好落在 A 的 combine 发送（`A₃`）和接收（`A₄`）之间。要让 `B₁` 紧跟在 `A₃` 之后，A 就得领先 `3 − 1 = 2` 个 stage。
 
@@ -184,6 +186,8 @@ Decode：NIC 传输 A 的专家输出时，GPU 计算 B 的 attention 和路由�
 
 **盈亏平衡点：** batch 较小时，B 可能很快就算完了，只能隐藏 A 的一小部分通信时间。与此同时，GEMM 变小、kernel 启动次数增加以及 SM 竞争都会带来额外开销。当隐藏的通信时间刚好抵消这些开销时，TBO 就达到了盈亏平衡点。
 
+**测量加速比：** 在相同的 batch 大小下，我们应该比较开启和关闭 TBO 时整个 step 的耗时。直接把各个 kernel 的耗时相加，会把计算和通信重叠的时间算两遍。
+
 **SGLang 的结果：** SGLang 团队 [^blog] 在 H100 GPU 上测量了 DeepSeek-V3 开启和关闭 TBO 时的吞吐量。decode 的结果尤其能体现 batch 大小的影响。
 
 | 阶段 | 切分前每张 GPU 的 token 数 | 开启 TBO 后的吞吐量变化 |
@@ -206,7 +210,7 @@ Decode：NIC 传输 A 的专家输出时，GPU 计算 B 的 attention 和路由�
 [^twochunk]: SGLang, `e696b2a`. [Default threshold](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/arg_groups/fields/exec_.py#L1274-L1277), [when to split a request](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L100-L137), and [token split index](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L289-L300).
 [^prefix]: SGLang, `e696b2a`. [Updating the second microbatch's prefix length](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L608-L653).
 [^agree]: SGLang, `e696b2a`. [Checking local eligibility and agreement on the forward mode](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L396-L497).
-[^executor]: SGLang, `e696b2a`. [Yield points and stages](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/operations.py#L228-L248) and [interleaving the two executors](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/operations.py#L38-L71).
+[^executor]: SGLang, `e696b2a`. [Concatenating operations across layers](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/operations_strategy.py#L20-L46), [yield points and stages](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/operations.py#L228-L248), and [interleaving the two executors](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/operations.py#L38-L71).
 [^strategy]: SGLang, `e696b2a`. [DeepSeek prefill schedule and SM budget](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/operations_strategy.py#L93-L121) and [applying the DeepGEMM limit](https://github.com/sgl-project/sglang/blob/e696b2a196b517e15e3eebf140370ea4e4c92d2e/python/sglang/srt/batch_overlap/two_batch_overlap.py#L996-L1006).
 [^counts]: DeepEP, `v1.2.1`. [Inter-node dispatch, receive counters, and allocation](https://github.com/deepseek-ai/DeepEP/blob/v1.2.1/csrc/deep_ep.cpp#L796-L850).
 [^blog]: The SGLang Team. [*Deploying DeepSeek with PD Disaggregation and Large-Scale Expert Parallelism on 96 H100 GPUs*](https://www.lmsys.org/blog/2025-05-05-large-scale-ep/), May 2025.
