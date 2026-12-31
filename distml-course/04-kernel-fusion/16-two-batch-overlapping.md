@@ -179,7 +179,7 @@ This schedule is specific to the DeepSeek-V3 path. For example, the DeepSeek-V4 
 * <u>Prefill:</u> SGLang [^strategy] subtracts DeepEP's configured SM count from the GPU's total when setting the SM budget for DeepGEMM. For example, giving DeepEP 20 of 132 SMs leaves 112 for DeepGEMM. A faster dispatch can come at the cost of slower expert GEMMs. We'll revisit this tradeoff in [SM scheduling](/distml/kernel-fusion/sm-scheduling/).
 * <u>Decode:</u> SGLang [^decode] leaves the DeepGEMM SM budget unchanged. As we saw in [Chapter 9](/distml/collective-communication/deepep/), the send and receive kernels still use SMs, but the NIC doesn't need an SM to keep the transfer moving between them.
 
-**Smaller GEMMs:** For small decode batches, we may get higher throughput with TBO off. Suppose an expert gets 32 token assignments, one per row of its GEMM input. If A and B each contribute 16 rows, we launch the expert kernels twice, and each launch may have too little work to keep the GPU busy. To decide when to enable TBO, compare decode throughput with and without it across several batch sizes.
+**Smaller GEMMs:** For small decode batches, we may get higher throughput with TBO off. Suppose an expert gets 32 token assignments, one per row of its GEMM input. If A and B each contribute 16 rows, we launch the expert kernels twice, and each launch may have too little work to keep the GPU busy. To decide when to enable TBO, we should compare decode throughput with and without it across several batch sizes.
 
 ## Performance Measurement
 
