@@ -20,9 +20,11 @@ DOUBLES = r"""
 #include <future>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <ostream>
 #include <set>
 #include <shared_mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -69,17 +71,29 @@ template <typename T>
 T deserialize(std::string const&) {
   return T();
 }
+int live_control_channels = 0;
+bool fail_control_establish = false;
 struct SendControlChannel {
   SendControlChannel(std::shared_ptr<RdmaContext>, std::shared_ptr<RegMemBlock>,
-                     uint32_t) {}
+                     uint32_t) {
+    ++live_control_channels;
+  }
+  ~SendControlChannel() { --live_control_channels; }
   std::shared_ptr<ChannelMetaData> get_local_meta() { return nullptr; }
-  void establish_channel(ChannelMetaData const&) {}
+  void establish_channel(ChannelMetaData const&) {
+    if (fail_control_establish)
+      throw std::runtime_error("ibv_modify_qp RTR failed");
+  }
   void bind_write_meta_ring(std::shared_ptr<RegMemBlock>,
                             RemoteMemInfo const&) {}
 };
 int live_channels = 0;
+int created_channels = 0;
 struct RDMADataChannel {
-  RDMADataChannel(std::shared_ptr<RdmaContext>, uint32_t) { ++live_channels; }
+  RDMADataChannel(std::shared_ptr<RdmaContext>, uint32_t) {
+    ++live_channels;
+    ++created_channels;
+  }
   ~RDMADataChannel() { --live_channels; }
   std::shared_ptr<ChannelMetaData> get_local_meta() { return nullptr; }
   void establish_channel(ChannelMetaData const&) {}
@@ -126,8 +140,10 @@ using Clock = std::chrono::steady_clock;
 // a response to the oldest one. The peer answers the requests of the channel
 // types in `answer` and leaves the others unanswered.
 struct OobClient {
+  std::mutex mu;
   std::function<std::string(Clock::time_point)> connect =
       [](Clock::time_point) { return "peer:1"; };
+  std::function<void(std::string const&, std::string const&)> on_send;
   std::vector<Clock::time_point> deadlines;
   std::vector<Clock::time_point> attempts;
   std::set<std::string> answer = {"control", "data"};
@@ -135,6 +151,7 @@ struct OobClient {
       waiting;
   int unshared = 0;
   std::string open(Clock::time_point deadline, bool reuse) {
+    std::lock_guard<std::mutex> lock(mu);
     deadlines.push_back(deadline);
     attempts.push_back(Clock::now());
     std::string key = connect(deadline);
@@ -152,16 +169,57 @@ struct OobClient {
                                Clock::time_point deadline) {
     return open(deadline, false);
   }
-  void disconnect(std::string const& key) { waiting.erase(key); }
+  void disconnect(std::string const& key) {
+    std::deque<std::function<void(std::string const&)>> dropped;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      auto it = waiting.find(key);
+      if (it == waiting.end()) return;
+      dropped.swap(it->second);
+      waiting.erase(it);
+    }
+  }
+  void deliver_oldest(std::string const& key, std::string const& reply = "") {
+    std::function<void(std::string const&)> oldest;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      auto it = waiting.find(key);
+      if (it == waiting.end() || it->second.empty()) return;
+      oldest = std::move(it->second.front());
+      it->second.pop_front();
+    }
+    // Match EpollClient::parse_responses(): log and swallow std::exception
+    // without closing the OOB connection.
+    try {
+      oldest(reply);
+    } catch (std::exception const&) {
+    }
+  }
   bool send_meta(std::string const& key, std::string const& payload,
                  std::function<void(std::string const&)> callback) {
-    auto& callbacks = waiting.at(key);
-    callbacks.push_back(callback);
-    if (answer.count(payload)) {
-      auto oldest = callbacks.front();
-      callbacks.pop_front();
-      oldest("");
+    std::function<void(std::string const&)> oldest;
+    std::function<void(std::string const&, std::string const&)> hook;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      auto it = waiting.find(key);
+      if (it == waiting.end()) return false;
+      auto& callbacks = it->second;
+      callbacks.push_back(std::move(callback));
+      if (answer.count(payload)) {
+        oldest = std::move(callbacks.front());
+        callbacks.pop_front();
+      }
+      hook = on_send;
     }
+    if (oldest) {
+      // Match EpollClient::parse_responses(): log and swallow std::exception
+      // without closing the OOB connection.
+      try {
+        oldest("");
+      } catch (std::exception const&) {
+      }
+    }
+    if (hook) hook(key, payload);
     return true;
   }
 };
@@ -293,9 +351,94 @@ int main() {
   ep.remove_peer(9);
   assert(oob.waiting.size() == 2);
   ep.remove_peer(4);
-  assert(live_groups == 0 && live_channels == 0);
+  assert(live_groups == 0 && live_channels == 0 && live_control_channels == 0);
   assert(oob.waiting.size() == 1 && oob.waiting.count(shared));
   assert(ep.peer_oob_conn_keys_.empty());
+}
+"""
+
+CONTROL_DROP_CHECKS = r"""
+using std::chrono::milliseconds;
+int main() {
+  // 1. Peer closes the OOB connection while build_control_channel() is waiting
+  // for the control reply: fail right away instead of waiting out the timeout,
+  // and do not enter build_data_channels().
+  {
+    RDMAEndpoint ep;
+    auto& oob = *ep.oob_client_;
+    created_channels = 0;
+    oob.answer = {"data"};
+    std::thread closer;
+    oob.on_send = [&](std::string const& key, std::string const& payload) {
+      if (payload == "control") {
+        closer = std::thread([&oob, key] {
+          std::this_thread::sleep_for(milliseconds(20));
+          oob.disconnect(key);
+        });
+      }
+    };
+    auto start = Clock::now();
+    int rc = ep.build_connect(0, true, 5000);
+    auto elapsed = Clock::now() - start;
+    if (closer.joinable()) closer.join();
+    assert(rc == -1);
+    assert(elapsed < milliseconds(1000));
+    assert(created_channels == 0);
+    assert(live_groups == 0 && live_channels == 0 &&
+           live_control_channels == 0);
+    assert(ep.send_channel_groups_.empty());
+    assert(oob.waiting.empty());
+  }
+
+  // 2. The control response callback throws while the OOB connection stays
+  // open (as EpollClient::parse_responses() catches std::exception), both
+  // synchronously before wait_for() and asynchronously while blocked in
+  // wait_for(): fail right away instead of stalling or registering a
+  // SendConnection with a null control channel.
+  for (bool async_reply : {false, true}) {
+    RDMAEndpoint ep;
+    auto& oob = *ep.oob_client_;
+    ep.peer_oob_meta_[1] = ep.peer_oob_meta_[0];
+    created_channels = 0;
+    fail_control_establish = true;
+    std::thread responder;
+    if (async_reply) {
+      oob.answer = {"data"};
+      oob.on_send = [&](std::string const& key, std::string const& payload) {
+        if (payload == "control") {
+          responder = std::thread([&oob, key] {
+            std::this_thread::sleep_for(milliseconds(20));
+            oob.deliver_oldest(key);
+          });
+        }
+      };
+    } else {
+      oob.answer = {"control", "data"};
+    }
+    auto start = Clock::now();
+    int rc = ep.build_connect(0, true, 5000);
+    auto elapsed = Clock::now() - start;
+    if (responder.joinable()) responder.join();
+    fail_control_establish = false;
+    oob.on_send = nullptr;
+    assert(rc == -1);
+    assert(elapsed < milliseconds(1000));
+    assert(created_channels == 0);
+    assert(live_groups == 0 && live_channels == 0 &&
+           live_control_channels == 0);
+    assert(ep.send_channel_groups_.empty());
+    assert(oob.waiting.empty());
+
+    // A subsequent healthy attempt still succeeds cleanly.
+    oob.answer = {"control", "data"};
+    assert(ep.build_connect(1, true, 5000) == 1);
+    assert(created_channels == kQpNumPerChannel);
+    auto& group = *ep.send_channel_groups_.at(1);
+    assert(group.ctrl_ && group.channels_.size() == kQpNumPerChannel);
+    ep.remove_peer(1);
+    assert(live_groups == 0 && live_channels == 0 &&
+           live_control_channels == 0);
+  }
 }
 """
 
@@ -331,6 +474,20 @@ class ConnectAttemptTests(unittest.TestCase):
     def test_failed_attempt_leaves_no_send_group(self):
         _run(
             ATTEMPT_CHECKS,
+            "int RDMAEndpoint::build_connect(",
+            "std::string const RDMAEndpoint::build_oob_connect(",
+            "bool RDMAEndpoint::build_control_channel(",
+            "bool RDMAEndpoint::build_data_channels(",
+            "uint64_t RDMAEndpoint::handle_send_meta_response(",
+            "std::shared_ptr<SendConnection> RDMAEndpoint::new_send_group(",
+            "void RDMAEndpoint::set_send_compression_peer_meta(",
+            "void RDMAEndpoint::send_routine() {",
+            "void RDMAEndpoint::remove_peer(",
+        )
+
+    def test_dropped_control_handshake_fails_immediately(self):
+        _run(
+            CONTROL_DROP_CHECKS,
             "int RDMAEndpoint::build_connect(",
             "std::string const RDMAEndpoint::build_oob_connect(",
             "bool RDMAEndpoint::build_control_channel(",

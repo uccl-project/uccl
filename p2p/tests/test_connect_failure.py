@@ -27,6 +27,25 @@ def test_connect_to_silent_peer_fails():
     _run(_ENDPOINT + "s.listen()\nassert not ep.connect(ip, bdf, port)[0]\n")
 
 
+def test_connect_to_peer_that_closes_before_control_reply_fails():
+    # The peer completes the TCP handshake, reads the control request, and
+    # closes the connection without replying.
+    _run(
+        _ENDPOINT + "import struct, threading\n"
+        "s.listen()\n"
+        "def drop():\n"
+        "    with s.accept()[0] as client:\n"
+        "        header = client.recv(4, socket.MSG_WAITALL)\n"
+        "        if len(header) == 4:\n"
+        "            size, = struct.unpack('!I', header)\n"
+        "            client.recv(size, socket.MSG_WAITALL)\n"
+        "threading.Thread(target=drop, daemon=True).start()\n"
+        "start = time.monotonic()\n"
+        "assert not ep.connect(ip, bdf, port)[0]\n"
+        "assert time.monotonic() - start < 5\n"
+    )
+
+
 # A relay in front of a real receiver's OOB port.
 _RELAY = (
     "import socket, struct, threading, time\n"
