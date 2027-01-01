@@ -13,7 +13,6 @@
 #include "util/notification_inbox.h"
 #include <cc/link_bandwidth.h>
 #include <unordered_map>
-#include <unordered_set>
 
 class RDMAEndpoint {
  public:
@@ -38,10 +37,6 @@ class RDMAEndpoint {
   int gpu_index() const;
 
   size_t context_count() const;
-
-  std::shared_ptr<RegMemBlock> ack_ring() const;
-
-  std::shared_ptr<RegMemBlock> write_meta_ring() const;
 
   uint16_t get_p2p_listen_port();
 
@@ -89,11 +84,7 @@ class RDMAEndpoint {
   // key would clobber all slots onto context 0 and leave the others null.
   bool reg_mem(std::shared_ptr<RegMemBlock> reg_block);
 
-  bool dereg_mem(std::shared_ptr<RegMemBlock> reg_block);
-
-  // Populate compression-related RemoteMemInfo fields in a handshake message.
-  // No-op if compression is disabled.
-  void fill_compression_meta(MetaInfoToExchange& m) const;
+  static bool dereg_mem(std::shared_ptr<RegMemBlock> reg_block);
 
   // ── One-sided transfer and completion ──────────────────────────────────────
   int64_t write_or_read(std::shared_ptr<RDMASendRequest> req);
@@ -146,7 +137,9 @@ class RDMAEndpoint {
 
   // ── Passive-side connection handshake (inbound OOB server) ─────────────────
   void process_meta(std::string const& input, std::string& output,
-                    std::string const& client_ip, int client_port);
+                    std::string const& client_ip, int client_port, int fd);
+
+  void discard_incomplete_peers(int fd);
 
   // ── SendConnection group registry ──────────────────────────────────────────
   std::shared_ptr<SendConnection> new_send_group() const;
@@ -154,24 +147,19 @@ class RDMAEndpoint {
   // Throws if the peer has no group.
   std::shared_ptr<SendConnection> get_send_group(uint64_t peer_id) const;
 
-  void set_send_compression_peer_meta(SendConnection& group,
-                                      MetaInfoToExchange const& peer);
+  // Decompression buffer for one accepted connection. Null when compression is
+  // off or kDecompressMaxBytes is used up; that peer then sends uncompressed.
+  std::shared_ptr<RegMemBlock> new_decompress_buffer();
 
   // ── RecvConnection group registry ──────────────────────────────────────────
   std::shared_ptr<RecvConnection> get_or_create_recv_group(uint64_t peer_id);
 
-  void add_one_recv_channel(uint64_t peer_id, uint32_t channel_id,
-                            std::shared_ptr<RDMADataChannel> new_channel);
-
-  void set_recv_control_channel(
-      uint64_t peer_id, std::shared_ptr<RecvControlChannel>&& ctrl_channel);
-
-  void set_recv_compression_peer_meta(uint64_t peer_id,
-                                      MetaInfoToExchange const& peer);
-
   // ── Members ────────────────────────────────────────────────────────────────
   int gpu_index_;
   std::vector<std::shared_ptr<RdmaContext>> contexts_;
+  // Declared before the connection groups: they hold blocks it allocated.
+  std::shared_ptr<MemoryAllocator> allocator_;
+  std::shared_ptr<RegMemBlock> compress_buffer_;
   mutable std::shared_mutex recv_channel_mutex_;
   std::unordered_map<uint64_t, std::shared_ptr<RecvConnection>>
       recv_channel_groups_;
@@ -184,11 +172,11 @@ class RDMAEndpoint {
   std::unordered_map<uint64_t, std::string> peer_oob_conn_keys_;
   std::shared_ptr<EpollClient> oob_client_;
   std::shared_ptr<EpollServer> oob_server_;
-  std::shared_ptr<MemoryAllocator> allocator_;
-  std::shared_ptr<RegMemBlock> ack_ring_;
-  std::shared_ptr<RegMemBlock> write_meta_ring_;
   mutable std::shared_mutex accepted_meta_mutex_;
-  std::unordered_map<uint64_t, AcceptedMeta> accepted_meta_;
+  struct PendingPeer : AcceptedMeta {
+    int setup_fd;
+  };
+  std::unordered_map<uint64_t, PendingPeer> accepted_meta_;
   // One counter for connected and accepted peers: both share
   // peer_oob_conn_keys_, so their ids must not overlap.
   std::atomic<int32_t> next_peer_id_;

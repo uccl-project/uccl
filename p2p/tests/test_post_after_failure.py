@@ -103,6 +103,9 @@ struct Endpoint {
   P2PMhandle handle;
   Transport* ep_;
   Conn* get_conn(uint64_t) { return &conn; }
+  std::shared_ptr<Conn> get_net_conn(uint64_t, char const*) {
+    return std::shared_ptr<Conn>(&conn, [](Conn*) {});
+  }
   P2PMhandle* get_mhandle(uint64_t) { return registry ? registry->mhandle_ : nullptr; }
   std::shared_ptr<MR> pin_mr(uint64_t) { return registry; }
   void register_mr() {

@@ -40,6 +40,20 @@ size_t const& kCompressBufferSize = []() -> size_t const& {
   return v;
 }();
 
+size_t get_decompress_max_bytes_from_env() {
+  char const* env = std::getenv("UCCL_P2P_DECOMPRESS_MAX_BYTES");
+  if (!env) return kCompressBufferSize;
+  char* end = nullptr;
+  long long v = std::strtoll(env, &end, 10);
+  if (end == env || v <= 0) return kCompressBufferSize;
+  return static_cast<size_t>(v);
+}
+
+size_t const& kDecompressMaxBytes = []() -> size_t const& {
+  static size_t v = get_decompress_max_bytes_from_env();
+  return v;
+}();
+
 CompressStrategy get_compress_strategy_from_env() {
   char const* env = std::getenv("UCCL_P2P_COMPRESS_STRATEGY");
 
@@ -786,6 +800,10 @@ Compressor& Compressor::get_instance() {
   return instance;
 }
 
+std::unique_lock<std::mutex> Compressor::lock_compress_buffer() {
+  return std::unique_lock<std::mutex>(compress_buffer_mu_);
+}
+
 std::shared_ptr<RegMemBlock> Compressor::get_compress_buffer() const {
   return backend_->get_compress_buffer();
 }
@@ -795,17 +813,20 @@ std::shared_ptr<RegMemBlock> Compressor::get_decompress_buffer() const {
 }
 
 bool Compressor::compress(std::shared_ptr<RDMASendRequest> req) {
+  std::lock_guard<std::mutex> lk(codec_mu_);
   return backend_->compress(req);
 }
 
 bool Compressor::decompress(RemoteMemInfo const& input, RegMemBlock& output,
                             FloatType float_type) {
+  std::lock_guard<std::mutex> lk(codec_mu_);
   return backend_->decompress(input, output, float_type);
 }
 
 void Compressor::decompress_async(RemoteMemInfo const& input,
                                   RegMemBlock& output, FloatType float_type,
                                   gpuHostFn_t on_done, void* user_data) {
+  std::lock_guard<std::mutex> lk(codec_mu_);
   backend_->decompress_async(input, output, float_type, on_done, user_data);
 }
 
@@ -819,16 +840,19 @@ bool Compressor::should_compress_and_split_first(size_t size) {
 
 void Compressor::prepare_split_context(void* addr, size_t size,
                                        CompressCtx ctx) {
+  std::lock_guard<std::mutex> lk(codec_mu_);
   backend_->prepare_split_context(addr, size, ctx);
 }
 
 bool Compressor::compress_split_one_batch(
     std::shared_ptr<RDMASendRequest> req) {
+  std::lock_guard<std::mutex> lk(codec_mu_);
   return backend_->compress_split_one_batch(req);
 }
 
 uint32_t Compressor::compress_encode_one_batch(
     std::shared_ptr<RDMASendRequest> req) {
+  std::lock_guard<std::mutex> lk(codec_mu_);
   return backend_->compress_encode_one_batch(req);
 }
 

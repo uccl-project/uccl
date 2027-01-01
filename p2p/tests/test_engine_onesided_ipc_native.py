@@ -45,6 +45,28 @@ def all_close(vals, target, tol=1e-5):
     return all(abs(v - target) < tol for v in vals)
 
 
+def check_network_ops_refused(ep, conn_id):
+    """A local connection has no network peer, so RDMA transfers must fail."""
+    buf = (ctypes.c_float * BUF_ELEMS)()
+    addr = ctypes.addressof(buf)
+    ok, mr_id = ep.reg(addr, SIZE)
+    assert ok, "reg failed"
+    ok, meta = ep.advertise(mr_id, addr, SIZE)
+    assert ok, "advertise failed"
+
+    one = (conn_id, mr_id, addr, SIZE, meta)
+    assert not ep.write(*one), "write"
+    assert not ep.read(*one), "read"
+    assert not ep.write_async(*one)[0], "write_async"
+    assert not ep.read_async(*one)[0], "read_async"
+    vec = (conn_id, [mr_id], [addr], [SIZE], [meta], 1)
+    assert not ep.writev(*vec), "writev"
+    assert not ep.readv(*vec), "readv"
+    assert not ep.writev_async(*vec)[0], "writev_async"
+    assert not ep.readv_async(*vec)[0], "readv_async"
+    assert ep.dereg(mr_id), "dereg failed"
+
+
 def worker(rank, pipe, result_q):
     try:
         from uccl import p2p
@@ -100,6 +122,9 @@ def worker(rank, pipe, result_q):
             assert all_close(vals, 1.0), f"read_ipc dst mismatch sample={vals[:4]}"
             print("[rank1] read_ipc PASS  (client dst == 1.0)", flush=True)
             pipe.send(b"done")
+
+        check_network_ops_refused(ep, conn_id)
+        print(f"[rank{rank}] RDMA ops on a local connection refused", flush=True)
 
         result_q.put((rank, "OK"))
     except Exception as e:

@@ -39,6 +39,7 @@ constexpr uint32_t INVALID_PEER_ID = UINT32_MAX;
 constexpr uint32_t kControlChannelID = 0;
 constexpr int kQpNumPerChannel = 4;
 constexpr size_t kWriteMetaRingBytes = 64;
+constexpr size_t kAckRingBytes = 64;
 enum class ChannelType { Control, Data };
 enum class MemoryType { HOST };
 struct RegMemBlock {};
@@ -49,13 +50,14 @@ struct RdmaContext {
 struct RemoteMemInfo {
   RemoteMemInfo() = default;
   explicit RemoteMemInfo(std::shared_ptr<RegMemBlock>) {}
+  explicit RemoteMemInfo(RegMemBlock const&) {}
   size_t length = 0;
 };
 struct MetaInfoToExchange {
   int32_t peer_id = 0;
   ChannelType flag = ChannelType::Data;
   ChannelMetaData channel_meta;
-  RemoteMemInfo decompress_buf_meta, write_meta_ring_meta;
+  RemoteMemInfo decompress_buf_meta, write_meta_ring_meta, ack_ring_meta;
   MetaInfoToExchange() = default;
   MetaInfoToExchange(int32_t pid, int32_t, std::shared_ptr<ChannelMetaData>,
                      std::shared_ptr<RemoteMemInfo>, ChannelType f, int,
@@ -98,7 +100,8 @@ struct SendConnection {
     channels_[id] = ch;
   }
   void set_remote_decompress_buf(RemoteMemInfo const&) {}
-  void set_local_ack_ring(std::shared_ptr<RegMemBlock>) {}
+  void set_local_compression_buffers(std::shared_ptr<RegMemBlock>,
+                                     std::shared_ptr<RegMemBlock>) {}
   void send_routine() { ++polled_groups; }
   std::shared_ptr<SendControlChannel> ctrl_;
   std::map<uint32_t, std::shared_ptr<RDMADataChannel>> channels_;
@@ -166,6 +169,20 @@ struct OobClient {
   }
 };
 
+enum class CompressStrategy { kNone, kSplitOnly };
+struct Compressor {
+  static Compressor& get_instance() {
+    static Compressor compressor;
+    return compressor;
+  }
+  CompressStrategy get_compress_strategy() const {
+    return CompressStrategy::kNone;
+  }
+};
+std::shared_ptr<RegMemBlock> own_peer_mrs(std::shared_ptr<RegMemBlock> block) {
+  return block;
+}
+
 class RDMAEndpoint {
  public:
   RDMAEndpoint() {
@@ -182,11 +199,8 @@ class RDMAEndpoint {
   uint64_t handle_send_meta_response(std::shared_ptr<RDMADataChannel> channel,
                                      std::string const& response);
   std::shared_ptr<SendConnection> new_send_group() const;
-  void set_send_compression_peer_meta(SendConnection& group,
-                                      MetaInfoToExchange const& peer);
   void send_routine();
   void remove_peer(uint64_t peer_id);
-  void fill_compression_meta(MetaInfoToExchange&) const {}
   std::shared_ptr<RdmaContext> get_context_by_channel_id(uint32_t) const {
     return contexts_[0];
   }
@@ -197,9 +211,7 @@ class RDMAEndpoint {
   std::shared_ptr<Allocator> allocator_ = std::make_shared<Allocator>();
   std::shared_ptr<OobClient> oob_client_ = std::make_shared<OobClient>();
   std::shared_ptr<OobServer> oob_server_ = std::make_shared<OobServer>();
-  std::shared_ptr<RegMemBlock> write_meta_ring_ =
-      std::make_shared<RegMemBlock>();
-  std::shared_ptr<RegMemBlock> ack_ring_;
+  std::shared_ptr<RegMemBlock> compress_buffer_;
   mutable std::shared_mutex send_channel_mutex_;
   std::unordered_map<uint64_t, std::shared_ptr<SendConnection>>
       send_channel_groups_;
@@ -337,7 +349,6 @@ class ConnectAttemptTests(unittest.TestCase):
             "bool RDMAEndpoint::build_data_channels(",
             "uint64_t RDMAEndpoint::handle_send_meta_response(",
             "std::shared_ptr<SendConnection> RDMAEndpoint::new_send_group(",
-            "void RDMAEndpoint::set_send_compression_peer_meta(",
             "void RDMAEndpoint::send_routine() {",
             "void RDMAEndpoint::remove_peer(",
         )

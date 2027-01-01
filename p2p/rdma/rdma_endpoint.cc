@@ -13,29 +13,31 @@ RDMAEndpoint::RDMAEndpoint(int gpu_index, uint64_t port,
   }
 
   oob_server_ = std::make_shared<EpollServer>(
-      port, [this](std::string const& input, std::string& output,
-                   std::string const& ip,
-                   int port) { this->process_meta(input, output, ip, port); });
+      port,
+      [this](std::string const& input, std::string& output,
+             std::string const& ip, int port,
+             int fd) { process_meta(input, output, ip, port, fd); },
+      [this](int fd) { discard_incomplete_peers(fd); });
   oob_client_ = std::make_shared<EpollClient>();
 
   allocator_ = std::make_shared<MemoryAllocator>();
-  if (unlikely(!oob_server_->start())) {
-    UCCL_LOG(ERROR) << "Failed to start OOB server";
-    throw std::runtime_error("Failed to start OOB server");
-  }
+  // A control handshake may open a reverse connection from the server thread.
   if (unlikely(!oob_client_->start())) {
     UCCL_LOG(ERROR) << "Failed to start OOB client";
     throw std::runtime_error("Failed to start OOB client");
   }
-  init_compressor();
+  if (unlikely(!oob_server_->start())) {
+    UCCL_LOG(ERROR) << "Failed to start OOB server";
+    throw std::runtime_error("Failed to start OOB server");
+  }
 }
 
 RDMAEndpoint::~RDMAEndpoint() {
-  if (oob_client_) {
-    oob_client_->stop();
-  }
   if (oob_server_) {
     oob_server_->stop();
+  }
+  if (oob_client_) {
+    oob_client_->stop();
   }
 }
 
@@ -84,6 +86,7 @@ bool RDMAEndpoint::initialize_rdma_ctx_for_gpu(
   }
 
   initialize_contexts(actual_device_ids);
+  init_compressor();
   UCCL_LOG(INFO, UCCL_RDMA)
       << "RDMAEndpoint initialized with " << contexts_.size()
       << " context(s) for GPU " << gpu_index;
@@ -149,50 +152,99 @@ std::shared_ptr<RdmaContext> RDMAEndpoint::get_context_by_channel_id(
   return contexts_[channel_id_to_context_id(channel_id)];
 }
 
+// Subranges borrow their parent's registrations. Only their owner uses
+// this deleter, including when a later NIC fails to register.
+static std::shared_ptr<RegMemBlock> own_peer_mrs(
+    std::shared_ptr<RegMemBlock> block) {
+  return {block.get(), [block](RegMemBlock*) mutable {
+            RDMAEndpoint::dereg_mem(std::move(block));
+          }};
+}
+
 void RDMAEndpoint::init_compressor() {
-  Compressor& compressor = Compressor::get_instance();
-  auto compress_buf = compressor.get_compress_buffer();
-  auto decompress_buf = compressor.get_decompress_buffer();
-  if (compress_buf && !reg_mem(compress_buf)) {
+  auto storage = Compressor::get_instance().get_compress_buffer();
+  if (!storage) return;
+  if (uccl::get_dev_idx(storage->addr) != gpu_index_) {
+    UCCL_LOG(WARN) << "GPU " << gpu_index_
+                   << " has no compression buffers: its writes go uncompressed "
+                      "and compress_only writes fail";
+    return;
+  }
+  // The codec storage is process-wide, but each endpoint has its own PDs.
+  auto block = own_peer_mrs(std::make_shared<RegMemBlock>(
+      storage->addr, storage->size, MemoryType::GPU));
+  if (reg_mem(block)) {
+    compress_buffer_ = std::move(block);
+  } else {
     UCCL_LOG(ERROR) << "Failed to register compression buffer";
-  }
-  if (decompress_buf && !reg_mem(decompress_buf)) {
-    UCCL_LOG(ERROR) << "Failed to register decompression buffer";
-  }
-  if (compressor.get_compress_strategy() == CompressStrategy::kNone) return;
-  // Host-side rings used to carry per-message compression metadata and
-  // completion acks. Registered on every context slot so any data/control
-  // QP can target them via rkey lookup.
-  ack_ring_ = allocator_->allocate(kAckRingBytes, MemoryType::HOST, nullptr);
-  write_meta_ring_ =
-      allocator_->allocate(kWriteMetaRingBytes, MemoryType::HOST, nullptr);
-  std::memset(ack_ring_->addr, 0, kAckRingBytes);
-  std::memset(write_meta_ring_->addr, 0, kWriteMetaRingBytes);
-  if (!reg_mem(ack_ring_) || !reg_mem(write_meta_ring_)) {
-    throw std::runtime_error("Failed to register compression metadata rings");
   }
 }
 
-void RDMAEndpoint::fill_compression_meta(MetaInfoToExchange& m) const {
-  auto decomp = Compressor::get_instance().get_decompress_buffer();
-  if (decomp) m.decompress_buf_meta = RemoteMemInfo(*decomp);
-  if (write_meta_ring_)
-    m.write_meta_ring_meta = RemoteMemInfo(*write_meta_ring_);
-  if (ack_ring_) m.ack_ring_meta = RemoteMemInfo(*ack_ring_);
+std::shared_ptr<RegMemBlock> RDMAEndpoint::new_decompress_buffer() {
+  Compressor& compressor = Compressor::get_instance();
+  auto preallocated = compressor.get_decompress_buffer();
+  if (!preallocated || uccl::get_dev_idx(preallocated->addr) != gpu_index_)
+    return nullptr;
+
+  // The codec and its preallocation are shared by all endpoints in the
+  // process. An extra buffer can outlive the peer that borrowed the first.
+  static std::mutex pool_mu;
+  static bool first_busy = false;
+  static size_t extras = 0;
+  struct Lease {
+    bool first;
+    std::shared_ptr<RegMemBlock> block;
+    ~Lease() {
+      block.reset();
+      std::lock_guard lock(pool_mu);
+      if (first)
+        first_busy = false;
+      else
+        --extras;
+    }
+  };
+
+  std::unique_lock lock(pool_mu);
+  if (first_busy && extras + 1 >= kDecompressMaxBytes / preallocated->size) {
+    UCCL_LOG(WARN) << "No decompression buffer left: writes go uncompressed "
+                      "and compress_only writes fail; raise "
+                      "UCCL_P2P_DECOMPRESS_MAX_BYTES to change that";
+    return nullptr;
+  }
+  auto lease = std::make_shared<Lease>();
+  lease->first = !first_busy;
+  if (lease->first)
+    first_busy = true;
+  else
+    ++extras;
+  lock.unlock();
+
+  // Borrow the storage only. Each endpoint registers its own descriptor
+  // against its own protection domains on the OOB server thread.
+  GPU_RT_CHECK(gpuSetDevice(gpu_index_));
+  // Without a buffer the peer sends uncompressed, so do not let a failure here
+  // end the handshake.
+  try {
+    lease->block = own_peer_mrs(
+        lease->first
+            ? std::make_shared<RegMemBlock>(preallocated->addr,
+                                            preallocated->size, MemoryType::GPU)
+            : allocator_->allocate(preallocated->size, MemoryType::GPU));
+  } catch (std::runtime_error const& e) {
+    UCCL_LOG(ERROR) << "No decompression buffer for this peer: " << e.what();
+    return nullptr;
+  }
+  if (!reg_mem(lease->block)) {
+    UCCL_LOG(ERROR) << "Failed to register decompression buffer";
+    return nullptr;
+  }
+  return {lease, lease->block.get()};
 }
 
 // ── Accessors ────────────────────────────────────────────────────────────────
 int RDMAEndpoint::gpu_index() const { return gpu_index_; }
 
 size_t RDMAEndpoint::context_count() const { return contexts_.size(); }
-
-std::shared_ptr<RegMemBlock> RDMAEndpoint::ack_ring() const {
-  return ack_ring_;
-}
-
-std::shared_ptr<RegMemBlock> RDMAEndpoint::write_meta_ring() const {
-  return write_meta_ring_;
-}
 
 // ── Memory registration ──────────────────────────────────────────────────────
 bool RDMAEndpoint::reg_mem(std::shared_ptr<RegMemBlock> reg_block) {
@@ -244,19 +296,22 @@ bool RDMAEndpoint::dereg_mem(std::shared_ptr<RegMemBlock> reg_block) {
   }
   // Deduplicate MR pointers - shared contexts have the same MR in
   // multiple slots, so we must not double-free.
-  std::unordered_set<ibv_mr*> freed;
   for (uint32_t ctx = 0; ctx < kNICContextNumber; ++ctx) {
-    ibv_mr* mr = reg_block->get_mr_by_context_id(ctx);
-    if (mr && freed.insert(mr).second) {
-      RdmaContext::dereg_mem(mr);
+    auto* mr = reg_block->get_mr_by_context_id(ctx);
+    if (!mr) continue;
+    for (uint32_t i = ctx; i < kNICContextNumber; ++i) {
+      if (reg_block->get_mr_by_context_id(i) == mr)
+        reg_block->set_mr_by_context_id(i, nullptr);
     }
+    RdmaContext::dereg_mem(mr);
   }
   return true;
 }
 
 void RDMAEndpoint::prepare_compress_ctx(void* const data, size_t const len,
                                         CompressCtx compress_ctx) {
-  Compressor::get_instance().prepare_split_context(data, len, compress_ctx);
+  if (compress_buffer_)
+    Compressor::get_instance().prepare_split_context(data, len, compress_ctx);
 }
 
 int RDMAEndpoint::uccl_regmr(void* const data, size_t const len,
@@ -429,8 +484,8 @@ std::string const RDMAEndpoint::build_oob_connect(uint64_t peer_id,
 bool RDMAEndpoint::build_control_channel(
     std::string const& oob_con, uint64_t peer_id,
     std::shared_ptr<SendConnection> const& group, bool sync, int timeout_ms) {
-  auto ctrl_mem =
-      allocator_->allocate(kWriteMetaRingBytes, MemoryType::HOST, contexts_[0]);
+  auto ctrl_mem = own_peer_mrs(allocator_->allocate(
+      kWriteMetaRingBytes, MemoryType::HOST, contexts_[0]));
   auto control_channel = std::make_shared<SendControlChannel>(
       contexts_[0], ctrl_mem, kControlChannelID);
   auto ctrl_info = std::make_shared<RemoteMemInfo>(ctrl_mem);
@@ -439,7 +494,16 @@ bool RDMAEndpoint::build_control_channel(
   MetaInfoToExchange ctrl_meta(
       INVALID_PEER_ID, kControlChannelID, control_channel->get_local_meta(),
       ctrl_info, ChannelType::Control, gpu_index_, oob_server_->get_port());
-  fill_compression_meta(ctrl_meta);
+  std::shared_ptr<RegMemBlock> ack_ring;
+  Compressor& compressor = Compressor::get_instance();
+  // The ACK ring asks the peer for a decompression buffer, so only a sender
+  // that is going to compress has one.
+  if (compress_buffer_ &&
+      compressor.get_compress_strategy() == CompressStrategy::kSplitOnly) {
+    ack_ring = own_peer_mrs(
+        allocator_->allocate(kAckRingBytes, MemoryType::HOST, contexts_[0]));
+    ctrl_meta.ack_ring_meta = RemoteMemInfo(*ack_ring);
+  }
 
   UCCL_LOG(INFO, UCCL_RDMA)
       << "Control Meta: " << ctrl_meta
@@ -453,21 +517,23 @@ bool RDMAEndpoint::build_control_channel(
 
   bool sent = oob_client_->send_meta(
       oob_con, ctrl_serialized_meta,
-      [this, control_channel, promise,
+      [this, control_channel, ctrl_mem, ack_ring, promise,
        group](std::string const& response) mutable {
         MetaInfoToExchange response_meta =
             deserialize<MetaInfoToExchange>(response);
         control_channel->establish_channel(response_meta.channel_meta);
-        // Bind WriteReqMeta ring: local mirror (this endpoint's own) +
+        // Bind WriteReqMeta ring: local mirror (this connection's own) +
         // remote slot table on the peer receiver.
-        if (write_meta_ring_) {
+        if (ack_ring) {
           control_channel->bind_write_meta_ring(
-              write_meta_ring_, response_meta.write_meta_ring_meta);
+              ctrl_mem, response_meta.write_meta_ring_meta);
         }
         group->set_control_channel(std::move(control_channel));
-        // Remember peer's decompress_buf so the SendConnection can target
-        // it during compress_write_request_split_first.
-        this->set_send_compression_peer_meta(*group, response_meta);
+        if (ack_ring) {
+          group->set_local_compression_buffers(std::move(ack_ring),
+                                               compress_buffer_);
+          group->set_remote_decompress_buf(response_meta.decompress_buf_meta);
+        }
         promise->set_value();  // no try/catch; fail-fast
       });
 
@@ -642,7 +708,8 @@ ConnID RDMAEndpoint::uccl_accept(std::string& remote_ip, int* remote_gpuidx) {
 }
 
 void RDMAEndpoint::process_meta(std::string const& input, std::string& output,
-                                std::string const& client_ip, int client_port) {
+                                std::string const& client_ip, int client_port,
+                                int fd) {
   {
     NotifyMsg notify_msg;
     if (deserialize_notify_msg(input, notify_msg)) {
@@ -666,17 +733,20 @@ void RDMAEndpoint::process_meta(std::string const& input, std::string& output,
     uint64_t actual_peer_id =
         next_peer_id_.fetch_add(1, std::memory_order_relaxed);
 
-    auto ctrl_mem =
-        allocator_->allocate(kWriteMetaRingBytes, MemoryType::HOST, ctx_ptr);
+    auto ctrl_mem = own_peer_mrs(
+        allocator_->allocate(kWriteMetaRingBytes, MemoryType::HOST, ctx_ptr));
     UCCL_LOG(INFO, UCCL_RDMA)
         << "process_meta: Allocated " << ctrl_mem->size
         << " bytes for recv control channel ring buffer at " << ctrl_mem->addr;
 
     auto recv_ctrl_channel = std::make_shared<RecvControlChannel>(
         ctx_ptr, meta, ctrl_mem, meta.channel_id);
-    // Receiver owns the authoritative WriteReqMeta ring.
-    if (write_meta_ring_)
-      recv_ctrl_channel->bind_write_meta_ring(write_meta_ring_);
+    // Receiver owns the authoritative WriteReqMeta ring. Slots are numbered
+    // per connection, so the ring is too.
+    std::shared_ptr<RegMemBlock> decompress_buf;
+    if (meta.ack_ring_meta.length != 0)
+      decompress_buf = new_decompress_buffer();
+    if (decompress_buf) recv_ctrl_channel->bind_write_meta_ring(ctrl_mem);
 
     // Create response (include our OOB port for potential future use)
     RemoteMemInfo ctrl_info(ctrl_mem);
@@ -684,22 +754,27 @@ void RDMAEndpoint::process_meta(std::string const& input, std::string& output,
         INVALID_PEER_ID, meta.channel_id, recv_ctrl_channel->get_local_meta(),
         nullptr, ChannelType::Control, gpu_index_, oob_server_->get_port());
     response.mem_meta = ctrl_info;
-    fill_compression_meta(response);
+    if (decompress_buf) {
+      response.decompress_buf_meta = RemoteMemInfo(*decompress_buf);
+      response.write_meta_ring_meta = ctrl_info;
+    }
     UCCL_LOG(INFO, UCCL_RDMA)
         << "response (control channel):::::::" << response;
     output = serialize(response);
 
-    // Set the control channel
-    auto ctrl_ch_copy = recv_ctrl_channel;
-    set_recv_control_channel(actual_peer_id, std::move(ctrl_ch_copy));
-    // Remember peer's ack_ring address+rkey - the receive side needs it
-    // when decompress finishes and we post an ack back to the sender.
-    set_recv_compression_peer_meta(actual_peer_id, meta);
+    auto group = get_or_create_recv_group(actual_peer_id);
+    {
+      std::unique_lock lock(recv_channel_mutex_);
+      group->set_control_channel(std::move(recv_ctrl_channel));
+      group->set_remote_ack_ring(meta.ack_ring_meta);
+      group->set_decompress_buffer(std::move(decompress_buf));
+    }
 
     // Store accepted connection metadata
     {
       std::unique_lock<std::shared_mutex> lock(accepted_meta_mutex_);
-      AcceptedMeta accepted;
+      PendingPeer accepted;
+      accepted.setup_fd = fd;
       accepted.ip = client_ip;
       accepted.port = static_cast<uint16_t>(client_port);
       accepted.gpu_id = meta.gpu_id;
@@ -728,18 +803,6 @@ void RDMAEndpoint::process_meta(std::string const& input, std::string& output,
     }
   } else {
     // Data channel
-    uint64_t actual_peer_id = INVALID_PEER_ID;
-    // Find matching peer_id from accepted_meta_.
-    std::shared_lock<std::shared_mutex> lock(accepted_meta_mutex_);
-    for (auto const& [peer_id, accepted] : accepted_meta_) {
-      if (accepted.ip == client_ip &&
-          accepted.port == static_cast<uint16_t>(client_port) &&
-          accepted.gpu_id == meta.gpu_id) {
-        actual_peer_id = peer_id;
-        break;
-      }
-    }
-
     std::shared_ptr<RDMADataChannel> new_channel =
         std::make_shared<RDMADataChannel>(ctx_ptr, meta.channel_meta,
                                           meta.channel_id);
@@ -749,7 +812,16 @@ void RDMAEndpoint::process_meta(std::string const& input, std::string& output,
                                 ChannelType::Data, gpu_index_);
     UCCL_LOG(INFO, UCCL_RDMA) << "response:::::::" << response;
     output = serialize(response);
-    add_one_recv_channel(actual_peer_id, meta.channel_id, new_channel);
+    std::unique_lock lock(accepted_meta_mutex_);
+    for (auto& [peer_id, peer] : accepted_meta_) {
+      if (peer.setup_fd != fd || peer.gpu_id != meta.gpu_id) continue;
+      auto group = get_or_create_recv_group(peer_id);
+      group->add_channel(meta.channel_id, std::move(new_channel));
+      // A ready peer can wait for accept after the OOB socket closes.
+      if (group->channel_count() == kQpNumPerChannel + 1) peer.setup_fd = -1;
+      return;
+    }
+    throw std::runtime_error("Data channel has no pending control handshake");
   }
 }
 
@@ -777,13 +849,6 @@ std::shared_ptr<SendConnection> RDMAEndpoint::get_send_group(
   return it->second;
 }
 
-void RDMAEndpoint::set_send_compression_peer_meta(
-    SendConnection& group, MetaInfoToExchange const& peer) {
-  if (!ack_ring_ || peer.decompress_buf_meta.length == 0) return;
-  group.set_remote_decompress_buf(peer.decompress_buf_meta);
-  group.set_local_ack_ring(ack_ring_);
-}
-
 // ── RecvConnection group registry ────────────────────────────────────────────
 std::shared_ptr<RecvConnection> RDMAEndpoint::get_or_create_recv_group(
     uint64_t peer_id) {
@@ -804,24 +869,21 @@ std::shared_ptr<RecvConnection> RDMAEndpoint::get_or_create_recv_group(
   }
 }
 
-void RDMAEndpoint::add_one_recv_channel(
-    uint64_t peer_id, uint32_t channel_id,
-    std::shared_ptr<RDMADataChannel> new_channel) {
-  std::shared_ptr<RecvConnection> group_ptr = get_or_create_recv_group(peer_id);
-  group_ptr->add_channel(channel_id, new_channel);
-}
-
-void RDMAEndpoint::set_recv_control_channel(
-    uint64_t peer_id, std::shared_ptr<RecvControlChannel>&& ctrl_channel) {
-  get_or_create_recv_group(peer_id)->set_control_channel(
-      std::forward<std::shared_ptr<RecvControlChannel>>(ctrl_channel));
-}
-
-void RDMAEndpoint::set_recv_compression_peer_meta(
-    uint64_t peer_id, MetaInfoToExchange const& peer) {
-  if (peer.ack_ring_meta.length == 0) return;
-  auto group = get_or_create_recv_group(peer_id);
-  group->set_remote_ack_ring(peer.ack_ring_meta);
+void RDMAEndpoint::discard_incomplete_peers(int fd) {
+  // One OOB socket can carry multiple peer handshakes.
+  std::vector<uint64_t> abandoned;
+  {
+    std::unique_lock lock(accepted_meta_mutex_);
+    for (auto it = accepted_meta_.begin(); it != accepted_meta_.end();) {
+      if (it->second.setup_fd == fd) {
+        abandoned.push_back(it->first);
+        it = accepted_meta_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+  for (auto peer_id : abandoned) remove_peer(peer_id);
 }
 
 // ── One-sided transfer and completion ────────────────────────────────────────

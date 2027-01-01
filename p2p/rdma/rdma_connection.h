@@ -7,6 +7,7 @@
 #include <cc/cc_state.h>
 #include <cc/link_bandwidth.h>
 #include <array>
+#include <chrono>
 #include <limits>
 #include <optional>
 #include <random>
@@ -135,7 +136,8 @@ class SendConnection : public RDMAConnection {
   // ── Compression setup ──────────────────────────────────────────────────────
   void set_remote_decompress_buf(RemoteMemInfo const& m);
 
-  void set_local_ack_ring(std::shared_ptr<RegMemBlock> ring);
+  void set_local_compression_buffers(std::shared_ptr<RegMemBlock> ring,
+                                     std::shared_ptr<RegMemBlock> buffer);
 
   // ── Completion ─────────────────────────────────────────────────────────────
   bool check_completion(int64_t wr_id);
@@ -153,6 +155,9 @@ class SendConnection : public RDMAConnection {
 
  private:
   // ── Members ────────────────────────────────────────────────────────────────
+  // Destroy the control QP before releasing the peer's ACK target.
+  std::shared_ptr<RegMemBlock> ack_ring_;
+  std::shared_ptr<RegMemBlock> compress_buffer_;
   std::shared_ptr<SendControlChannel> ctrl_channel_;
   mutable std::shared_mutex ctrl_channel_mutex_;
   std::shared_ptr<AtomicBitmapPacketTrackerMultiAck> tracker_;
@@ -167,7 +172,6 @@ class SendConnection : public RDMAConnection {
   std::unordered_map<uint32_t, size_t> cc_send_bytes_;
 
   // Compressed-write state
-  std::shared_ptr<RegMemBlock> ack_ring_;
   RemoteMemInfo remote_decompress_buf_;
   struct PendingCompressed {
     WriteReqMeta meta;
@@ -251,6 +255,31 @@ class SendConnection : public RDMAConnection {
                                size_t seg_size, size_t num_chunks,
                                size_t num_channels, size_t posted_before);
 
+  // A compressed write waits for the peer's ACKs before it posts anything, so
+  // no error CQE would end the wait if the peer died. Probe the peer with a
+  // zero-byte write whenever the wait has lasted this long.
+  static constexpr std::chrono::milliseconds kPeerProbeInterval{100};
+  enum class PeerProbeState : uint8_t { kPending, kDone, kFailed };
+  struct PeerProbe {
+    SendConnection* conn = nullptr;
+    uint64_t wr_id = 0;
+    std::chrono::steady_clock::time_point last =
+        std::chrono::steady_clock::now();
+    explicit PeerProbe(SendConnection* c = nullptr) : conn(c) {}
+    ~PeerProbe() {
+      if (conn && wr_id != 0) conn->cancel_peer_probe(wr_id);
+    }
+    PeerProbe(PeerProbe const&) = delete;
+    PeerProbe& operator=(PeerProbe const&) = delete;
+  };
+  void complete_peer_probe(uint64_t wr_id, bool failed);
+  void cancel_peer_probe(uint64_t wr_id);
+  std::atomic<uint32_t> next_probe_id_{1};
+  std::mutex peer_probe_mu_;
+  std::unordered_map<uint64_t, PeerProbeState> peer_probes_;
+  // One turn of that wait. False once a probe has failed.
+  bool wait_for_peer(PeerProbe& probe);
+
   // Two-phase compressed RDMA WRITE into one decompress_buffer slot.
   // WriteReqMeta is pushed after all data WCs land (see poll_data_channels).
   int64_t compress_write_request_split_first(
@@ -303,6 +332,8 @@ class RecvConnection : public RDMAConnection {
   // ────────────────────────────────────────────────────
   void set_remote_ack_ring(RemoteMemInfo const& m);
 
+  void set_decompress_buffer(std::shared_ptr<RegMemBlock> buffer);
+
   void handle_compressed_write_arrival(WriteReqMeta const& m);
 
   struct AsyncAckCtx {
@@ -322,6 +353,7 @@ class RecvConnection : public RDMAConnection {
 
  private:
   // ── Members ────────────────────────────────────────────────────────────────
+  std::shared_ptr<RegMemBlock> decompress_buf_;
   std::shared_ptr<RecvControlChannel> ctrl_channel_;
   std::mutex recv_routine_mu_;
   RemoteMemInfo remote_ack_ring_;  // peer (sender) ack ring — write target
