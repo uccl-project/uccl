@@ -636,8 +636,8 @@ void UcclRDMAEngine::handle_install_ctx_on_engine(Channel::CtrlMsg& ctrl_work) {
     if (!rdma_ctx->rc_mode()) {
       memcpy(buf + kTotalQP * size, &io_ctx_.ctrl_qp_->qp_num,
              sizeof(uint32_t));
-      memcpy(buf + kTotalQP * size + size, &ctrl_work.peer_id,
-             sizeof(uint32_t));
+      uint32_t const peer_id_word = ctrl_work.peer_id | kPeerRtxPieces;
+      memcpy(buf + kTotalQP * size + size, &peer_id_word, sizeof(uint32_t));
     }
 
     // Wait until our turn to use bootstrap fd.
@@ -656,6 +656,17 @@ void UcclRDMAEngine::handle_install_ctx_on_engine(Channel::CtrlMsg& ctrl_work) {
 
     // Let other engines to use bootstrap fd.
     next_install_engine->store(next_install_engine->load() + 1);
+
+    // Before any data path QP can send or receive: both ends must agree on the
+    // form of a retransmitted chunk.
+    if (!rdma_ctx->rc_mode()) {
+      auto ctrl_qpn = *reinterpret_cast<uint32_t*>(buf + kTotalQP * size);
+      auto remote_peer_id =
+          *reinterpret_cast<uint32_t*>(buf + kTotalQP * size + size);
+      rdma_ctx->remote_ctx_.remote_ctrl_qpn = ctrl_qpn;
+      rdma_ctx->remote_ctx_.remote_peer_id = remote_peer_id & ~kPeerRtxPieces;
+      rdma_ctx->remote_ctx_.rtx_pieces = remote_peer_id & kPeerRtxPieces;
+    }
 
     // Modify QPs to RTR and RTS.
     for (auto i = 0; i < ucclParamPORT_ENTROPY(); i++) {
@@ -677,14 +688,6 @@ void UcclRDMAEngine::handle_install_ctx_on_engine(Channel::CtrlMsg& ctrl_work) {
       UCCL_DCHECK(ret == 0) << "Failed to modify Ctrl QP to RTR";
       ret = modify_qp_rts(credit_qp, true);
       UCCL_DCHECK(ret == 0) << "Failed to modify Ctrl QP to RTS";
-    }
-
-    if (!rdma_ctx->rc_mode()) {
-      auto ctrl_qpn = *reinterpret_cast<uint32_t*>(buf + kTotalQP * size);
-      auto remote_peer_id =
-          *reinterpret_cast<uint32_t*>(buf + kTotalQP * size + size);
-      rdma_ctx->remote_ctx_.remote_ctrl_qpn = ctrl_qpn;
-      rdma_ctx->remote_ctx_.remote_peer_id = remote_peer_id;
     }
 
     UCCL_LOG_ENGINE << "Installed ctx: " << ctrl_work.peer_id
@@ -1951,7 +1954,9 @@ RDMAContext::RDMAContext(TimerManager* rto, uint32_t* engine_unacked_bytes,
     qp_init_attr.qp_type = IBV_QPT_UC;
   else
     qp_init_attr.qp_type = IBV_QPT_RC;
-  qp_init_attr.cap.max_send_wr = 2 * kMaxReq * kMaxRecv;
+  // A chunk retransmitted in pieces takes one WR per piece.
+  qp_init_attr.cap.max_send_wr =
+      2 * kMaxReq * kMaxRecv + 2 * rtx_num_pieces(chunk_size_);
   qp_init_attr.cap.max_send_sge = kMaxSge;
   qp_init_attr.cap.max_inline_data = 0;
   qp_init_attr.srq = io_ctx->srq_;
@@ -2715,55 +2720,90 @@ void RDMAContext::drain_rtx_queue(SubUcclFlow* subflow) {
 
 RDMAContext::RetransmitResult RDMAContext::try_retransmit_chunk(
     SubUcclFlow* subflow, struct wr_ex* wr_ex) {
+  // The first packet of a UC SEND takes a WQE from the receiver's SRQ. If a
+  // later packet is lost, the NIC neither completes nor reuses that WQE, and
+  // the SRQ runs dry. A peer that reassembles pieces therefore gets the chunk
+  // one packet per SEND; any other peer gets it in one SEND.
+  bool const pieces = remote_ctx_.rtx_pieces;
+  uint32_t const len = wr_ex->sge.length;
+  uint32_t const hdr_len =
+      pieces ? sizeof(struct retr_piece_hdr) : sizeof(struct retr_chunk_hdr);
+  uint32_t const piece_len = pieces ? rtx_piece_len() : len;
+  uint32_t const num_sends = pieces ? rtx_num_pieces(len) : 1;
+  // All peers of the engine share the headers. Those in use come back when the
+  // NIC has sent their SENDs.
+  if (io_ctx_->num_retr_hdrs() < num_sends)
+    return RetransmitResult::kRetryLater;
+
   // EventOnTxRTXData() rewrites the pull target in this work request. Keep the
   // value from the last posted send so a failed post does not leave it behind.
   uint32_t const saved_imm_data = wr_ex->wr.imm_data;
   if (!EventOnTxRTXData(subflow, wr_ex)) return RetransmitResult::kRetryLater;
 
-  auto* lossy_qpw = &dp_qps_[wr_ex->qpidx];
-  struct ibv_send_wr retr_wr, *bad_wr;
+  UINT_CSN const csn = IMMData(ntohl(wr_ex->wr.imm_data)).GetCSN();
+  uint32_t const seqno =
+      subflow->pcb.snd_una_full + (csn - subflow->pcb.snd_una).to_uint32();
 
   // Use SEND/RECV for retransmission through the original lossy QP.
-  memset(&retr_wr, 0, sizeof(retr_wr));
-  struct ibv_sge retr_sge[2];
+  auto* lossy_qpw = &dp_qps_[wr_ex->qpidx];
+  // Go on after the last piece that had room in the send queue. A queue that
+  // stays nearly full would otherwise get the same first pieces every time.
+  uint32_t const first = wr_ex->rtx_first_piece % num_sends;
+  struct ibv_send_wr* bad_wr;
+  std::vector<struct ibv_send_wr> wrs(num_sends);
+  std::vector<struct ibv_sge> sges(2 * num_sends);
+  for (uint32_t i = 0; i < num_sends; i++) {
+    uint32_t const offset = (first + i) % num_sends * piece_len;
+    uint64_t const retr_hdr = io_ctx_->pop_retr_hdr();
+    auto* hdr = reinterpret_cast<struct retr_piece_hdr*>(retr_hdr);
+    hdr->chunk.remote_addr = wr_ex->wr.wr.rdma.remote_addr;
+    // Network byte order.
+    hdr->chunk.imm_data = wr_ex->wr.imm_data;
+    if (pieces) {
+      hdr->seqno = seqno;
+      hdr->chunk_len = len;
+      hdr->offset = offset;
+    }
 
-  uint64_t retr_hdr;
+    auto* sge = &sges[2 * i];
+    sge[0].addr = retr_hdr;
+    sge[0].length = hdr_len;
+    sge[0].lkey = io_ctx_->get_retr_hdr_lkey();
+    sge[1].addr = wr_ex->sge.addr + offset;
+    sge[1].length = std::min(len - offset, piece_len);
+    sge[1].lkey = wr_ex->sge.lkey;
 
-  retr_hdr = io_ctx_->pop_retr_hdr();
+    auto* cqe_desc = io_ctx_->pop_cqe_desc();
+    cqe_desc->data = retr_hdr;
+    memset(&wrs[i], 0, sizeof(wrs[i]));
+    wrs[i].wr_id = (uint64_t)cqe_desc;
+    wrs[i].sg_list = sge;
+    wrs[i].num_sge = 2;
+    wrs[i].opcode = IBV_WR_SEND;
+    wrs[i].send_flags = IBV_SEND_SIGNALED;
+    wrs[i].next = i + 1 < num_sends ? &wrs[i + 1] : nullptr;
+  }
 
-  struct retr_chunk_hdr* hdr =
-      reinterpret_cast<struct retr_chunk_hdr*>(retr_hdr);
-  hdr->remote_addr = wr_ex->wr.wr.rdma.remote_addr;
-  // Network byte order.
-  hdr->imm_data = wr_ex->wr.imm_data;
-
-  retr_sge[0].addr = retr_hdr;
-  retr_sge[0].length = sizeof(struct retr_chunk_hdr);
-  retr_sge[0].lkey = io_ctx_->get_retr_hdr_lkey();
-
-  retr_sge[1] = wr_ex->sge;
-
-  auto* cqe_desc = io_ctx_->pop_cqe_desc();
-  cqe_desc->data = retr_hdr;
-  retr_wr.wr_id = (uint64_t)cqe_desc;
-  retr_wr.sg_list = retr_sge;
-  retr_wr.num_sge = 2;
-  retr_wr.opcode = IBV_WR_SEND;
-  retr_wr.send_flags = IBV_SEND_SIGNALED;
-  retr_wr.next = nullptr;
-
-  int ret = ibv_post_send(lossy_qpw->qp, &retr_wr, &bad_wr);
+  int ret = ibv_post_send(lossy_qpw->qp, wrs.data(), &bad_wr);
   if (ret) {
-    // Give the header, descriptor, credit and pull target back.
-    io_ctx_->push_cqe_desc(cqe_desc);
-    io_ctx_->push_retr_hdr(retr_hdr);
-    EventOnTxRTXDataAbort(subflow, wr_ex);
-    wr_ex->wr.imm_data = saved_imm_data;
+    wr_ex->rtx_first_piece = first + (bad_wr - wrs.data());
+    // Give the headers and descriptors of the unposted SENDs back.
+    for (auto* wr = bad_wr; wr; wr = wr->next) {
+      auto* cqe_desc = reinterpret_cast<CQEDesc*>(wr->wr_id);
+      io_ctx_->push_retr_hdr(cqe_desc->data);
+      io_ctx_->push_cqe_desc(cqe_desc);
+    }
+    if (bad_wr == wrs.data()) {
+      // Nothing was sent: give the credit and pull target back as well.
+      EventOnTxRTXDataAbort(subflow, wr_ex);
+      wr_ex->wr.imm_data = saved_imm_data;
+    }
     if (ret == ENOMEM) {
       // The send queue is full: retransmissions share the data path QP with
       // regular sends. The callers retry when the flow timer fires again, as
-      // for lack of credits.
-      return RetransmitResult::kRetryLater;
+      // for lack of credits. The receiver keeps the pieces that were posted.
+      return bad_wr == wrs.data() ? RetransmitResult::kRetryLater
+                                  : RetransmitResult::kSent;
     }
     // Retrying cannot fix a malformed request or a QP in an error state, so
     // fail as the other send paths do.
@@ -2840,11 +2880,14 @@ void RDMAContext::uc_rx_ack(T* wc_or_cq_ex, UcclSackHdr* ucclsackh) {
 
     update_sackbitmap = true;
 
-    subflow->pcb.duplicate_acks++;
+    // The ACK of a retransmission carries no path. The receiver also sends it
+    // for a chunk that it already had, so it is no sign of a missing chunk.
+    bool const for_rtx = qpidx >= port_entropy_;
+    if (!for_rtx) subflow->pcb.duplicate_acks++;
     subflow->pcb.snd_ooo_acks = ucclsackh->sack_bitmap_count.value();
     int fast_rexmit_thres = ((is_roce()) ? ROCE_DUP_ACK_THRES : 65536);
 
-    if (subflow->pcb.duplicate_acks < fast_rexmit_thres) {
+    if (for_rtx || subflow->pcb.duplicate_acks < fast_rexmit_thres) {
       // We have not reached the threshold yet, so we do not do
       // retransmission.
     } else if (subflow->pcb.duplicate_acks == fast_rexmit_thres) {
@@ -2919,6 +2962,7 @@ void RDMAContext::uc_rx_ack(T* wc_or_cq_ex, UcclSackHdr* ucclsackh) {
     }
 
     subflow->pcb.snd_una = ackno;
+    subflow->pcb.snd_una_full += num_acked_chunks.to_uint32();
     subflow->pcb.duplicate_acks = 0;
     subflow->pcb.snd_ooo_acks = 0;
     subflow->pcb.rto_rexmits_consectutive = 0;
@@ -3080,10 +3124,13 @@ void RDMAContext::uc_rx_rtx_chunk(T* wc_or_cq_ex, uint64_t chunk_addr) {
   } else {
     byte_len = ibv_wc_read_byte_len(wc_or_cq_ex);
   }
-  auto chunk_len = byte_len - sizeof(struct retr_chunk_hdr);
-
-  struct retr_chunk_hdr* hdr =
-      reinterpret_cast<struct retr_chunk_hdr*>(chunk_addr);
+  // A peer that set kPeerRtxPieces sends pieces, any other peer whole chunks.
+  bool const pieces = remote_ctx_.rtx_pieces;
+  auto* piece = reinterpret_cast<struct retr_piece_hdr*>(chunk_addr);
+  struct retr_chunk_hdr* hdr = &piece->chunk;
+  uint32_t const hdr_len = pieces ? sizeof(*piece) : sizeof(*hdr);
+  auto* data = reinterpret_cast<void*>(chunk_addr + hdr_len);
+  uint32_t chunk_len = byte_len - hdr_len;
   auto imm_data = IMMData(ntohl(hdr->imm_data));
 
   auto last_chunk = imm_data.GetHINT();
@@ -3094,6 +3141,13 @@ void RDMAContext::uc_rx_rtx_chunk(T* wc_or_cq_ex, uint64_t chunk_addr) {
   UCCL_DCHECK(fid < MAX_FLOW);
   auto* flow = reinterpret_cast<UcclFlow*>(receiver_flow_tbl_[fid]);
   auto* subflow = flow->sub_flows_[engine_offset_];
+
+  auto queue_ack = [&] {
+    if (list_empty(&subflow->ack.ack_link))
+      list_add_tail(&subflow->ack.ack_link, &ack_list_);
+    // Don't let sender update the path's rtt.
+    subflow->next_ack_path_ = std::numeric_limits<uint16_t>::max();
+  };
 
   UCCL_LOG_IO << "Received retransmission chunk: (csn, rid, fid): " << csn
               << ", " << rid << ", " << fid;
@@ -3106,6 +3160,9 @@ void RDMAContext::uc_rx_rtx_chunk(T* wc_or_cq_ex, uint64_t chunk_addr) {
                    "invalid for this retransmission chunk. Dropping. "
                 << req->type;
     subflow->pcb.stats_retr_chunk_drop++;
+    // The request is released once its message is complete. The sender
+    // retransmits until an ACK covers the chunk, so acknowledge again.
+    queue_ack();
     return;
   }
 
@@ -3113,12 +3170,18 @@ void RDMAContext::uc_rx_rtx_chunk(T* wc_or_cq_ex, uint64_t chunk_addr) {
   auto ecsn = subflow->pcb.rcv_nxt;
   auto distance = UINT_CSN(csn) - ecsn;
 
-  if (UINT_CSN::uintcsn_seqno_lt(UINT_CSN(csn), ecsn)) {
+  // A late retransmission can arrive after the CSN has wrapped. seqno tells it
+  // from a later chunk with the same CSN.
+  bool const late = pieces && static_cast<int32_t>(
+                                  piece->seqno - subflow->pcb.rcv_nxt_full) < 0;
+
+  if (late || UINT_CSN::uintcsn_seqno_lt(UINT_CSN(csn), ecsn)) {
     // Original chunk is already received.
     UCCL_LOG_IO << "Original chunk is already received. Dropping "
                    "retransmission chunk for flow"
                 << fid;
     subflow->pcb.stats_retr_chunk_drop++;
+    queue_ack();
     return;
   }
 
@@ -3134,21 +3197,28 @@ void RDMAContext::uc_rx_rtx_chunk(T* wc_or_cq_ex, uint64_t chunk_addr) {
                    "retransmission chunk for flow"
                 << fid;
     subflow->pcb.stats_retr_chunk_drop++;
+    queue_ack();
     return;
+  }
+
+  if (pieces && chunk_len < piece->chunk_len) {
+    // From its first piece on, the chunk can only be accepted through its
+    // pieces (see uc_rx_chunk()), and that drops the stored ones. So they never
+    // belong to an earlier chunk with this CSN.
+    data = subflow->rxtracking.add_piece(csn, piece, data, chunk_len);
+    if (!data) return;
+    chunk_len = piece->chunk_len;
   }
 
   UCCL_LOG_IO << "This retransmission chunk is accepted!!!";
 // Accept this retransmission chunk.
 #ifdef CPU_MEMORY
-  memcpy(reinterpret_cast<void*>(hdr->remote_addr),
-         reinterpret_cast<void*>(chunk_addr + sizeof(struct retr_chunk_hdr)),
-         chunk_len);
+  memcpy(reinterpret_cast<void*>(hdr->remote_addr), data, chunk_len);
 #else
-  UCCL_CHECK(gpuMemcpy(reinterpret_cast<void*>(hdr->remote_addr),
-                       reinterpret_cast<void*>(chunk_addr +
-                                               sizeof(struct retr_chunk_hdr)),
+  UCCL_CHECK(gpuMemcpy(reinterpret_cast<void*>(hdr->remote_addr), data,
                        chunk_len, gpuMemcpyHostToDevice) == gpuSuccess);
 #endif
+  if (pieces) subflow->rxtracking.partial_rtx_.erase(csn);
 
   subflow->pcb.stats_accept_retr++;
 
@@ -3167,10 +3237,7 @@ void RDMAContext::uc_rx_rtx_chunk(T* wc_or_cq_ex, uint64_t chunk_addr) {
   try_update_csn(subflow);
 
   /// FIXME: Should we send ACK immediately here?
-  if (list_empty(&subflow->ack.ack_link))
-    list_add_tail(&subflow->ack.ack_link, &ack_list_);
-  // Don't let sender update the path's rtt.
-  subflow->next_ack_path_ = std::numeric_limits<uint16_t>::max();
+  queue_ack();
 
   EventOnRxRTXData(subflow, &imm_data);
 

@@ -114,6 +114,7 @@ class WrExBuffPool : public BuffPool {
           wr->next = nullptr;
           wr->opcode = IBV_WR_RDMA_WRITE_WITH_IMM;
           wr->wr_id = 0;
+          wr_ex->rtx_first_piece = 0;
         }) {}
 
   ~WrExBuffPool() = default;
@@ -256,6 +257,17 @@ class RDMAContext {
 
   // MTU of this device in bytes.
   uint32_t mtu_bytes_;
+
+  // Chunk bytes in one piece of a retransmitted chunk, so that the piece and
+  // its header fit in one packet.
+  uint32_t rtx_piece_len() const {
+    return mtu_bytes_ - sizeof(struct retr_piece_hdr);
+  }
+
+  // Pieces that retransmit a chunk of len bytes.
+  uint32_t rtx_num_pieces(uint32_t len) const {
+    return std::max(1u, (len + rtx_piece_len() - 1) / rtx_piece_len());
+  }
 
   // GID Index of the device
   int gid_idx_;

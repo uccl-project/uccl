@@ -38,6 +38,9 @@ struct PCB {
   UINT_CSN snd_una{0};
   // Next expected sequence number to be received.
   UINT_CSN rcv_nxt{0};
+  // snd_una and rcv_nxt without wrapping at UINT_CSN_BIT.
+  uint32_t snd_una_full{0};
+  uint32_t rcv_nxt_full{0};
 
   // SACK bitmap at the receiver side.
   uint64_t sack_bitmap[kSackBitmapSize / kSackBitmapBucketSize]{};
@@ -80,8 +83,11 @@ struct PCB {
 
   UINT_CSN ackno() const { return rcv_nxt; }
   UINT_CSN get_rcv_nxt() const { return rcv_nxt; }
-  void advance_rcv_nxt(UINT_CSN n) { rcv_nxt += n; }
-  void advance_rcv_nxt() { rcv_nxt += 1; }
+  void advance_rcv_nxt(UINT_CSN n) {
+    rcv_nxt += n;
+    rcv_nxt_full += n.to_uint32();
+  }
+  void advance_rcv_nxt() { advance_rcv_nxt(1); }
 
   void sack_bitmap_shift_left_one() {
     constexpr size_t sack_bitmap_bucket_max_idx =

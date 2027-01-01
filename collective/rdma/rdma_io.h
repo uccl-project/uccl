@@ -52,6 +52,25 @@ struct __attribute__((packed)) retr_chunk_hdr {
 static_assert(sizeof(struct retr_chunk_hdr) == 12,
               "retr_chunk_hdr size is not 12 bytes");
 
+// Leads each piece of a chunk that is retransmitted one packet per SEND.
+struct __attribute__((packed)) retr_piece_hdr {
+  struct retr_chunk_hdr chunk;
+  // Number of the chunk in the subflow. Its low bits are the CSN in imm_data.
+  uint32_t seqno;
+  uint32_t chunk_len;
+  // Offset of this piece's payload in the chunk.
+  uint32_t offset;
+};
+static_assert(sizeof(struct retr_piece_hdr) == 24,
+              "retr_piece_hdr size is not 24 bytes");
+
+// A peer sets this bit in the peer id word of the QPN exchange if it
+// reassembles retransmitted chunks from retr_piece_hdr SENDs and sends them
+// that way to a peer that sets the bit too. A build without the flag sends 0
+// here, because peer ids stay below MAX_PEER, and reads only the low 16 bits of
+// the word.
+static constexpr uint32_t kPeerRtxPieces = 1u << 31;
+
 /**
  * @brief Buffer pool for retransmission chunks (original chunk + retransmission
  * header). Original chunk and retransmission header are transmitted through
@@ -75,7 +94,7 @@ class RetrChunkBuffPool : public BuffPool {
  */
 class RetrHdrBuffPool : public BuffPool {
  public:
-  static constexpr size_t kHdrSize = sizeof(struct retr_chunk_hdr);
+  static constexpr size_t kHdrSize = sizeof(struct retr_piece_hdr);
   static constexpr uint32_t kNumHdr = 4096;
   static_assert((kNumHdr & (kNumHdr - 1)) == 0, "kNumHdr must be power of 2");
 
@@ -155,6 +174,8 @@ struct RemoteRDMAContext {
   struct ibv_port_attr remote_port_attr;
   uint32_t remote_ctrl_qpn;
   uint32_t remote_peer_id;
+  // The peer set kPeerRtxPieces.
+  bool rtx_pieces = false;
   struct ibv_ah* dest_ah;
 };
 
@@ -268,8 +289,30 @@ class RXTracking {
  public:
   std::set<std::pair<UINT_CSN, void*>> ready_csn_;
 
+  // A retransmitted chunk of which some pieces are still missing.
+  struct PartialChunk {
+    std::vector<char> data;
+    std::set<uint32_t> offsets;
+    uint32_t bytes = 0;
+  };
+  // By CSN.
+  std::unordered_map<uint32_t, PartialChunk> partial_rtx_;
+
   RXTracking() = default;
   ~RXTracking() = default;
+
+  // Stores one piece of a retransmitted chunk. Returns the data of the chunk
+  // once all of it is here, else nullptr. Pieces may repeat and may come from
+  // different retransmissions.
+  inline void* add_piece(uint32_t csn, struct retr_piece_hdr const* hdr,
+                         void const* payload, uint32_t len) {
+    auto& chunk = partial_rtx_[csn];
+    if (!chunk.offsets.insert(hdr->offset).second) return nullptr;
+    chunk.data.resize(hdr->chunk_len);
+    memcpy(chunk.data.data() + hdr->offset, payload, len);
+    chunk.bytes += len;
+    return chunk.bytes == hdr->chunk_len ? chunk.data.data() : nullptr;
+  }
 
   // Immediate Acknowledgement.
   inline void cumulate_wqe(void) { cumulative_wqe_++; }
@@ -890,6 +933,7 @@ class SharedIOContext {
     return reinterpret_cast<CQEDesc*>(addr);
   }
 
+  inline uint32_t num_retr_hdrs() { return retr_hdr_pool_->size(); }
   inline void push_retr_hdr(uint64_t addr) { retr_hdr_pool_->free_buff(addr); }
   inline uint64_t pop_retr_hdr() {
     uint64_t addr;

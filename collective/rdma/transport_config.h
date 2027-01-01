@@ -145,7 +145,7 @@ static constexpr uint32_t kBypassTimingWheelThres = 9000;
 static constexpr uint32_t ROCE_DUP_ACK_THRES = 32;
 
 static uint32_t kRetrChunkSize =
-    (ucclParamCHUNK_SIZE_KB() << 10) + 12 /* sizeof(retr_chunk_hdr) */;
+    (ucclParamCHUNK_SIZE_KB() << 10) + 24 /* sizeof(retr_piece_hdr) */;
 
 // # of Tx work handled in one loop.
 static constexpr uint32_t kMaxTxWork = 4;

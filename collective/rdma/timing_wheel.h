@@ -24,6 +24,8 @@ struct alignas(64) wr_ex {
 
   struct ucclRequest* ureq;
   uint32_t qpidx;
+  // Piece that the next retransmission of the chunk starts with.
+  uint32_t rtx_first_piece;
 };
 static_assert(sizeof(wr_ex) == 192, "wr_ex size mismatch");
 
