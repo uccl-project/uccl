@@ -73,8 +73,9 @@ def double_buffer():
             label(ax, x0 - 12, y + row * 48, role, align="right", size=16)
         for i, tile in enumerate("ABCD"):
             x = x0 + stride * (2 * i if depth == 1 else i)
-            box(ax, x, y - 16, 73, 32, COMM, f"{tile} → {i%depth}")
-            box(ax, x + stride, y + 32, 73, 32, COMPUTE, f"{tile} ← {i%depth}")
+            slot = f"slot {i % depth}"
+            box(ax, x, y - 16, 73, 32, COMM, f"{tile} → {slot}", 15)
+            box(ax, x + stride, y + 32, 73, 32, COMPUTE, f"{tile} ← {slot}", 15)
             arrow(ax, x + stride - 1, y + 16, x + stride + 9, y + 32)
             if i + depth < 4:
                 arrow(
