@@ -886,7 +886,8 @@ bool Endpoint::read(uint64_t conn_id, uint64_t mr_id, void* dst, size_t size,
     return false;
   }
 
-  P2PMhandle* mhandle = get_mhandle(mr_id);
+  auto mr = pin_mr(mr_id);
+  P2PMhandle* mhandle = mr ? mr->mhandle_ : nullptr;
   if (unlikely(mhandle == nullptr)) {
     std::cerr << "[read] Error: Invalid mr_id " << mr_id << std::endl;
     return false;
@@ -939,7 +940,8 @@ bool Endpoint::read_async(uint64_t conn_id, uint64_t mr_id, void* dst,
                 << std::endl;
       return false;
     }
-    P2PMhandle* mhandle = get_mhandle(mr_id);
+    auto mr = pin_mr(mr_id);
+    P2PMhandle* mhandle = mr ? mr->mhandle_ : nullptr;
     if (unlikely(mhandle == nullptr)) {
       std::cerr << "[read_async] Error: Invalid mr_id " << mr_id << std::endl;
       return false;
@@ -966,13 +968,15 @@ bool Endpoint::read_async(uint64_t conn_id, uint64_t mr_id, void* dst,
     auto* status = new TransferStatus();
     status->poll_net_ureq = true;
     status->ureq = ureq;
+    status->mr = std::move(mr);
     status->conn = std::move(conn);
     *transfer_id = reinterpret_cast<uint64_t>(status);
     return true;
   }
 
   {
-    P2PMhandle* mhandle = get_mhandle(mr_id);
+    auto mr = pin_mr(mr_id);
+    P2PMhandle* mhandle = mr ? mr->mhandle_ : nullptr;
     if (unlikely(mhandle != nullptr && mhandle->compress_only)) {
       std::cerr << "[read_async] Error: compress_only mr_id " << mr_id
                 << " cannot be a read destination" << std::endl;
@@ -1239,7 +1243,8 @@ bool Endpoint::write(uint64_t conn_id, uint64_t mr_id, void* src, size_t size,
     std::cerr << "[write] Error: Invalid conn_id " << conn_id << std::endl;
     return false;
   }
-  P2PMhandle* mhandle = get_mhandle(mr_id);
+  auto mr = pin_mr(mr_id);
+  P2PMhandle* mhandle = mr ? mr->mhandle_ : nullptr;
   if (unlikely(mhandle == nullptr)) {
     std::cerr << "[write] Error: Invalid mr_id " << mr_id << std::endl;
     return false;
@@ -1290,7 +1295,8 @@ bool Endpoint::write_async(uint64_t conn_id, uint64_t mr_id, void* src,
                 << std::endl;
       return false;
     }
-    P2PMhandle* mhandle = get_mhandle(mr_id);
+    auto mr = pin_mr(mr_id);
+    P2PMhandle* mhandle = mr ? mr->mhandle_ : nullptr;
     if (unlikely(mhandle == nullptr)) {
       std::cerr << "[write_async] Error: Invalid mr_id " << mr_id << std::endl;
       return false;
@@ -1312,6 +1318,7 @@ bool Endpoint::write_async(uint64_t conn_id, uint64_t mr_id, void* src,
     auto* status = new TransferStatus();
     status->poll_net_ureq = true;
     status->ureq = ureq;
+    status->mr = std::move(mr);
     status->conn = std::move(conn);
     *transfer_id = reinterpret_cast<uint64_t>(status);
     return true;
@@ -1528,7 +1535,8 @@ bool Endpoint::advertise(uint64_t mr_id, void* addr, size_t len,
                          char* out_buf) {
   if constexpr (uccl::device::Backend::staged_network)
     return staging_.advertise(mr_id, addr, len, out_buf);
-  auto mhandle = get_mhandle(mr_id);
+  auto mr = pin_mr(mr_id);
+  P2PMhandle* mhandle = mr ? mr->mhandle_ : nullptr;
   if (unlikely(mhandle == nullptr)) {
     std::cerr << "[advertise] Error: Invalid mr_id " << mr_id << std::endl;
     return false;
@@ -1552,10 +1560,12 @@ bool Endpoint::advertisev(std::vector<uint64_t> mr_id_v,
     UCCL_LOG(ERROR) << "advertisev input vector is shorter than num_iovs";
     return false;
   }
+  std::vector<std::shared_ptr<MR>> pins(num_iovs);
   std::vector<P2PMhandle*> mhandles(num_iovs);
 
-  for (int i = 0; i < num_iovs; i++) {
-    mhandles[i] = get_mhandle(mr_id_v[i]);
+  for (size_t i = 0; i < num_iovs; ++i) {
+    pins[i] = pin_mr(mr_id_v[i]);
+    mhandles[i] = pins[i] ? pins[i]->mhandle_ : nullptr;
     if (unlikely(mhandles[i] == nullptr)) {
       std::cerr << "[advertisev] Error: Invalid mr_id " << mr_id_v[i]
                 << std::endl;
@@ -2673,6 +2683,7 @@ bool Endpoint::poll_async(uint64_t transfer_id, bool* is_done,
     if (uccl_poll_ureq_once(ep_, &status->ureq)) {
       status->success = !status->ureq.failed;
       status->cqe_error = status->ureq.failed;
+      status->mr.reset();
       status->done.store(true, std::memory_order_release);
     }
   }

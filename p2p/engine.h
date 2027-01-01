@@ -196,6 +196,7 @@ struct TransferStatus {
   std::shared_ptr<UnifiedTask> task_ptr;
   bool poll_net_ureq{false};
   UcclRequest ureq{};
+  std::shared_ptr<MR> mr;      // Set with poll_net_ureq: keeps ureq's MR live.
   std::shared_ptr<Conn> conn;  // Set with poll_net_ureq: keeps ureq's QPs open.
 };
 

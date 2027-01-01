@@ -592,12 +592,16 @@ void uccl_engine_conn_destroy(uccl_conn_t* conn) {
 void uccl_engine_mr_destroy(uccl_engine_t* engine, uccl_mr_t mr) {
   if (!engine) return;
   std::lock_guard<std::mutex> registration(engine->registration_mu);
-  auto const* handle = engine->endpoint->get_mhandle(mr);
-  if (!handle) return;
+  void const* registered_addr = nullptr;
+  {
+    auto pinned_mr = engine->endpoint->pin_mr(mr);
+    if (!pinned_mr || !pinned_mr->mhandle_) return;
+    registered_addr = pinned_mr->mhandle_->registered_addr;
+  }
   {
     std::lock_guard<std::mutex> lock(mem_reg_mu);
-    auto [it, end] = mem_reg_info.equal_range(
-        reinterpret_cast<uintptr_t>(handle->registered_addr));
+    auto [it, end] =
+        mem_reg_info.equal_range(reinterpret_cast<uintptr_t>(registered_addr));
     for (; it != end; ++it) {
       if (it->second.owner == engine && it->second.mr_id == mr) {
         mem_reg_info.erase(it);
