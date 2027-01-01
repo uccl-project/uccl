@@ -1,6 +1,7 @@
 #include "util/list.h"
 #include <arpa/inet.h>
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -14,10 +15,9 @@
 #include <unordered_map>
 #include <vector>
 
-// Two RDMAContexts exchange a message of which the link loses every original
-// chunk. The code that sends, retransmits, receives and acknowledges a chunk is
-// compiled from collective/rdma. The types around it and the NIC are host
-// doubles.
+// Two RDMAContexts exchange messages over a link that loses packets. The code
+// that sends, retransmits, receives and acknowledges a chunk is compiled from
+// collective/rdma. The types around it and the NIC are host doubles.
 using namespace uccl;
 
 // A failed check fails the test case instead of ending the process.
@@ -45,11 +45,12 @@ struct Check {
 
 constexpr uint32_t kChunk = 64 << 10;
 constexpr uint32_t kPaths = 4;
+constexpr int kSrqWqes = 256;
 constexpr size_t kSackBitmapSize = 128;
 constexpr size_t kReassemblyMaxSeqnoDistance = kSackBitmapSize;
 constexpr uint32_t kMaxReq = 16;
 constexpr uint32_t kMAXRXOOO = 8, kMAXCumWQE = 4, kMAXCumBytes = 4 * kChunk;
-constexpr uint32_t MAX_FLOW = 1, kSignalInterval = 1;
+constexpr uint32_t MAX_FLOW = 1, kTotalQP = 1, kSignalInterval = 1;
 constexpr int ROCE_DUP_ACK_THRES = 32;
 constexpr uint32_t ROCE_IPV4_HDR_OVERHEAD = 0, IB_HDR_OVERHEAD = 0;
 constexpr uint32_t MAX_CHUNK_IB_4096_HDR_OVERHEAD = 0;
@@ -59,6 +60,8 @@ constexpr double freq_ghz = 1;
 inline uint64_t rdtsc() { return 0; }
 inline uint64_t to_usec(uint64_t tsc, double) { return tsc; }
 inline uint32_t ucclParamNUM_ENGINES() { return 1; }
+inline uint32_t ucclParamCHUNK_SIZE_KB() { return kChunk >> 10; }
+#include "recv_size.inc"
 
 struct __attribute__((packed)) be16_t {
   uint16_t raw;
@@ -109,10 +112,16 @@ struct Message {
   std::vector<char> bytes;
 };
 struct ibv_qp {
+  uint32_t qp_num = 0;
+  size_t depth = 1024;
   std::deque<Message> posted;
 };
-inline int ibv_post_send(ibv_qp* qp, ibv_send_wr* wr, ibv_send_wr**) {
+inline int ibv_post_send(ibv_qp* qp, ibv_send_wr* wr, ibv_send_wr** bad_wr) {
   for (; wr; wr = wr->next) {
+    if (qp->posted.size() == qp->depth) {
+      *bad_wr = wr;
+      return ENOMEM;
+    }
     Message message{wr->opcode, wr->wr_id, {}};
     for (int i = 0; i < wr->num_sge; i++) {
       auto* data = reinterpret_cast<char*>(wr->sg_list[i].addr);
@@ -171,6 +180,7 @@ struct wr_ex {
   ibv_sge sge;
   ucclRequest* ureq;
   uint32_t qpidx;
+  uint32_t rtx_first_piece;
 };
 
 // Buffers that must all be back when nothing is in flight.
@@ -196,6 +206,9 @@ struct Pool {
 
 struct SharedIOContext {
   Pool hdrs{256, 64}, descs{1024, sizeof(CQEDesc)};
+  // Receive WQEs that the NIC can still use.
+  int srq_wqes = kSrqWqes;
+  uint32_t num_retr_hdrs() { return hdrs.free_list.size(); }
   void push_retr_hdr(uint64_t addr) { hdrs.free_buff(addr); }
   uint64_t pop_retr_hdr() {
     uint64_t addr;
@@ -267,7 +280,7 @@ struct UcclFlow {
 class RDMAContext {
  public:
   enum class RetransmitResult { kSent, kRetryLater };
-  RDMAContext() {
+  RDMAContext(uint32_t mtu) : mtu_bytes_(mtu) {
     for (uint32_t i = 0; i < kPaths; i++) dp_qps_.push_back({&qps_[i]});
     subflow_.txtracking.pool = &wr_ex_;
     INIT_LIST_HEAD(&subflow_.ack.ack_link);
@@ -332,7 +345,7 @@ class RDMAContext {
   void* receiver_flow_tbl_[MAX_FLOW] = {&flow_};
   list_head ack_list_;
   RemoteRDMAContext remote_ctx_{};
-  uint32_t mtu_bytes_ = 4096;
+#include "mtu.inc"
 };
 #include "craft_ack.inc"
 #include "receive.inc"
@@ -342,12 +355,52 @@ class RDMAContext {
 #include "retransmit.inc"
 #include "send.inc"
 
+// The words of the QPN exchange that follow the QPNs.
+struct UcclRDMAEngine {
+  struct {
+    ibv_qp* ctrl_qp_;
+  } io_ctx_;
+  static constexpr int size = sizeof(uint32_t);
+  void send_peer(RDMAContext* rdma_ctx, char* buf, uint64_t peer_id) {
+    struct {
+      uint64_t peer_id;
+    } ctrl_work{peer_id};
+#include "send_peer.inc"
+  }
+  void recv_peer(RDMAContext* rdma_ctx, char* buf) {
+#include "recv_peer.inc"
+  }
+}
+}
+;
+
 struct Link {
   RDMAContext tx, rx;
+  double loss;
   std::mt19937 rng{1};
+  std::vector<Message> held;
   std::vector<char> src, dst;
   PollCtx poll_ctx;
   ucclRequest send{}, recv{};
+
+  Link(uint32_t mtu, double loss, bool old_peer = false)
+      : tx(mtu), rx(mtu), loss(loss) {
+    ibv_qp ctrl_qp;
+    UcclRDMAEngine engine{{&ctrl_qp}};
+    for (auto* ctx : {&tx, &rx}) {
+      char buf[3 * sizeof(uint32_t)] = {};
+      engine.send_peer(ctx, buf, 7);
+      // A build from before kPeerRtxPieces sends its peer id and nothing else,
+      // and keeps the low 16 bits of what it gets.
+      uint32_t word;
+      memcpy(&word, buf + 2 * sizeof(word), sizeof(word));
+      EXPECT(static_cast<uint16_t>(word) == 7);
+      word = 7;
+      if (old_peer) memcpy(buf + 2 * sizeof(word), &word, sizeof(word));
+      engine.recv_peer(ctx, buf);
+      EXPECT(ctx->remote_ctx_.remote_peer_id == 7);
+    }
+  }
 
   // Posts a message of which the network loses every original chunk.
   void start(uint32_t len) {
@@ -378,8 +431,8 @@ struct Link {
     rx.uc_rx_chunk(&wc);
   }
 
-  // Completes what tx has posted and carries it over the link.
-  void carry() {
+  // Completes what tx has posted and carries it over the link, or holds it.
+  void carry(bool hold = false) {
     for (auto& qp : tx.qps_) {
       for (; !qp.posted.empty(); qp.posted.pop_front()) {
         auto& message = qp.posted.front();
@@ -387,11 +440,27 @@ struct Link {
         auto* desc = reinterpret_cast<CQEDesc*>(message.wr_id);
         tx.io_.push_retr_hdr(desc->data);
         tx.io_.push_cqe_desc(desc);
-        auto bytes = message.bytes;
-        ibv_wc wc{static_cast<uint32_t>(bytes.size())};
-        rx.uc_rx_rtx_chunk(&wc, reinterpret_cast<uint64_t>(bytes.data()));
+        if (hold)
+          held.push_back(message);
+        else
+          arrive(message);
       }
     }
+  }
+
+  // The first packet of a SEND takes a WQE. If another one is lost, the NIC
+  // neither completes that WQE nor uses it again.
+  void arrive(Message const& message) {
+    std::bernoulli_distribution lost(loss);
+    if (lost(rng) || rx.io_.srq_wqes == 0) return;
+    rx.io_.srq_wqes--;
+    for (size_t i = rx.mtu_bytes_; i < message.bytes.size(); i += rx.mtu_bytes_)
+      if (lost(rng)) return;
+    EXPECT(message.bytes.size() <= kRetrChunkSize);
+    auto bytes = message.bytes;
+    ibv_wc wc{static_cast<uint32_t>(bytes.size())};
+    rx.uc_rx_rtx_chunk(&wc, reinterpret_cast<uint64_t>(bytes.data()));
+    rx.io_.srq_wqes++;
   }
 
   bool take_ack() {
@@ -416,6 +485,7 @@ struct Link {
   // Retransmits the oldest chunk until the message has arrived.
   void finish() {
     for (int i = 0; !tx.subflow_.txtracking.empty(); i++) {
+      EXPECT(rx.io_.srq_wqes > 0);
       EXPECT(i < 100000);
       retransmit();
       carry();
@@ -427,10 +497,26 @@ struct Link {
     EXPECT(dst == src);
     EXPECT(tx.io_.hdrs.full() && tx.io_.descs.full() && tx.wr_ex_.full());
   }
+  void transfer(uint32_t len) {
+    start(len);
+    finish();
+  }
 };
 
+void lost_packets() {
+  // With the largest MTU a chunk and its header fit in one packet.
+  for (uint32_t mtu : {1024u, 4096u, 2 * kChunk}) {
+    Link link(mtu, 0.1);
+    for (int i = 0; i < 40; i++)
+      for (uint32_t len : {0u, 1u, mtu - 25, mtu - 24, mtu - 23, mtu,
+                           kChunk - 1, kChunk, 3 * kChunk + 777})
+        link.transfer(len);
+    EXPECT(link.rx.io_.srq_wqes == kSrqWqes);
+  }
+}
+
 void lost_final_ack() {
-  Link link;
+  Link link(4096, 0);
   link.start(kChunk);
   link.deliver_original(0);
   // The message is complete, and its only ACK gets lost.
@@ -443,7 +529,7 @@ void lost_final_ack() {
 }
 
 void received_before() {
-  Link link;
+  Link link(4096, 0);
   link.start(3 * kChunk);
   // The ACKs get lost: every chunk is retransmitted after it has arrived.
   for (uint32_t idx : {1, 0, 2}) {
@@ -457,7 +543,7 @@ void received_before() {
   EXPECT(link.poll_ctx.done);
 
   // These ACKs do not mean that a chunk is missing.
-  Link again;
+  Link again(4096, 0);
   again.start(2 * kChunk);
   for (int i = 0; i < 2 * ROCE_DUP_ACK_THRES; i++) {
     again.retransmit(1);
@@ -468,12 +554,109 @@ void received_before() {
   again.finish();
 }
 
+void late_retransmission() {
+  Link link(4096, 0);
+  link.start(kChunk);
+  link.retransmit();
+  link.carry(true);
+  link.finish();
+  auto late = std::move(link.held);
+  for (int i = 0; i < 200; i++) link.transfer(1);
+  // The CSN of the late chunk is ahead of the window again.
+  link.start(kChunk);
+  for (size_t i = 0; i < late.size(); i += 2) link.arrive(late[i]);
+  if (late.size() == 1) EXPECT(link.rx.subflow_.pcb.sack_bitmap_count == 0);
+  link.finish();
+  for (int i = 0; i < 54; i++) link.transfer(1);
+  link.loss = 0.1;
+  link.transfer(kChunk);
+}
+
+void peer_without_pieces() {
+  Link link(4096, 0, true);
+  link.start(kChunk);
+  link.retransmit();
+  std::vector<Message> sends;
+  for (auto& qp : link.tx.qps_)
+    sends.insert(sends.end(), qp.posted.begin(), qp.posted.end());
+  EXPECT(sends.size() == 1);
+  // The target address and the immediate data, then the whole chunk.
+  auto& bytes = sends[0].bytes;
+  uint64_t addr;
+  uint32_t imm;
+  EXPECT(bytes.size() == 12 + kChunk);
+  memcpy(&addr, bytes.data(), 8);
+  memcpy(&imm, bytes.data() + 8, 4);
+  auto* chunk = link.tx.subflow_.txtracking.chunks[0].wr_ex;
+  EXPECT(addr == link.send.send.raddr && imm == chunk->wr.imm_data);
+  EXPECT(memcmp(bytes.data() + 12, link.src.data(), kChunk) == 0);
+  link.finish();
+  link.loss = 0.01;
+  for (int i = 0; i < 20; i++) link.transfer(kChunk);
+}
+
+void full_send_queue() {
+  Link link(4096, 0);
+  auto& tx = link.tx;
+  // A new chunk goes to the next path with room.
+  tx.qps_[0].depth = tx.qps_[1].depth = 0;
+  link.start(kChunk);
+  EXPECT(tx.subflow_.txtracking.chunks[0].wr_ex->qpidx == 2);
+  link.finish();
+  // Without room on any path the message stays queued, and nothing is lost.
+  for (auto& qp : tx.qps_) qp.depth = 0;
+  link.send.send.sent_offset = 0;
+  auto csn = tx.subflow_.pcb.snd_nxt;
+  EXPECT(!tx.senderCC_tx_message(&link.send));
+  EXPECT(tx.subflow_.pcb.snd_nxt == csn && tx.wr_ex_.full());
+  EXPECT(tx.subflow_.txtracking.empty() && tx.unacked_ == 0);
+  // A retransmission posts what fits and gives the rest back.
+  for (auto& qp : tx.qps_) qp.depth = 1;
+  link.start(kChunk);
+  for (auto& qp : tx.qps_) qp.depth = 0;
+  EXPECT(link.retransmit() == RDMAContext::RetransmitResult::kRetryLater);
+  EXPECT(tx.io_.hdrs.full() && tx.io_.descs.full());
+  for (auto& qp : tx.qps_) qp.depth = 5;
+  link.loss = 0.1;
+  link.retransmit();
+  link.carry();
+  // The headers are in use until the NIC has sent their packets.
+  for (auto& qp : tx.qps_) qp.depth = 1024;
+  int posted = 0;
+  while (link.retransmit() == RDMAContext::RetransmitResult::kSent) posted++;
+  EXPECT(posted > 0);
+  link.finish();
+}
+
+void nearly_full_send_queue() {
+  // Every retransmission finds room for fewer SENDs than the chunk has pieces.
+  for (auto [room, rounds] : {std::pair{1, 17}, {5, 4}, {16, 2}}) {
+    Link link(4096, 0);
+    for (auto& qp : link.tx.qps_) qp.depth = room;
+    link.start(kChunk);
+    for (int i = 0; !link.tx.subflow_.txtracking.empty(); i++) {
+      EXPECT(i < rounds);
+      link.retransmit();
+      link.carry();
+      link.ack();
+    }
+    link.finish();
+    link.loss = 0.1;
+    for (int i = 0; i < 20; i++) link.transfer(kChunk);
+  }
+}
+
 int main() {
   struct {
     char const* name;
     void (*run)();
-  } cases[] = {{"lost final ACK", lost_final_ack},
-               {"chunk received before", received_before}};
+  } cases[] = {{"lost packets", lost_packets},
+               {"lost final ACK", lost_final_ack},
+               {"chunk received before", received_before},
+               {"late retransmission", late_retransmission},
+               {"peer without pieces", peer_without_pieces},
+               {"full send queue", full_send_queue},
+               {"nearly full send queue", nearly_full_send_queue}};
   int failed = 0;
   for (auto& c : cases) {
     std::string result = "PASS";

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the RDMA retransmission paths against host doubles."""
+"""Compile the RDMA retransmission paths against host doubles and a lossy link."""
 
 import os
 import pathlib
@@ -23,6 +23,11 @@ SECTIONS = {
         "  // Next sequence number to be sent.",
         "\n};\n\n}  // namespace uccl",
     ),
+    "recv_size.inc": (
+        RDMA + "transport_config.h",
+        "static uint32_t kRetrChunkSize =",
+        "\n\n",
+    ),
     "retr_hdr.inc": (
         RDMA + "rdma_io.h",
         "struct __attribute__((packed)) retr_chunk_hdr {",
@@ -38,6 +43,21 @@ SECTIONS = {
         RDMA + "transport.h",
         "class IMMData {",
         "/**\n * @brief RDMA context for a remote peer",
+    ),
+    "mtu.inc": (
+        RDMA + "transport.h",
+        "  // MTU of this device in bytes.",
+        "  // GID Index of the device",
+    ),
+    "send_peer.inc": (
+        RDMA + "transport.cc",
+        "    // Send ctrl qpn and our peer id to remote peer.",
+        "    // Wait until our turn to use bootstrap fd.",
+    ),
+    "recv_peer.inc": (
+        RDMA + "transport.cc",
+        "    if (!rdma_ctx->rc_mode()) {\n      auto ctrl_qpn =",
+        "\n    }\n",
     ),
     "send.inc": (
         RDMA + "transport.cc",
