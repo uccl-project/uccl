@@ -1,0 +1,16 @@
+Operation,M,cuBLAS + NCCL,mKernel
+AllGather + GEMM,4096,24,25
+AllGather + GEMM,8192,93,105
+AllGather + GEMM,16384,233,264
+AllGather + GEMM,32768,367,492
+GEMM + ReduceScatter,2048,5,3
+GEMM + ReduceScatter,4096,27,21
+GEMM + ReduceScatter,8192,89,81
+GEMM + ReduceScatter,16384,223,236
+GEMM + ReduceScatter,32768,364,461
+GEMM + ReduceScatter,65536,475,485
+GEMM + AllReduce,2048,4,6
+GEMM + AllReduce,4096,18,31
+GEMM + AllReduce,8192,73,101
+GEMM + AllReduce,16384,176,215
+GEMM + AllReduce,32768,300,409
