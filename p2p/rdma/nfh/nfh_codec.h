@@ -88,6 +88,10 @@ char const* nfh_error_string(int err);
 // the size rule). Both ends must use the same setting.
 void nfh_set_chunk_override(int chunk);
 
+// Return the workspace allocation size in bytes for an encoder with segment
+// byte limit max_bytes and grid capacity max_grid.
+size_t nfh_encoder_workspace_bytes(size_t max_bytes, int max_grid);
+
 #ifdef __cplusplus
 }
 #endif

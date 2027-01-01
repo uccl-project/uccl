@@ -256,8 +256,33 @@ static void sized_encoder_cases(Ctx& c) {
     c.failures++;
   }
 
-  // Verify VRAM footprint drops substantially for a 16 MiB arena and stays
-  // unchanged at >= 128 MiB.
+  // Deterministic workspace size assertions for a fixed max_grid (independent
+  // of GPU SM count or concurrent allocations from other processes).
+  constexpr int kFixedMaxGrid = 1024;
+  constexpr size_t kExpectedClampBytes = 46560ull * 4;       // segv = BMAX
+  constexpr size_t kExpected16mBytes = 10223616ull * 4;      // segv = 8 Mi
+  constexpr size_t kExpectedDefaultBytes = 76283904ull * 4;  // segv = SEGV
+  size_t ws_zero = nfh_encoder_workspace_bytes(0, kFixedMaxGrid);
+  size_t ws_bmax = nfh_encoder_workspace_bytes(32768, kFixedMaxGrid);
+  size_t ws_16m = nfh_encoder_workspace_bytes(16ull << 20, kFixedMaxGrid);
+  size_t ws_128m = nfh_encoder_workspace_bytes(128ull << 20, kFixedMaxGrid);
+  size_t ws_2g = nfh_encoder_workspace_bytes(2ull << 30, kFixedMaxGrid);
+  size_t ws_max =
+      nfh_encoder_workspace_bytes(static_cast<size_t>(-1), kFixedMaxGrid);
+  bool ws_ok = ws_zero == kExpectedClampBytes &&
+               ws_bmax == kExpectedClampBytes && ws_16m == kExpected16mBytes &&
+               ws_16m * 3 < ws_128m && ws_128m == kExpectedDefaultBytes &&
+               ws_2g == kExpectedDefaultBytes &&
+               ws_max == kExpectedDefaultBytes;
+  std::printf(
+      "{\"type\":\"case\",\"name\":\"sized_workspace\",\"max_grid\":%d,"
+      "\"clamp_bytes\":%zu,\"arena_16m_bytes\":%zu,"
+      "\"arena_128m_bytes\":%zu,\"arena_2g_bytes\":%zu,\"pass\":%d}\n",
+      kFixedMaxGrid, ws_bmax, ws_16m, ws_128m, ws_2g, (int)ws_ok);
+  if (!ws_ok) c.failures++;
+
+  // Diagnostic-only VRAM sample via cudaMemGetInfo (not asserted because free
+  // memory reflects allocations by other processes on shared GPUs).
   auto measure_encoder_vram = [](bool use_default, size_t max_bytes) -> size_t {
     CK(cudaDeviceSynchronize());
     size_t free_before = 0, total_mem = 0, free_after = 0;
@@ -273,23 +298,16 @@ static void sized_encoder_cases(Ctx& c) {
     CK(cudaDeviceSynchronize());
     return free_before > free_after ? (free_before - free_after) : 0;
   };
-  // Warm up CUDA allocator pools once before measuring.
   (void)measure_encoder_vram(true, 0);
   size_t vram_default = measure_encoder_vram(true, 0);
   size_t vram_16m = measure_encoder_vram(false, 16ull << 20);
   size_t vram_128m = measure_encoder_vram(false, 128ull << 20);
   size_t vram_2g = measure_encoder_vram(false, 2ull << 30);
-  auto abs_diff = [](size_t a, size_t b) { return a > b ? a - b : b - a; };
-  constexpr size_t kSlabTol = 4ull << 20;
-  bool vram_ok = vram_16m > 0 && vram_16m * 3 < vram_default &&
-                 abs_diff(vram_128m, vram_default) <= kSlabTol &&
-                 abs_diff(vram_2g, vram_default) <= kSlabTol;
   std::printf(
-      "{\"type\":\"case\",\"name\":\"sized_vram\",\"default_bytes\":%zu,"
+      "{\"type\":\"diag\",\"name\":\"sized_vram\",\"default_bytes\":%zu,"
       "\"arena_16m_bytes\":%zu,\"arena_128m_bytes\":%zu,"
-      "\"arena_2g_bytes\":%zu,\"pass\":%d}\n",
-      vram_default, vram_16m, vram_128m, vram_2g, (int)vram_ok);
-  if (!vram_ok) c.failures++;
+      "\"arena_2g_bytes\":%zu}\n",
+      vram_default, vram_16m, vram_128m, vram_2g);
 
   // Bit-for-bit compressed wire-format parity and exact decode across all 4
   // chunk sizes and multiple arena sizes (including tiny clamped BMAX,
