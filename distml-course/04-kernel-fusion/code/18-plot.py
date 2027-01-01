@@ -77,31 +77,36 @@ def publication():
 
 
 def fanout():
-    """Isolate the edges from producer P0 in the three-GPU example."""
+    """Show P0's fan-out and C1's fan-in, with arrows for remote accesses."""
     ax = canvas(230)
     ax.plot([384, 384], [5, 224], color=GRID, lw=1)
-    for x, title in [(0, "Consumer counters"), (384, "Producer flags")]:
+    for x, title in [(0, "Consumer-side counters"), (384, "Producer-side flags")]:
         label(ax, x + 192, 18, title, bold=True)
-        label(ax, x + 192, 49, "GPU 0", GRAY)
-        box(ax, x + 123, 65, 138, 38, COMM, "P₀" if not x else "P₀   ready")
-        for i, cx in enumerate([x + 96, x + 288]):
-            delta = 1 if i == 0 else -1
-            label(ax, cx, 215, f"GPU {i+1}", GRAY)
-            box(
-                ax,
-                cx - 74,
-                172,
-                148,
-                32,
-                COMPUTE,
-                ("C₁   count", "C₂   count")[i] if not x else ("C₁", "C₂")[i],
-            )
-            a, b = (cx + delta * 53, 105), (cx + delta * 8, 171)
-            if x:
-                arrow(ax, *b, *a, ORANGE)
-            else:
-                arrow(ax, *a, *b)
-            label(ax, cx - delta * 8, 137, "Poll" if x else "+1", ORANGE if x else BLUE)
+        polling = x != 0
+        for cx, producer, consumer, src, dst in [
+            (x + 96, "P₀", "C₁", 0, 1),
+            (x + 288, "P₂", "C₂", 2, 2),
+        ]:
+            label(ax, cx, 48, f"GPU {src}", GRAY, 16)
+            label(ax, cx, 215, f"GPU {dst}", GRAY, 16)
+            top = f"{producer} flag" if polling else producer
+            bottom = consumer if polling else f"{consumer} count"
+            box(ax, cx - 70, 64, 140, 34, COMM, top)
+            box(ax, cx - 70, 165, 140, 34, COMPUTE, bottom)
+        color = ORANGE if polling else BLUE
+        for start, end, tx in [
+            (76, 76, 45),
+            (133, 251, 132),
+            (251, 133, 252),
+        ]:
+            if start > end:
+                # Leave a small gap where the two independent transfers cross.
+                ax.plot([x + 199, x + 185], [128, 135], color="white", lw=6, zorder=3)
+            a, b = (x + start, 100), (x + end, 163)
+            if polling:
+                a, b = b, a
+            arrow(ax, *a, *b, color)
+            label(ax, x + tx, 131, "Poll" if polling else "+1", color, 16)
     save(ax, "fanout")
 
 
