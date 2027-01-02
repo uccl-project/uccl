@@ -140,7 +140,6 @@ At time 2, a third slot lets PUT start iteration 2 while RECV works on iteration
 * <u>Three slots:</u> PUT starts a new iteration every step. We finish at time `6 + 2 = 8`. A fourth slot saves no time in this model.
 
 Here, the minimum number of slots equals the number of pipeline stages. At time 2, PUT, REDUCE, and RECV work on iterations 2, 1, and 0, respectively. Each of these three in-flight iterations needs its own slot.
-
 More generally, let `L` be the time from the start of PUT to the end of RECV for one slot. If we start a new PUT every `T` time units, we reuse the same slot every `D × T` time units. To avoid waiting for a slot, we need `D × T ≥ L`. The minimum depth is `D_min = ⌈L / T⌉`, or `⌈3 / 1⌉ = 3` in this example.
 
 **Pipeline depth and message size compete for the same memory.** Suppose each of the four shards is 64 KiB. One slot takes `2 × 4 × 64 KiB = 512 KiB`, including the two unused entries. With 1 MiB of scratch space per GPU, we get two slots. Halving the shard size gives us four slots, but we now need twice as many iterations to process the same input.
