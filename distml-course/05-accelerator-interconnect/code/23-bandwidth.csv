@@ -1,0 +1,5 @@
+ranks,allgather_gb_s,allreduce_gb_s,alltoallv_gb_s
+16,940,915,935
+32,875,370,360
+64,875,375,245
+128,838,380,210
