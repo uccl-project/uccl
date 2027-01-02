@@ -25,8 +25,18 @@ SECTIONS = {
     ),
     "send.inc": (
         RDMA + "transport.cc",
-        "bool RDMAContext::senderCC_tx_message(",
+        "bool RDMAContext::receiverCC_tx_message(",
         "bool RDMAContext::senderCC_tx_write(",
+    ),
+    "eqds_chunk.inc": (
+        RDMA + "transport.h",
+        "  uint32_t EventOnChunkSize(SubUcclFlow* subflow,",
+        "  bool EventOnQueueData(SubUcclFlow* subflow,",
+    ),
+    "eqds_target.inc": (
+        RDMA + "eqds.cc",
+        "PullQuanta EQDSCC::compute_pull_target(",
+        "// Make progress on the pacer.",
     ),
 }
 
@@ -43,8 +53,18 @@ def main():
         compiler = shlex.split(os.environ.get("CXX", "c++"))
         subprocess.run(
             compiler
-            + ["-std=c++17", "-g", "-O1", "-I", str(tmp), str(TEST)]
-            + ["-o", str(executable)],
+            + [
+                "-std=c++17",
+                "-g",
+                "-O1",
+                "-I",
+                str(ROOT / "include"),
+                "-I",
+                str(tmp),
+                str(TEST),
+                "-o",
+                str(executable),
+            ],
             check=True,
         )
         subprocess.run([str(executable)], check=True, timeout=120)

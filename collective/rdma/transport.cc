@@ -2150,6 +2150,7 @@ bool RDMAContext::receiverCC_tx_message(struct ucclRequest* ureq) {
   }
 
   while (*sent_offset < size || size == 0 /* zero-length message */) {
+    auto const saved_credit = eqds->save_tx_credit();
     chunk_size = EventOnChunkSize(subflow, size - *sent_offset);
 
     if (chunk_size == 0 && size) return false;
@@ -2204,7 +2205,14 @@ bool RDMAContext::receiverCC_tx_message(struct ucclRequest* ureq) {
     // }
     wr_ex->qpidx = qpidx;
 
-    UCCL_CHECK(post_chunk(wr_ex)) << "The send queues of all paths are full";
+    if (!post_chunk(wr_ex)) {
+      // The engine tries the message again in its next loop.
+      eqds->restore_tx_credit(saved_credit);
+      subflow->backlog_bytes_ += chunk_size;
+      subflow->pcb.snd_nxt -= 1;
+      wr_ex_pool_->free_buff(wr_addr);
+      return false;
+    }
 
     // Track this chunk.
     subflow->txtracking.track_chunk(ureq, wr_ex, now, imm_data.GetCSN(),
