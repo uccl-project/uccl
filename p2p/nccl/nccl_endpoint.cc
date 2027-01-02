@@ -154,6 +154,7 @@ struct NCCLEndpoint::Conn {
   std::mutex ctrl_send_mu;
   uint64_t writes_submitted = 0;  // Protected by ctrl_send_mu.
   std::atomic<uint64_t> writes_completed{0};
+  std::atomic<bool> control_closed{false};
   // Dedicated control-plane thread for this connection.
   std::thread ctrl_thread;
 };
@@ -242,7 +243,7 @@ bool NCCLEndpoint::send_all_(int fd, void const* buf, size_t len) const {
   char const* p = static_cast<char const*>(buf);
   size_t sent = 0;
   while (sent < len) {
-    ssize_t rc = ::send(fd, p + sent, len - sent, 0);
+    ssize_t rc = ::send(fd, p + sent, len - sent, MSG_NOSIGNAL);
     if (rc <= 0) return false;
     sent += static_cast<size_t>(rc);
   }
@@ -356,28 +357,31 @@ void NCCLEndpoint::control_loop_(Conn* conn) {
                             comm_index, &ureq);
         break;
       default:
-        std::cerr << "[nccl] unknown ctrl msg type: "
-                  << static_cast<int>(msg.type) << std::endl;
-        return;
+        break;
     }
     if (!ok) {
       std::cerr << "[nccl] failed to handle ctrl msg type: "
                 << static_cast<int>(msg.type) << std::endl;
-      return;
+      break;
     }
 
     // Block until the NCCL op completes before processing the next request.
     while (!uccl_poll_ureq_once(&ureq)) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+    if (ureq.failed) break;
     if (msg.type == kWriteReq) {
       CtrlMsg done{};
       done.type = kWriteDone;
       done.addr = ++writes_received;
       std::lock_guard<std::mutex> lock(conn->ctrl_send_mu);
-      if (!send_all_(conn->sock_fd, &done, sizeof(done))) return;
+      if (!send_all_(conn->sock_fd, &done, sizeof(done))) break;
     }
   }
+  // No more write acknowledgments can arrive after the receive loop exits.
+  conn->control_closed.store(true, std::memory_order_release);
+  // Let the peer retire writes whose receive event failed without an ACK.
+  ::shutdown(conn->sock_fd, SHUT_WR);
 }
 
 int NCCLEndpoint::comm_index_for_send_(Conn const& conn) const {
@@ -764,8 +768,10 @@ int NCCLEndpoint::uccl_read_async(NcclFlow* flow, NcclMhandle* mh, void* dst,
   msg.addr = slot_item.addr;
   // Keep control-message order consistent with the NCCL operations.
   std::lock_guard<std::mutex> lock(conn->ctrl_send_mu);
-  if (!send_all_(conn->sock_fd, &msg, sizeof(msg))) {
-    return -1;
+  if (conn->control_closed.load(std::memory_order_acquire) ||
+      !send_all_(conn->sock_fd, &msg, sizeof(msg))) {
+    uccl_saw_cqe_error = true;
+    return -ENOTCONN;
   }
 
   int comm_index = comm_index_for_send_(*conn);
@@ -794,8 +800,10 @@ int NCCLEndpoint::uccl_write_async(NcclFlow* flow, NcclMhandle* mh, void* src,
   msg.size = static_cast<uint32_t>(xfer_size);
   msg.addr = slot_item.addr;
   std::lock_guard<std::mutex> lock(conn->ctrl_send_mu);
-  if (!send_all_(conn->sock_fd, &msg, sizeof(msg))) {
-    return -1;
+  if (conn->control_closed.load(std::memory_order_acquire) ||
+      !send_all_(conn->sock_fd, &msg, sizeof(msg))) {
+    uccl_saw_cqe_error = true;
+    return -ENOTCONN;
   }
 
   int comm_index = comm_index_for_send_(*conn);
@@ -812,20 +820,21 @@ bool NCCLEndpoint::uccl_poll_ureq_once(NcclRequest* ureq) {
   if (!handle) return true;
   // Poll CUDA event for completion.
   gpuError_t rc = gpuEventQuery(handle->event);
-  if (rc == gpuSuccess) {
-    if (handle->conn && handle->conn->writes_completed.load(
-                            std::memory_order_acquire) < handle->write_seq)
-      return false;
-    gpuEventDestroy(handle->event);
-    delete handle;
-    ureq->context = nullptr;
-    return true;
+  if (rc == gpuErrorNotReady) return false;
+  if (rc != gpuSuccess) {
+    std::cerr << "[nccl] gpuEventQuery failed: " << gpuGetErrorString(rc)
+              << std::endl;
+    ureq->failed = true;
+  } else if (auto* conn = handle->conn) {
+    // Read closure first so the final ACK is visible even if it arrived
+    // just before EOF. The local event still guards the source buffer.
+    bool closed = conn->control_closed.load(std::memory_order_acquire);
+    if (conn->writes_completed.load(std::memory_order_acquire) <
+        handle->write_seq) {
+      if (!closed) return false;
+      ureq->failed = true;
+    }
   }
-  if (rc == gpuErrorNotReady) {
-    return false;
-  }
-  std::cerr << "[nccl] gpuEventQuery failed: " << gpuGetErrorString(rc)
-            << std::endl;
   gpuEventDestroy(handle->event);
   delete handle;
   ureq->context = nullptr;
@@ -876,7 +885,8 @@ int NCCLEndpoint::send_notification(uint64_t peer_id,
 
   {
     std::lock_guard<std::mutex> send_lock(conn->ctrl_send_mu);
-    if (!send_all_(conn->sock_fd, &msg, sizeof(msg))) {
+    if (conn->control_closed.load(std::memory_order_acquire) ||
+        !send_all_(conn->sock_fd, &msg, sizeof(msg))) {
       return -1;
     }
     if (!send_all_(conn->sock_fd, payload.data(), payload.size())) {

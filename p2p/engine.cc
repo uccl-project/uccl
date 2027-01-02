@@ -14,6 +14,7 @@
 #include <netinet/in.h>
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -247,7 +248,8 @@ static inline bool is_retryable_post_failure(int rc) {
 }
 
 static inline bool is_terminal_post_failure(int rc) {
-  return rc == SendConnection::kPostError || (is_cxi_transport() && rc < 0);
+  return rc == SendConnection::kPostError || (is_cxi_transport() && rc < 0) ||
+         (rc == -ENOTCONN && is_nccl_transport());
 }
 
 static inline bool raw_one_sided_batch_eligible(

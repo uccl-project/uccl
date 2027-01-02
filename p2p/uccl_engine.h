@@ -200,11 +200,11 @@ int uccl_engine_recv(uccl_conn_t* conn, uccl_mr_t mr, void* data,
  * @param transfer_id   Transfer ID.
  * @return              True once the transfer is done, which releases the ID:
  *                      do not poll it again. That includes failures, which are
- *                      logged, except a completion queue error or a post that
- *                      the QP rejects: then this stays false and the ID is kept
- *                      until uccl_engine_xfer_poll reads it. To tell success
- *                      from failure, call uccl_engine_xfer_poll instead of this
- *                      function.
+ *                      logged. The following failures keep the ID pending
+ *                      until uccl_engine_xfer_poll reports the failure:
+ *                      CQ errors, failed NCCL events, missing write ACKs
+ *                      after control closure, and rejected QP or NCCL
+ *                      control posts on queued transfers.
  */
 bool uccl_engine_xfer_status(uccl_conn_t* conn, uint64_t transfer_id);
 
@@ -233,8 +233,8 @@ uccl_xfer_state_t uccl_engine_xfer_poll(uccl_conn_t* conn,
 /**
  * Cleanup connection. Its network resources are released once the transfers in
  * flight on it have finished. Small uccl_engine_read() and uccl_engine_write()
- * transfers finish in uccl_engine_xfer_status(), which needs this handle, so
- * poll them to completion first.
+ * transfers use this handle for progress. Call uccl_engine_xfer_poll()
+ * until it reports success or failure before destroying the connection.
  * @param conn          Connection handle to destroy.
  */
 void uccl_engine_conn_destroy(uccl_conn_t* conn);

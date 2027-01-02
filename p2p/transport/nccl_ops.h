@@ -16,6 +16,7 @@ static inline void from_nccl_req(NcclRequest const& in, UcclRequest* out) {
   out->peer_id = in.peer_id;
   out->engine_idx = in.engine_idx;
   out->context = in.context;
+  out->failed = in.failed;
 }
 
 // Convert NCCL ConnID to the common ConnID used by Endpoint.
@@ -79,6 +80,7 @@ struct EndpointOps<NCCLEndpoint> {
     NcclRequest nreq = to_nccl_req(*ureq);
     bool ret = s->uccl_poll_ureq_once(&nreq);
     from_nccl_req(nreq, ureq);
+    uccl_saw_cqe_error |= ureq->failed;
     return ret;
   }
 
