@@ -97,16 +97,16 @@ We use MSCCL++ AllReduce [^rsag] as an example because its three stages make it 
 
 **One slot can hold data for multiple pipeline stages.** MSCCL++ pipelines ReduceScatter (RS) and AllGather (AG) in a single kernel. We'll use the four GPUs from [Chapter 7](/distml/collective-communication/algorithms/). Each GPU processes one chunk of its input per iteration. We split each chunk into four shards. GPU a contributes `a₀, a₁, a₂, a₃`, GPU b contributes `b₀, b₁, b₂, b₃`, and so on. GPU a owns the reduction of shard 0.
 
-**Scratch layout:** MSCCL++ registers the scratch buffer with `Transport::CudaIpc` [^reg] and exchanges handles with the other GPUs. Each slot has two regions, one for incoming contributions and one for incoming sums. The figure shows two slots on GPU a.
+**Scratch layout:** MSCCL++ registers the scratch buffer with `Transport::CudaIpc` [^reg] and exchanges handles with the other GPUs. Each slot has two regions, one for incoming contributions and one for incoming sums. The figure shows three slots on GPU a (`D = 3`) and zooms in on slot 0.
 
 <figure>
 <a href="/distml/04-kernel-fusion/images/19-scratch-layout.png" aria-label="Open the diagram at full resolution">
-  <img class="course-diagram" src="/distml/04-kernel-fusion/images/19-scratch-layout.png" width="3840" height="1684" loading="lazy" decoding="async" alt="Slot 0 has space for b₀, c₀, d₀ in its RS region and s₁, s₂, s₃ in its AG region. GPU a reads a₀ directly and writes s₀ to its output." />
+  <img class="course-diagram" src="/distml/04-kernel-fusion/images/19-scratch-layout.png" width="3840" height="1684" loading="lazy" decoding="async" alt="GPU a has three slots numbered 0, 1, and 2. The enlarged view of slot 0 shows b₀, c₀, and d₀ in the RS region and s₁, s₂, and s₃ in the AG region." />
 </a>
 
 <figcaption>
 
-MSCCL++ [^rsag] reads a₀ and writes s₀ directly, leaving two entries unused.
+MSCCL++ [^rsag] reads a₀ and writes s₀ directly, leaving two entries unused in each slot.
 
 </figcaption>
 </figure>

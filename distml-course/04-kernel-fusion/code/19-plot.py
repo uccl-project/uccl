@@ -90,12 +90,14 @@ def double_buffer():
 def layout():
     """Four ranks. GPU a reads its own input directly and stores s0 locally."""
     ax = canvas(337)
-    for i in range(2):
-        cx = 197 + 374 * i
-        label(ax, cx, 16, f"Slot {i}", bold=True)
-        box(ax, cx - 178, 34, 178, 35, COMM, "RS inputs")
-        box(ax, cx, 34, 178, 35, COMPUTE, "AG results")
-    for x, x2 in [(19, 19), (375, 749)]:
+    left, slot_width, gap = 19, 230, 20
+    half = slot_width / 2
+    for i in range(3):
+        x = left + (slot_width + gap) * i
+        label(ax, x + half, 16, f"Slot {i}", bold=True)
+        box(ax, x, 34, half, 35, COMM, "RS inputs")
+        box(ax, x + half, 34, half, 35, COMPUTE, "AG results")
+    for x, x2 in [(left, left), (left + slot_width, 749)]:
         ax.plot([x, x2], [70, 127], color=GRAY, lw=1, ls=(0, (4, 3)))
     label(ax, 199, 109, "GPU a · Slot 0", bold=True)
     for j, (values, style) in enumerate(
