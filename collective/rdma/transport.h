@@ -20,6 +20,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -248,8 +249,8 @@ class RDMAContext {
   // (Pacer only) Memory region for credit messages.
   struct ibv_mr* pacer_credit_mr_;
 
-  // Global timing wheel for all data path QPs.
-  TimingWheel wheel_;
+  // Global timing wheel for all data path QPs. Built only when pacing is on.
+  std::optional<TimingWheel> wheel_;
 
   // RDMA device context per device.
   struct ibv_context* context_;
@@ -736,7 +737,7 @@ class TimelyRDMAContext : public RDMAContext {
 
   bool EventOnQueueData(SubUcclFlow* subflow, struct wr_ex* wr_ex,
                         uint32_t full_chunk_size, uint64_t now) override {
-    return wheel_.queue_on_timing_wheel(
+    return wheel_->queue_on_timing_wheel(
         subflow->pcb.timely_cc.rate_,
         &subflow->pcb.timely_cc.prev_desired_tx_tsc_, now, wr_ex,
         full_chunk_size, subflow->in_wheel_cnt_ == 0);
