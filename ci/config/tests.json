@@ -3897,6 +3897,16 @@
       "reason": "External PPLX comparison requires pplx_kernels and its own deployment; it is not a UCCL test executable."
     },
     {
+      "id": "ep.vllm.disagg_proxy",
+      "sources": [
+        "ep/bench/vllm/test_disagg_proxy.py"
+      ],
+      "tier": "cpu",
+      "enabled": false,
+      "targets": [],
+      "reason": "Run with the vLLM proxy dependencies. The CPU environment does not install aiohttp, FastAPI, Uvicorn or HTTPX."
+    },
+    {
       "id": "disabled.ep.deep-ep-wrapper.deep-ep.test-internode.py",
       "sources": [
         "ep/deep_ep_wrapper/deep_ep/test_internode.py"

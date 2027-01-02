@@ -16,19 +16,77 @@ Client sends requests to this proxy (port 9000). The proxy:
 """
 
 import argparse
+import asyncio
 import json
 import sys
 
 import aiohttp
-from fastapi import FastAPI, Request
-from fastapi.responses import StreamingResponse
 import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import Response, StreamingResponse
 
 app = FastAPI()
 
 PREFILL_URL = ""
 DECODE_URL = ""
 VERBOSE = False
+
+
+async def _upstream_error(resp):
+    headers = {
+        key: resp.headers[key]
+        for key in ("Content-Type", "Retry-After")
+        if key in resp.headers
+    }
+    return Response(await resp.read(), status_code=resp.status, headers=headers)
+
+
+async def _wait_for_disconnect(receive):
+    while True:
+        message = await receive()
+        if message["type"] == "http.disconnect":
+            return
+
+
+class _StreamingDecode(Response):
+    """Check decode status before sending SSE headers, keeping the connection
+    open until the stream completes or the client disconnects.
+    """
+
+    def __init__(self, payload):
+        super().__init__()
+        self.payload = payload
+
+    async def _forward(self, scope, receive, send):
+        async with (
+            aiohttp.ClientSession() as session,
+            session.post(
+                f"{DECODE_URL}/v1/chat/completions", json=self.payload
+            ) as resp,
+        ):
+            if resp.status != 200:
+                response = await _upstream_error(resp)
+                await response(scope, receive, send)
+                return
+            await StreamingResponse(
+                resp.content.iter_any(), media_type="text/event-stream"
+            ).stream_response(send)
+
+    async def __call__(self, scope, receive, send):
+        forward = asyncio.create_task(self._forward(scope, receive, send))
+        disconnect = asyncio.create_task(_wait_for_disconnect(receive))
+        try:
+            done, _ = await asyncio.wait(
+                {forward, disconnect}, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            for task in (forward, disconnect):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(forward, disconnect, return_exceptions=True)
+        for task in done:
+            if not task.cancelled():
+                task.result()
 
 
 @app.post("/v1/chat/completions")
@@ -54,11 +112,8 @@ async def chat_completions(request: Request):
             headers={"Content-Type": "application/json"},
         ) as prefill_resp:
             if prefill_resp.status != 200:
-                error = await prefill_resp.text()
-                print(
-                    f"[ERROR] Prefill {prefill_resp.status}: {error}", file=sys.stderr
-                )
-                return {"error": f"Prefill failed: {error}"}
+                print(f"[ERROR] Prefill {prefill_resp.status}", file=sys.stderr)
+                return await _upstream_error(prefill_resp)
             prefill_result = await prefill_resp.json()
 
         # Step 2: Extract kv_transfer_params from prefill response.
@@ -89,28 +144,15 @@ async def chat_completions(request: Request):
         if kv_transfer_params:
             decode_body["kv_transfer_params"] = kv_transfer_params
 
-        is_stream = body.get("stream", False)
+        if body.get("stream", False):
+            return _StreamingDecode(decode_body)
 
-        if is_stream:
-
-            async def stream_decode():
-                async with aiohttp.ClientSession() as s:
-                    async with s.post(
-                        f"{DECODE_URL}/v1/chat/completions",
-                        json=decode_body,
-                        headers={"Content-Type": "application/json"},
-                    ) as resp:
-                        async for chunk in resp.content.iter_any():
-                            yield chunk
-
-            return StreamingResponse(stream_decode(), media_type="text/event-stream")
-        else:
-            async with session.post(
-                f"{DECODE_URL}/v1/chat/completions",
-                json=decode_body,
-                headers={"Content-Type": "application/json"},
-            ) as decode_resp:
-                return await decode_resp.json()
+        async with session.post(
+            f"{DECODE_URL}/v1/chat/completions", json=decode_body
+        ) as decode_resp:
+            if decode_resp.status != 200:
+                return await _upstream_error(decode_resp)
+            return await decode_resp.json()
 
 
 @app.get("/health")
@@ -123,8 +165,6 @@ async def metrics():
     # Proxy decode node's metrics since that's where generation happens
     async with aiohttp.ClientSession() as session:
         async with session.get(f"{DECODE_URL}/metrics") as resp:
-            from fastapi.responses import Response
-
             return Response(
                 content=await resp.read(),
                 media_type=resp.content_type,
