@@ -1,0 +1,9 @@
+bytes_per_rank,mean_us,algorithm
+4,299.91,Mesh
+32,299.69,Mesh
+512,299.82,Mesh
+8192,299.74,Mesh
+131072,574.15,Mesh
+2097152,686.32,RDH
+33554432,2754.15,KangaRing
+536870912,9689.51,KangaRing

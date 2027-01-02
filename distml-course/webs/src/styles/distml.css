@@ -522,6 +522,10 @@ html {
     border: 0;
     border-bottom: 1px solid var(--course-line);
   }
+  /* Leave room for the sticky "On this page" bar on section jumps. */
+  .course-page-contents.is-compact + main :is(h2, h3, h4, h5, h6) {
+    scroll-margin-top: calc(var(--course-header-height) + 3rem + 1.5rem);
+  }
   .course-mobile-contents:has(+ .course-page-contents) {
     margin-bottom: 0;
   }
