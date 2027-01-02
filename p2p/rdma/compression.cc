@@ -583,7 +583,8 @@ NFHCompressorBackend::NFHCompressorBackend()
   GPU_RT_CHECK(
       cudaStreamCreateWithPriority(&stream_, cudaStreamDefault, prio_hi));
   GPU_RT_CHECK(gpuStreamCreate(&encode_stream_));
-  int r = nfh_encoder_create(&enc_);
+  int r = nfh_encoder_create_sized(
+      &enc_, buffer_ ? buffer_->size : kCompressBufferSize);
   if (r == NFH_OK) r = nfh_decoder_create(&dec_);
   if (r != NFH_OK) {
     UCCL_LOG(ERROR) << "NFHCompressorBackend: init failed: "

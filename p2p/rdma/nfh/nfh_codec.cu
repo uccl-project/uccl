@@ -645,6 +645,7 @@ int launch_grid(int sms, size_t work, int per_block, int per_sm = 8) {
 
 struct nfh_encoder {
   int sms = 0, max_grid = 0;
+  size_t segv = 0;        // BF16 values per encoder segment, in [BMAX, SEGV]
   size_t max_chunks = 0;  // chunks per segment at BMIN
   unsigned long long* d_hist = nullptr;
   uint32_t *d_workspace = nullptr, *d_cnt = nullptr, *d_offl = nullptr,
@@ -705,7 +706,22 @@ void nfh_encoder_destroy(nfh_encoder* e) {
   delete e;
 }
 
-int nfh_encoder_create(nfh_encoder** out) {
+size_t nfh_encoder_workspace_bytes(size_t max_bytes, int max_grid) {
+  size_t segv = std::clamp<size_t>(max_bytes / 2, BMAX, SEGV);
+  size_t grid_cap = max_grid > 0 ? static_cast<size_t>(max_grid) : 0;
+  // Each chunk needs an output slot and each launched warp needs scratch.
+  // Both use the same chunk size, so their separate maxima need not coexist.
+  size_t workspace_words = 0;
+  for (int b = BMIN; b <= BMAX; b <<= 1) {
+    size_t chunks = segv / b;
+    size_t grid = std::min<size_t>(grid_cap, (chunks + WPB - 1) / WPB);
+    workspace_words =
+        std::max(workspace_words, (chunks + grid * WPB) * sw_of(b));
+  }
+  return workspace_words * sizeof(uint32_t);
+}
+
+int nfh_encoder_create_sized(nfh_encoder** out, size_t max_bytes) {
   if (!out) return NFH_ERR_ARG;
   *out = nullptr;
   auto* e = new (std::nothrow) nfh_encoder();
@@ -727,18 +743,11 @@ int nfh_encoder_create(nfh_encoder** out) {
       cudaSuccess)
     return fail();
   e->max_grid = std::max(dev_sms, e->sms) * std::max(occ, 1);
-  e->max_chunks = SEGV / BMIN;
-  // Each chunk needs an output slot and each launched warp needs scratch.
-  // Both use the same chunk size, so their separate maxima need not coexist.
-  size_t workspace_words = 0;
-  for (int b = BMIN; b <= BMAX; b <<= 1) {
-    size_t chunks = SEGV / b,
-           grid = std::min<size_t>(e->max_grid, (chunks + WPB - 1) / WPB);
-    workspace_words =
-        std::max(workspace_words, (chunks + grid * WPB) * sw_of(b));
-  }
+  e->segv = std::clamp<size_t>(max_bytes / 2, BMAX, SEGV);
+  e->max_chunks = e->segv / BMIN;
+  size_t workspace_bytes = nfh_encoder_workspace_bytes(max_bytes, e->max_grid);
   if (cudaMalloc(&e->d_hist, 256 * 8) != cudaSuccess ||
-      cudaMalloc(&e->d_workspace, workspace_words * 4) != cudaSuccess ||
+      cudaMalloc(&e->d_workspace, workspace_bytes) != cudaSuccess ||
       cudaMalloc(&e->d_cnt, e->max_chunks * 4) != cudaSuccess ||
       cudaMalloc(&e->d_offl, e->max_chunks * 4) != cudaSuccess ||
       cudaMalloc(&e->d_state, 8) != cudaSuccess ||
@@ -750,6 +759,10 @@ int nfh_encoder_create(nfh_encoder** out) {
     return fail();
   *out = e;
   return NFH_OK;
+}
+
+int nfh_encoder_create(nfh_encoder** out) {
+  return nfh_encoder_create_sized(out, static_cast<size_t>(SEGV) * 2);
 }
 
 void nfh_decoder_destroy(nfh_decoder* d) {
@@ -831,7 +844,7 @@ int nfh_encode_begin(nfh_encoder* e, void const* in, size_t n, void* out,
   }
   size_t max_words = (2 * n - W) / 4;
   int SW = sw_of(B);
-  size_t seg = SEGV / B;
+  size_t seg = e->segv / B;
   NFH_CK(cudaMemsetAsync(e->d_hist, 0, 256 * 8, s));
   hist_kernel<<<launch_grid(e->sms, n / 8 >> HIST_SHIFT, 256), 256, 0, s>>>(
       (uint4 const*)x, n / 8, e->d_hist);
