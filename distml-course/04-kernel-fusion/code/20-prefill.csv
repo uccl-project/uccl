@@ -1,0 +1,6 @@
+nodes,baseline,speedup
+2,TP16,1.47
+2,TP8 + PP2,1.38
+4,TP32,1.58
+4,TP16 + PP2,1.18
+4,TP8 + PP4,1.78
