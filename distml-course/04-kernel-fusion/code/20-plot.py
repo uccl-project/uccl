@@ -1,4 +1,4 @@
-"""Compare CTA and warp assignments, fused execution, and prefill throughput."""
+"""Compare SM and warp assignments, fused execution, and prefill throughput."""
 
 import csv
 from pathlib import Path
@@ -48,15 +48,19 @@ def save(ax, name):
 
 
 def roles():
-    """Default NVLS pipelines at eight ranks. Show the actual block and warp IDs."""
+    """Show NVLS CTA and warp IDs at eight ranks, assuming one CTA per SM on top."""
     ax = canvas(267)
     for y, title, unit, n, groups in [
         (
             43,
-            "Block pipeline · 40 CTAs per GPU",
+            "SM pipeline · 40 SMs per GPU, one CTA per SM",
             "CTA",
             40,
-            [(16, "Copy in", COMM), (8, "Reduce", COMPUTE), (16, "Copy out", COMM)],
+            [
+                (16, "Copy in · 16 SMs", COMM),
+                (8, "Reduce · 8 SMs", COMPUTE),
+                (16, "Copy out · 16 SMs", COMM),
+            ],
         ),
         (
             180,
@@ -97,8 +101,8 @@ def hybrid():
     for i, name in enumerate(["RDMA TX warps", "RDMA RX warps", "NVLink fetch warps"]):
         box(ax, 454, 54 + i * 59, 272, 48, COMM, name)
     for x, style, txt in [
-        (60, COMM, "12 communication CTAs"),
-        (430, COMPUTE, "120 GroupGEMM CTAs"),
+        (60, COMM, "12 communication SMs"),
+        (430, COMPUTE, "120 GroupGEMM SMs"),
     ]:
         box(ax, x, 254, 22, 15, style)
         label(ax, x + 32, 262, txt, style[1], 16, "left")
