@@ -1,3 +1,4 @@
+#include "cc/eqds.h"
 #include <arpa/inet.h>
 #include <algorithm>
 #include <cerrno>
@@ -9,8 +10,9 @@
 #include <string>
 #include <vector>
 
-// senderCC_tx_message() and post_chunk() are compiled from collective/rdma. The
-// types around them and the send queues are host doubles.
+// receiverCC_tx_message(), senderCC_tx_message() and post_chunk() are compiled
+// from collective/rdma. The types around them and the send queues are host
+// doubles.
 
 // A failed check fails the test case instead of ending the process.
 struct Check {
@@ -79,6 +81,7 @@ struct ucclRequest {
     uint32_t data_len;
     uint64_t laddr, raddr;
     uint32_t lkey, rkey, rid, sent_offset;
+    int inc_backlog;
   } send;
 };
 struct wr_ex {
@@ -104,6 +107,8 @@ struct SharedIOContext {
   bool is_rc_mode() { return false; }
   bool bypass_pacing() { return bypass_pacing_; }
 };
+enum SenderCCA { SENDER_CCA_NONE, SENDER_CCA_TIMELY };
+constexpr SenderCCA kSenderCCA = SENDER_CCA_TIMELY;
 struct SubUcclFlow {
   struct {
     std::vector<wr_ex*> chunks;
@@ -118,25 +123,43 @@ struct SubUcclFlow {
       snd_nxt += 1;
       return seqno;
     }
+    uccl::eqds::EQDSCC eqds_cc;
+    struct {
+      uint32_t get_wnd() const { return 1u << 20; }
+    } timely_cc;
   } pcb;
+  uint32_t backlog_bytes_ = 0;
+  bool in_rtx = false;
   uint32_t unacked_bytes_ = 0;
   uint32_t in_wheel_cnt_ = 0;
 };
+namespace uccl {
+namespace eqds {
+#include "eqds_target.inc"
+}  // namespace eqds
+}  // namespace uccl
 struct UcclFlow {
   SubUcclFlow* sub_flows_[1];
   uint32_t flowid() { return 0; }
 };
 
 struct RDMAContext {
+  virtual ~RDMAContext() = default;
+  bool receiverCC_tx_message(ucclRequest* ureq);
   bool senderCC_tx_message(ucclRequest* ureq);
   bool post_chunk(struct wr_ex* wr_ex);
   uint32_t select_qpidx_pot(uint32_t, void*) { return 1; }
-  uint32_t EventOnChunkSize(SubUcclFlow*, uint32_t remaining) {
+  virtual uint32_t EventOnSelectPath(SubUcclFlow* subflow,
+                                     uint32_t chunk_size) {
+    return select_qpidx_pot(chunk_size, subflow);
+  }
+  virtual uint32_t EventOnChunkSize(SubUcclFlow*, uint32_t remaining) {
     return std::min(remaining, chunk_size_);
   }
   bool EventOnQueueData(SubUcclFlow*, wr_ex*, uint32_t, uint64_t) {
     return false;
   }
+  void drain_rtx_queue(SubUcclFlow*) {}
   void arm_timer_for_flow(SubUcclFlow*) {}
   bool is_roce() { return true; }
 
@@ -164,6 +187,11 @@ struct RDMAContext {
   int wheel_ = 0;
 };
 #include "send.inc"
+
+struct EQDSContext : RDMAContext {
+  using RDMAContext::RDMAContext;
+#include "eqds_chunk.inc"
+};
 
 // Every path prefers queue 1.
 struct Sender {
@@ -218,6 +246,66 @@ void all_full(bool bypass_pacing) {
   sender.check(6);
 }
 
+struct EQDSSender {
+  EQDSContext ctx;
+  SubUcclFlow subflow;
+  UcclFlow flow{{&subflow}};
+  ucclRequest ureq{&flow, 0, {}};
+  uint32_t total_chunks;
+  EQDSSender(std::vector<size_t> depths, uint32_t chunks)
+      : ctx(true, depths), total_chunks(chunks) {
+    ureq.send.data_len = chunks * kChunk;
+  }
+  ~EQDSSender() {
+    for (auto* chunk : subflow.txtracking.chunks) delete chunk;
+  }
+  bool send() { return ctx.receiverCC_tx_message(&ureq); }
+  void check(uint32_t chunks) {
+    auto& tracked = subflow.txtracking.chunks;
+    EXPECT(tracked.size() == chunks);
+    EXPECT(ureq.send.sent_offset == chunks * kChunk);
+    EXPECT(subflow.backlog_bytes_ == (total_chunks - chunks) * kChunk);
+    EXPECT(subflow.pcb.eqds_cc.credit() ==
+           uccl::eqds::EQDSCC::kEQDSMaxCwnd - chunks * kChunk);
+    EXPECT(ctx.unacked_ == chunks * kChunk);
+    EXPECT(subflow.unacked_bytes_ == chunks * kChunk);
+    EXPECT(subflow.pcb.snd_nxt.to_uint32() == chunks);
+    EXPECT(ctx.pool_.in_use == static_cast<int>(chunks));
+    std::vector<size_t> next(kPaths, 0);
+    for (uint32_t i = 0; i < chunks; i++) {
+      uint32_t const path = tracked[i]->qpidx;
+      uint32_t const imm = ctx.qps_[path].posted.at(next[path]++);
+      EXPECT(IMMDataEQDS(imm).GetCSN() == i);
+      EXPECT(tracked[i]->wr.wr.rdma.remote_addr == i * kChunk);
+    }
+  }
+};
+
+void eqds_next_path() {
+  EQDSSender sender({8, 2, 0, 8}, 8);
+  EXPECT(sender.send());
+  sender.check(8);
+  EXPECT(sender.ctx.qps_[1].posted.size() == 2);
+  EXPECT(sender.ctx.qps_[3].posted.size() == 6);
+}
+
+void eqds_all_full() {
+  EQDSSender sender({1, 1, 1, 1}, 6);
+  EXPECT(!sender.send());
+  sender.check(4);
+  uccl::eqds::PullQuanta const target_after_four =
+      sender.subflow.pcb.eqds_cc.last_sent_pull_target_;
+  // Repeated engine loops while queues remain full must preserve credit,
+  // backlog, pull target, CSN, and wr_ex buffers.
+  EXPECT(!sender.send());
+  sender.check(4);
+  EXPECT(sender.subflow.pcb.eqds_cc.last_sent_pull_target_ ==
+         target_after_four);
+  for (auto& qp : sender.ctx.qps_) qp.depth = 8;
+  EXPECT(sender.send());
+  sender.check(6);
+}
+
 int main() {
   struct {
     char const* name;
@@ -237,6 +325,21 @@ int main() {
       std::cout << c.name << (bypass_pacing ? "" : ", pacing on") << ": "
                 << result << "\n";
     }
+  }
+  struct {
+    char const* name;
+    void (*run)();
+  } eqds_cases[] = {{"eqds full send queue", eqds_next_path},
+                    {"eqds all send queues full", eqds_all_full}};
+  for (auto& c : eqds_cases) {
+    std::string result = "PASS";
+    try {
+      c.run();
+    } catch (std::exception const& e) {
+      result = std::string("FAIL: ") + e.what();
+      failed++;
+    }
+    std::cout << c.name << ": " << result << "\n";
   }
   return failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }
